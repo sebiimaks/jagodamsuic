@@ -114,6 +114,7 @@ void QueueView::CurrentPlaylistChanged(Playlist *playlist) {
 
   if (!playlist) {
     current_playlist_ = nullptr;
+    Q_EMIT QueueCountChanged(0);
     return;
   }
 
@@ -131,6 +132,8 @@ void QueueView::CurrentPlaylistChanged(Playlist *playlist) {
   QObject::connect(ui_->list->selectionModel(), &QItemSelectionModel::selectionChanged, this, &QueueView::UpdateButtonState);
 
   QMetaObject::invokeMethod(current_playlist_->queue(), &Queue::UpdateSummaryText);
+
+  Q_EMIT QueueCountChanged(current_playlist_->queue()->rowCount());
 
 }
 
@@ -197,6 +200,8 @@ void QueueView::UpdateButtonState() {
   }
 
   ui_->clear->setEnabled(!current_playlist_->queue()->is_empty());
+
+  Q_EMIT QueueCountChanged(current_playlist_->queue()->rowCount());
 
 }
 

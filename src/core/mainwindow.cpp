@@ -124,7 +124,8 @@
 #include "songeditor/lyricseditor.h"
 #include "songeditor/trackselectiondialog.h"
 #include "organize/organizedialog.h"
-#include "widgets/fancytabwidget.h"
+#include "widgets/sidebarwidget.h"
+#include "widgets/navigationrail.h"
 #include "widgets/playingwidget.h"
 #include "widgets/volumeslider.h"
 #include "widgets/multiloadingindicator.h"
@@ -267,6 +268,9 @@ using namespace Qt::Literals::StringLiterals;
 namespace {
 const int kTrackSliderUpdateTimeMs = 200;
 const int kTrackPositionUpdateTimeMs = 1000;
+
+// The width of the sidebar with the drawer open, when there's no width from before: the rail and a drawer of 288 pixels.
+constexpr int kDefaultSidebarWidth = NavigationRail::kWidth + 288;
 
 // Returns the rows of the playlist for the rows of the filter, which stay valid when the filter changes.
 QList<QPersistentModelIndex> SourceIndexes(Playlist *playlist, const QModelIndexList &proxy_indexes) {
@@ -492,38 +496,49 @@ MainWindow::MainWindow(Application *app,
   // Initialize the search widget
   StyleHelper::setBaseColor(palette().color(QPalette::Highlight).darker());
 
-  // Add tabs to the fancy tab widget
-  ui_->tabs->AddTab(context_view_, u"context"_s, IconLoader::Load(u"strawberry"_s, true, 0, 32), tr("Context"));
-  ui_->tabs->AddTab(collection_view_, u"collection"_s, IconLoader::Load(u"library-music"_s, true, 0, 32), tr("Collection"));
-  ui_->tabs->AddTab(queue_view_, u"queue"_s, IconLoader::Load(u"footsteps"_s, true, 0, 32), tr("Queue"));
-  ui_->tabs->AddTab(playlist_list_, u"playlists"_s, IconLoader::Load(u"view-media-playlist"_s, true, 0, 32), tr("Playlists"));
-  ui_->tabs->AddTab(smartplaylists_view_, u"smartplaylists"_s, IconLoader::Load(u"view-media-playlist"_s, true, 0, 32), tr("Smart playlists"));
-  ui_->tabs->AddTab(file_view_, u"files"_s, IconLoader::Load(u"document-open"_s, true, 0, 32), tr("Files"));
-  ui_->tabs->AddTab(radio_view_, u"radios"_s, IconLoader::Load(u"radio"_s, true, 0, 32), tr("Radios"));
-  ui_->tabs->AddTab(device_view_, u"devices"_s, IconLoader::Load(u"device"_s, true, 0, 32), tr("Devices"));
+  // Add tabs to the navigation rail, the line icons are drawn in the colors of the rail, the streaming services keep their logos.
+  ui_->tabs->AddTab(context_view_, u"context"_s, IconLoader::Load(u"symbolic-now-playing"_s), tr("Now playing"));
+  ui_->tabs->AddTab(collection_view_, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), tr("Collection"));
+  ui_->tabs->AddTab(queue_view_, u"queue"_s, IconLoader::Load(u"symbolic-queue"_s), tr("Queue"));
+  ui_->tabs->AddTab(playlist_list_, u"playlists"_s, IconLoader::Load(u"symbolic-playlists"_s), tr("Playlists"));
+  ui_->tabs->AddTab(smartplaylists_view_, u"smartplaylists"_s, IconLoader::Load(u"symbolic-smart-playlists"_s), tr("Smart playlists"));
+  ui_->tabs->AddTab(file_view_, u"files"_s, IconLoader::Load(u"symbolic-files"_s), tr("Files"));
+  ui_->tabs->AddTab(radio_view_, u"radios"_s, IconLoader::Load(u"symbolic-radios"_s), tr("Radios"));
+  ui_->tabs->AddTab(device_view_, u"devices"_s, IconLoader::Load(u"symbolic-devices"_s), tr("Devices"));
 #ifdef HAVE_SUBSONIC
-  ui_->tabs->AddTab(subsonic_view_, u"subsonic"_s, IconLoader::Load(u"subsonic"_s, true, 0, 32), tr("Subsonic"));
+  ui_->tabs->AddTab(subsonic_view_, u"subsonic"_s, IconLoader::Load(u"subsonic"_s, true, 0, 32), tr("Subsonic"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_TIDAL
-  ui_->tabs->AddTab(tidal_view_, u"tidal"_s, IconLoader::Load(u"tidal"_s, true, 0, 32), tr("Tidal"));
+  ui_->tabs->AddTab(tidal_view_, u"tidal"_s, IconLoader::Load(u"tidal"_s, true, 0, 32), tr("Tidal"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_SPOTIFY
-  ui_->tabs->AddTab(spotify_view_, u"spotify"_s, IconLoader::Load(u"spotify"_s, true, 0, 32), tr("Spotify"));
+  ui_->tabs->AddTab(spotify_view_, u"spotify"_s, IconLoader::Load(u"spotify"_s, true, 0, 32), tr("Spotify"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_QOBUZ
-  ui_->tabs->AddTab(qobuz_view_, u"qobuz"_s, IconLoader::Load(u"qobuz"_s, true, 0, 32), tr("Qobuz"));
+  ui_->tabs->AddTab(qobuz_view_, u"qobuz"_s, IconLoader::Load(u"qobuz"_s, true, 0, 32), tr("Qobuz"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_PLEX
-  ui_->tabs->AddTab(plex_view_, u"plex"_s, IconLoader::Load(u"plex"_s, true, 0, 32), tr("Plex"));
+  ui_->tabs->AddTab(plex_view_, u"plex"_s, IconLoader::Load(u"plex"_s, true, 0, 32), tr("Plex"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_JELLYFIN
-  ui_->tabs->AddTab(jellyfin_view_, u"jellyfin"_s, IconLoader::Load(u"jellyfin"_s, true, 0, 32), tr("Jellyfin"));
+  ui_->tabs->AddTab(jellyfin_view_, u"jellyfin"_s, IconLoader::Load(u"jellyfin"_s, true, 0, 32), tr("Jellyfin"), SidebarWidget::TabGroup::Streaming);
 #endif
 
-  // Add the playing widget to the fancy tab widget
+  // Add the playing widget below the page in the drawer
   ui_->tabs->AddBottomWidget(ui_->widget_playing);
-  ui_->tabs->SetBackgroundPixmap(QPixmap(u":/pictures/sidebar-background.png"_s));
   ui_->tabs->LoadSettings(QLatin1String(MainWindowSettings::kSettingsGroup));
+
+  // The rail shows the number of queued tracks on the queue tab.
+  QObject::connect(queue_view_, &QueueView::QueueCountChanged, this, [this](const int queue_count) { ui_->tabs->SetBadge(queue_view_, queue_count); });
+
+  // Clicking the current tab hides the drawer and leaves the rail, like the "Show sidebar" action.
+  QObject::connect(ui_->tabs, &SidebarWidget::DrawerToggleRequested, this, [this](const bool visible) {
+    ui_->action_toggle_show_sidebar->setChecked(visible);
+    ToggleSidebar(visible);
+  });
+
+  QToolButton *rail_settings_button = ui_->tabs->AddRailButton(IconLoader::Load(u"symbolic-settings"_s), tr("Settings"));
+  QObject::connect(rail_settings_button, &QToolButton::clicked, ui_->action_settings, &QAction::trigger);
 
   track_position_timer_->setInterval(kTrackPositionUpdateTimeMs);
   QObject::connect(track_position_timer_, &QTimer::timeout, this, &MainWindow::UpdateTrackPosition);
@@ -1018,7 +1033,7 @@ MainWindow::MainWindow(Application *app,
 #endif
 
   // Fancy tabs
-  QObject::connect(ui_->tabs, &FancyTabWidget::CurrentTabChanged, this, &MainWindow::TabSwitched);
+  QObject::connect(ui_->tabs, &SidebarWidget::CurrentTabChanged, this, &MainWindow::TabSwitched);
 
   // Context
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, context_view_, &ContextView::SongChanged);
@@ -1123,14 +1138,10 @@ MainWindow::MainWindow(Application *app,
   }
 
   if (!settings.contains(MainWindowSettings::kSplitterState) || !ui_->splitter->restoreState(settings.value(MainWindowSettings::kSplitterState).toByteArray())) {
-    ui_->splitter->setSizes(QList<int>() << 20 << (width() - 20));
+    ui_->splitter->setSizes(QList<int>() << kDefaultSidebarWidth << (width() - kDefaultSidebarWidth));
   }
 
-  ui_->tabs->setCurrentIndex(settings.value(FancyTabWidget::kCurrentTab, 1).toInt());
-  FancyTabWidget::Mode default_mode = FancyTabWidget::Mode::LargeSidebar;
-  FancyTabWidget::Mode tab_mode = static_cast<FancyTabWidget::Mode>(settings.value(FancyTabWidget::kTabMode, static_cast<int>(default_mode)).toInt());
-  if (tab_mode == FancyTabWidget::Mode::None) tab_mode = default_mode;
-  ui_->tabs->SetMode(tab_mode);
+  ui_->tabs->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab, 1).toInt());
 
   TabSwitched();
 
@@ -1192,8 +1203,10 @@ MainWindow::MainWindow(Application *app,
 #endif
 
   bool show_sidebar = settings.value(MainWindowSettings::kShowSidebar, MainWindowSettings::kDefaultShowSidebar).toBool();
-  ui_->sidebar_layout->setVisible(show_sidebar);
   ui_->action_toggle_show_sidebar->setChecked(show_sidebar);
+  if (!show_sidebar) {
+    ToggleSidebar(false);
+  }
   TabSwitched();
 
   QShortcut *close_window_shortcut = new QShortcut(this);
@@ -1794,7 +1807,28 @@ void MainWindow::TabSwitched() {
 
 void MainWindow::ToggleSidebar(const bool checked) {
 
-  ui_->sidebar_layout->setVisible(checked);
+  // The rail stays, only the drawer next to it is hidden, and the playlist gets its room.
+  const QList<int> sizes = ui_->splitter->sizes();
+  const int total_width = sizes.value(0) + sizes.value(1);
+  if (checked) {
+    ui_->sidebar_layout->setMaximumWidth(QWIDGETSIZE_MAX);
+    ui_->tabs->SetDrawerVisible(true);
+    const int sidebar_width = std::max(ui_->tabs->expanded_width(), kDefaultSidebarWidth);
+    if (total_width > sidebar_width && sizes.value(0) < sidebar_width) {
+      ui_->splitter->setSizes(QList<int>() << sidebar_width << total_width - sidebar_width);
+    }
+  }
+  else {
+    ui_->tabs->SetDrawerVisible(false);
+    ui_->sidebar_layout->setMaximumWidth(NavigationRail::kWidth);
+    if (total_width > NavigationRail::kWidth) {
+      ui_->splitter->setSizes(QList<int>() << NavigationRail::kWidth << total_width - NavigationRail::kWidth);
+    }
+  }
+  if (ui_->splitter->count() > 1 && ui_->splitter->handle(1)) {
+    ui_->splitter->handle(1)->setEnabled(checked);
+  }
+
   TabSwitched();
 
   Settings s;

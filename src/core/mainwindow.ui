@@ -40,8 +40,20 @@
         <property name="spacing">
          <number>0</number>
         </property>
+        <property name="leftMargin">
+         <number>0</number>
+        </property>
+        <property name="topMargin">
+         <number>0</number>
+        </property>
+        <property name="rightMargin">
+         <number>0</number>
+        </property>
+        <property name="bottomMargin">
+         <number>0</number>
+        </property>
         <item>
-         <widget class="FancyTabWidget" name="tabs" native="true"/>
+         <widget class="SidebarWidget" name="tabs" native="true"/>
         </item>
         <item>
          <widget class="PlayingWidget" name="widget_playing" native="true"/>
@@ -920,9 +932,9 @@
    <container>1</container>
   </customwidget>
   <customwidget>
-   <class>FancyTabWidget</class>
+   <class>SidebarWidget</class>
    <extends>QWidget</extends>
-   <header>widgets/fancytabwidget.h</header>
+   <header>widgets/sidebarwidget.h</header>
   </customwidget>
  </customwidgets>
  <resources>

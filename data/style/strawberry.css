@@ -70,3 +70,30 @@ QAbstractItemView {
   selection-background-color: %token-selection;
   selection-color: %token-primary-text;
 }
+
+/* The navigation rail and the drawer next to it. */
+#sidebar_rail QToolButton {
+  border: none;
+  border-radius: 11px;
+  padding: 0px;
+  background-color: transparent;
+}
+
+#sidebar_rail QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#sidebar_drawer {
+  background-color: %token-side;
+}
+
+#sidebar_hide_button {
+  border: none;
+  border-radius: 7px;
+  padding: 5px;
+  background-color: transparent;
+}
+
+#sidebar_hide_button:hover {
+  background-color: %token-hover;
+}
