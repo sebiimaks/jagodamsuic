@@ -46,6 +46,13 @@ class AppearanceSettingsPageTest : public ::testing::Test {
  protected:
   void SetUp() override {
     Settings().remove(QLatin1String(AppearanceSettings::kSettingsGroup));
+    // The tests of the custom color set start from the system colors, the warm color set is the default and has its own tests.
+    {
+      Settings s;
+      s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+      s.setValue(QLatin1String(AppearanceSettings::kColorPreset), static_cast<int>(AppearanceSettings::ColorPreset::System));
+      s.endGroup();
+    }
     // Native styles on Windows and macOS, and Breeze, don't support custom palette colors, then the custom colors are not saved, so the tests use Fusion with its own palette, which doesn't depend on the platform.
     original_style_ = QApplication::style()->name();
     ASSERT_NE(nullptr, QApplication::setStyle(u"Fusion"_s));
@@ -75,6 +82,19 @@ class AppearanceSettingsPageTest : public ::testing::Test {
   static bool UseCustomColorSetChecked(AppearanceSettingsPage *page) {
     QRadioButton *radiobutton_use_custom_color_set = page->findChild<QRadioButton*>(u"use_custom_color_set"_s);
     return radiobutton_use_custom_color_set && radiobutton_use_custom_color_set->isChecked();
+  }
+
+  static bool UseWarmColorSetChecked(AppearanceSettingsPage *page) {
+    QRadioButton *radiobutton_use_warm_color_set = page->findChild<QRadioButton*>(u"use_warm_color_set"_s);
+    return radiobutton_use_warm_color_set && radiobutton_use_warm_color_set->isChecked();
+  }
+
+  // Starts from the default settings, without the color preset the fixture sets for the tests of the custom color set.
+  static void RemoveColorPreset() {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    s.remove(QLatin1String(AppearanceSettings::kColorPreset));
+    s.endGroup();
   }
 
   QString original_style_;
@@ -124,6 +144,52 @@ TEST_F(AppearanceSettingsPageTest, CancelAfterApplyKeepsAppliedColors) {
 
   page.Reject();
   EXPECT_EQ(dark_window_color_, QApplication::palette().color(QPalette::Window));
+
+}
+
+// Without a saved preset the warm color set is used, in its light variant with the light Fusion palette of the tests.
+TEST_F(AppearanceSettingsPageTest, WarmColorSetIsTheDefault) {
+
+  RemoveColorPreset();
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  EXPECT_TRUE(UseWarmColorSetChecked(&page));
+  EXPECT_FALSE(UseCustomColorSetChecked(&page));
+  EXPECT_EQ(Appearance::WarmLightColors().value(QPalette::Window), QApplication::palette().color(QPalette::Window));
+
+}
+
+// Cancel after trying the custom colors goes back to the warm color set the dialog was opened with.
+TEST_F(AppearanceSettingsPageTest, CancelRestoresWarmColors) {
+
+  RemoveColorPreset();
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  ASSERT_TRUE(UseWarmColorSetChecked(&page));
+
+  SelectDarkColors(&page);
+  if (HasFatalFailure()) return;
+  ASSERT_EQ(dark_window_color_, QApplication::palette().color(QPalette::Window));
+
+  page.Reject();
+  EXPECT_EQ(Appearance::WarmLightColors().value(QPalette::Window), QApplication::palette().color(QPalette::Window));
+
+}
+
+// Apply saves the preset, and keeps the setting older versions read for the custom color set off.
+TEST_F(AppearanceSettingsPageTest, ApplySavesWarmColorPreset) {
+
+  RemoveColorPreset();
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  ASSERT_TRUE(UseWarmColorSetChecked(&page));
+  page.Apply();
+
+  Settings s;
+  s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+  EXPECT_EQ(static_cast<int>(AppearanceSettings::ColorPreset::Warm), s.value(QLatin1String(AppearanceSettings::kColorPreset), -1).toInt());
+  EXPECT_FALSE(s.value(QLatin1String(AppearanceSettings::kUseCustomColorSet), true).toBool());
+  s.endGroup();
 
 }
 

@@ -72,13 +72,12 @@ class VolumeSlider : public SliderSlider {
   VolumeSlider(const VolumeSlider&);
   VolumeSlider &operator=(const VolumeSlider&);
 
-  // The start and the end of the volume track in the widget, the artwork is scaled to the widget width.
+  // The start and the end of the volume track in the widget, inset by the handle radius so the handle stays inside the widget at 0% and 100%.
   int trackLeft() const;
   int trackRight() const;
 
-  void generateGradient(const int pixmap_width);
-  QPixmap drawVolumePixmap(const int pixmap_width) const;
-  void drawVolumeSliderHandle();
+  // The volume is shown as a tooltip, the flat slider has no room for the percentage.
+  void UpdateToolTip();
 
   int wheel_accumulator_;
 
@@ -87,16 +86,6 @@ class VolumeSlider : public SliderSlider {
   bool anim_enter_;
   int anim_count_;
   QTimer *timer_anim_;
-
-  QPixmap pixmap_inset_;
-  QPixmap pixmap_gradient_;
-  // The mask for the gradient at the native artwork size, it's only loaded once, since the gradient is generated again when the widget is resized.
-  const QImage gradient_mask_;
-
-  QColor previous_theme_text_color_;
-  QColor previous_theme_highlight_color_;
-
-  QList<QPixmap> handle_pixmaps_;
 };
 
 #endif  // VOLUMESLIDER_H

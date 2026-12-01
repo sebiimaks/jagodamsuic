@@ -69,9 +69,9 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
       ui_(new Ui_AppearanceSettingsPage),
       appearance_(appearance),
       original_style_(QApplication::style() ? QApplication::style()->objectName() : QString()),
-      system_palette_(QApplication::palette()),
+      system_palette_(appearance ? appearance->system_palette() : QApplication::palette()),
       original_dark_mode_(false),
-      original_use_custom_color_set_(false),
+      original_color_preset_(AppearanceSettings::ColorPreset::System),
       background_image_type_(BackgroundImageType::Default) {
 
   ui_->setupUi(this);
@@ -93,6 +93,8 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
 
   QObject::connect(ui_->checkbox_dark_mode, &QCheckBox::toggled, this, &AppearanceSettingsPage::DarkModeToggled);
 
+  QObject::connect(ui_->use_warm_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
+  QObject::connect(ui_->use_system_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
   QObject::connect(ui_->use_custom_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
   QObject::connect(ui_->use_custom_color_set, &QRadioButton::toggled, ui_->widget_custom_colors, &QWidget::setEnabled);
   QObject::connect(ui_->button_dark_colors, &QPushButton::pressed, this, &AppearanceSettingsPage::SetDarkColors);
@@ -158,7 +160,8 @@ void AppearanceSettingsPage::Load() {
   const QPalette palette = QApplication::palette();
 
   // Keep in mind originals colors, in case the user clicks on Cancel, to be able to restore colors
-  original_use_custom_color_set_ = s.value(kUseCustomColorSet, kDefaultUseCustomColorSet).toBool();
+  original_color_preset_ = Appearance::ColorPresetFromSettings(s);
+  const bool use_custom_color_set = original_color_preset_ == ColorPreset::Custom;
 
   current_colors_.clear();
   for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
@@ -204,9 +207,18 @@ void AppearanceSettingsPage::Load() {
   }
   background_image_filename_ = s.value(kBackgroundImageFilename).toString();
 
-  ui_->use_system_color_set->setChecked(!original_use_custom_color_set_);
-  ui_->use_custom_color_set->setChecked(original_use_custom_color_set_);
-  ui_->widget_custom_colors->setEnabled(original_use_custom_color_set_);
+  switch (original_color_preset_) {
+    case ColorPreset::Warm:
+      ui_->use_warm_color_set->setChecked(true);
+      break;
+    case ColorPreset::Custom:
+      ui_->use_custom_color_set->setChecked(true);
+      break;
+    case ColorPreset::System:
+      ui_->use_system_color_set->setChecked(true);
+      break;
+  }
+  ui_->widget_custom_colors->setEnabled(use_custom_color_set);
 
   switch (background_image_type_) {
     case BackgroundImageType::Default:
@@ -286,19 +298,23 @@ void AppearanceSettingsPage::Save() {
   s.setValue(kSystemThemeIcons, ui_->checkbox_system_icons->isChecked());
 #endif
 
-  const bool dark_mode = Utilities::StyleHasDarkModeSupport(selected_style) && ui_->checkbox_dark_mode->isChecked();
+  // Colors
+  const ColorPreset color_preset = Utilities::StyleHasCustomPaletteColorsSupport(selected_style) ? SelectedColorPreset() : ColorPreset::System;
+  const bool use_custom_color_set = color_preset == ColorPreset::Custom;
+  s.setValue(kColorPreset, static_cast<int>(color_preset));
+  // Kept for older versions, which only know the custom color set.
+  s.setValue(kUseCustomColorSet, use_custom_color_set);
+
+  const bool dark_mode = (Utilities::StyleHasDarkModeSupport(selected_style) || color_preset == ColorPreset::Warm) && ui_->checkbox_dark_mode->isChecked();
   s.setValue(kDarkMode, dark_mode);
 
-  // Colors
-  const bool use_custom_color_set = Utilities::StyleHasCustomPaletteColorsSupport(selected_style) && ui_->use_custom_color_set->isChecked();
-  s.setValue(kUseCustomColorSet, use_custom_color_set);
   if (use_custom_color_set) {
     for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
       s.setValue(color_role.settings_key, current_colors_.value(color_role.role));
     }
   }
   else {
-    QApplication::setPalette(system_palette_);
+    ApplyColorPreset(color_preset, dark_mode);
     for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
       s.remove(color_role.settings_key);
     }
@@ -367,7 +383,7 @@ void AppearanceSettingsPage::Save() {
   // Cancel restores the look of the saved settings, these are the saved settings now, so clicking Cancel after Apply doesn't change the look back to how it was when the dialog was opened while keeping the settings.
   original_style_ = QApplication::style() ? QApplication::style()->objectName() : QString();
   original_dark_mode_ = dark_mode;
-  original_use_custom_color_set_ = use_custom_color_set;
+  original_color_preset_ = color_preset;
   original_colors_ = current_colors_;
   original_tabbar_bg_color_ = current_tabbar_bg_color_;
   original_background_image_filename_ = background_image_filename_;
@@ -386,11 +402,11 @@ void AppearanceSettingsPage::Cancel() {
   QGuiApplication::styleHints()->setColorScheme(original_dark_mode_ ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
 #endif
 
-  if (original_use_custom_color_set_) {
+  if (original_color_preset_ == ColorPreset::Custom) {
     Appearance::SetCustomPaletteColors(original_colors_);
   }
   else {
-    QApplication::setPalette(system_palette_);
+    ApplyColorPreset(original_color_preset_, original_dark_mode_);
   }
 
   background_image_filename_ = original_background_image_filename_;
@@ -430,17 +446,16 @@ void AppearanceSettingsPage::SetStyle(const QString &new_style, const bool apply
 
   const QString style_for_caps = apply ? current_style : (new_style.compare("default"_L1, Qt::CaseInsensitive) == 0 ? appearance_->default_style() : new_style);
   const bool custom_palette_colors_support = Utilities::StyleHasCustomPaletteColorsSupport(style_for_caps);
-  const bool dark_mode_support = Utilities::StyleHasDarkModeSupport(style_for_caps);
-
-  if (!dark_mode_support && ui_->checkbox_dark_mode->isChecked()) {
-    ui_->checkbox_dark_mode->setChecked(false);
-  }
 
   if (!custom_palette_colors_support && !ui_->use_system_color_set->isChecked()) {
     ui_->use_system_color_set->setChecked(true);
   }
 
-  ui_->checkbox_dark_mode->setEnabled(dark_mode_support);
+  if (!DarkModeAvailable(style_for_caps) && ui_->checkbox_dark_mode->isChecked()) {
+    ui_->checkbox_dark_mode->setChecked(false);
+  }
+
+  ui_->checkbox_dark_mode->setEnabled(DarkModeAvailable(style_for_caps));
   ui_->groupbox_colors->setEnabled(custom_palette_colors_support);
 
   if (style_changed) {
@@ -449,7 +464,11 @@ void AppearanceSettingsPage::SetStyle(const QString &new_style, const bool apply
     if (ui_->use_custom_color_set->isChecked()) {
       ApplyCustomColors();
     }
+    else if (ui_->use_warm_color_set->isChecked()) {
+      ApplyColorPreset(ColorPreset::Warm, ui_->checkbox_dark_mode->isChecked());
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    const bool dark_mode_support = Utilities::StyleHasDarkModeSupport(style_for_caps);
     QGuiApplication::styleHints()->setColorScheme(dark_mode_support && ui_->checkbox_dark_mode->isChecked() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
 #endif
   }
@@ -479,11 +498,47 @@ bool AppearanceSettingsPage::ApplyStyle(const QString &current_style, const QStr
 
 void AppearanceSettingsPage::DarkModeToggled(const bool checked) {
 
+  const QString style_name = QApplication::style() ? QApplication::style()->name() : QString();
+  if (Utilities::StyleHasDarkModeSupport(style_name)) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  QGuiApplication::styleHints()->setColorScheme(checked ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#else
-  Q_UNUSED(checked)
+    QGuiApplication::styleHints()->setColorScheme(checked ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
 #endif
+  }
+
+  if (ui_->use_warm_color_set->isChecked()) {
+    ApplyColorPreset(ColorPreset::Warm, checked);
+  }
+
+}
+
+AppearanceSettings::ColorPreset AppearanceSettingsPage::SelectedColorPreset() const {
+
+  if (ui_->use_custom_color_set->isChecked()) return ColorPreset::Custom;
+  if (ui_->use_warm_color_set->isChecked()) return ColorPreset::Warm;
+  return ColorPreset::System;
+
+}
+
+void AppearanceSettingsPage::ApplyColorPreset(const ColorPreset color_preset, const bool dark_mode) {
+
+  switch (color_preset) {
+    case ColorPreset::Custom:
+      ApplyCustomColors();
+      break;
+    case ColorPreset::Warm:
+      QApplication::setPalette(system_palette_);
+      appearance_->ApplyWarmColors(dark_mode);
+      break;
+    case ColorPreset::System:
+      QApplication::setPalette(system_palette_);
+      break;
+  }
+
+}
+
+bool AppearanceSettingsPage::DarkModeAvailable(const QString &style_name) const {
+
+  return Utilities::StyleHasDarkModeSupport(style_name) || (ui_->use_warm_color_set->isChecked() && Utilities::StyleHasCustomPaletteColorsSupport(style_name));
 
 }
 
@@ -561,12 +616,13 @@ void AppearanceSettingsPage::SetDarkColors() {
 
 void AppearanceSettingsPage::UseCustomColorSetOptionChanged(const bool checked) {
 
-  if (checked) {
-    ApplyCustomColors();
-  }
-  else {
-    QApplication::setPalette(system_palette_);
-  }
+  // Every color set option calls this when it's toggled, only the one which was checked applies its colors.
+  if (!checked) return;
+
+  ApplyColorPreset(SelectedColorPreset(), ui_->checkbox_dark_mode->isChecked());
+
+  const QString style_name = QApplication::style() ? QApplication::style()->name() : QString();
+  ui_->checkbox_dark_mode->setEnabled(DarkModeAvailable(style_name));
 
 }
 

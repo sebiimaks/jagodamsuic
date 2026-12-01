@@ -35,6 +35,7 @@
 #include "standardpaths.h"
 #include "settings.h"
 #include "includes/iconmapper.h"
+#include "symboliciconengine.h"
 #include "iconloader.h"
 #include "constants/appearancesettings.h"
 
@@ -69,6 +70,11 @@ QIcon IconLoader::Load(const QString &name, const bool system_icon, const int fi
   if (name.isEmpty()) {
     qLog(Error) << "Icon name is empty!";
     return ret;
+  }
+
+  // The line icons of the main window are drawn in code, also with custom and system icons, so the main window always looks the same.
+  if (SymbolicIconEngine::HasIcon(name)) {
+    return QIcon(new SymbolicIconEngine(name));
   }
 
   QList<int> sizes;

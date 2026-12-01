@@ -556,6 +556,8 @@ set(SOURCES
   src/core/jsonbaserequest.cpp
   src/core/oauthenticator.cpp
   src/core/appearance.cpp
+  src/core/themetokens.cpp
+  src/core/symboliciconengine.cpp
 
   src/utilities/strutils.cpp
   src/utilities/envutils.cpp

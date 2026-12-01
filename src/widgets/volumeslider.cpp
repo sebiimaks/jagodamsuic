@@ -24,41 +24,32 @@
 #include <QSlider>
 #include <QHash>
 #include <QString>
-#include <QImage>
-#include <QPixmap>
 #include <QPalette>
 #include <QPainter>
-#include <QPainterPath>
-#include <QFont>
-#include <QBrush>
-#include <QPen>
-#include <QPoint>
-#include <QPolygon>
-#include <QRect>
+#include <QPointF>
+#include <QRectF>
 #include <QMenu>
 #include <QStyle>
-#include <QStyleOption>
 #include <QTimer>
 #include <QAction>
-#include <QLinearGradient>
-#include <QStyleOptionViewItem>
 #include <QEnterEvent>
 #include <QPaintEvent>
 #include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QWheelEvent>
 
+#include "core/appearance.h"
+#include "core/themetokens.h"
 #include "volumeslider.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-// The native size of the volumeslider-gradient.png artwork, and the position of the volume track in it.
-// The artwork is scaled to the widget width when it's drawn.
-constexpr int kArtworkWidth = 112;
-constexpr int kArtworkHeight = 36;
-constexpr int kArtworkTrackLeft = 6;
-constexpr int kArtworkTrackRight = 104;
+// The slider is a thin track with a round handle that fades in while the mouse is over it.
+constexpr qreal kTrackHeight = 4.0;
+constexpr int kHandleRadius = 6;
+constexpr int kMinimumWidth = 64;
+constexpr int kMinimumHeight = 18;
 }  // namespace
 
 VolumeSlider::VolumeSlider(QWidget *parent, const uint max)
@@ -67,23 +58,15 @@ VolumeSlider::VolumeSlider(QWidget *parent, const uint max)
       muted_(false),
       anim_enter_(false),
       anim_count_(0),
-      timer_anim_(new QTimer(this)),
-      pixmap_inset_(drawVolumePixmap(kArtworkWidth)),
-      gradient_mask_(u":/pictures/volumeslider-gradient.png"_s) {
+      timer_anim_(new QTimer(this)) {
 
   setFocusPolicy(Qt::NoFocus);
-
-  // Store theme colors to check theme change at paintEvent
-  previous_theme_text_color_ = palette().color(QPalette::WindowText);
-  previous_theme_highlight_color_ = palette().color(QPalette::Highlight);
-
-  drawVolumeSliderHandle();
-  generateGradient(kArtworkWidth);
-
-  setMinimumWidth(pixmap_inset_.width());
-  setMinimumHeight(pixmap_inset_.height());
+  setMinimumSize(kMinimumWidth, kMinimumHeight);
 
   QObject::connect(timer_anim_, &QTimer::timeout, this, &VolumeSlider::slotAnimTimer);
+  QObject::connect(this, &QSlider::valueChanged, this, [this]() { UpdateToolTip(); });
+
+  UpdateToolTip();
 
 }
 
@@ -96,6 +79,7 @@ void VolumeSlider::SetMuted(const bool muted) {
 
   if (muted == muted_) return;
   muted_ = muted;
+  UpdateToolTip();
   update();
 
 }
@@ -117,84 +101,55 @@ void VolumeSlider::HandleWheel(const int delta) {
 
 }
 
+void VolumeSlider::UpdateToolTip() {
+
+  setToolTip(muted_ ? tr("Muted") : tr("Volume %1%").arg(value()));
+
+}
+
 void VolumeSlider::paintEvent(QPaintEvent *e) {
 
   Q_UNUSED(e)
 
   QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
 
-  // The gradient and inset pixmaps are generated at the widget width, so the fill and the handle reach the end of the track at 100% volume with any widget width.
-  // The artwork has a fixed native size of 112x36.
-
-  // If theme changed since last paintEvent, redraw the volume pixmap with new theme colors
-  if (pixmap_inset_.width() != width() || previous_theme_text_color_ != palette().color(QPalette::WindowText)) {
-    pixmap_inset_ = drawVolumePixmap(width());
-    previous_theme_text_color_ = palette().color(QPalette::WindowText);
-  }
-
-  // The handle doesn't depend on the widget width, so it's only redrawn when the highlight color changed.
-  if (previous_theme_highlight_color_ != palette().color(QPalette::Highlight)) {
-    generateGradient(width());
-    drawVolumeSliderHandle();
-    previous_theme_highlight_color_ = palette().color(QPalette::Highlight);
-  }
-  else if (pixmap_gradient_.width() != width()) {
-    generateGradient(width());
-  }
+  const ThemeTokens tokens = ThemeTokens::FromPalette(palette(), Appearance::AccentColor());
 
   // The fill and the handle both end at the same position in the track.
   const int track_left = trackLeft();
-  const int offset = track_left + static_cast<int>(static_cast<double>((trackRight() - track_left) * value()) / qMax(1, maximum()));
+  const int track_right = trackRight();
+  const qreal center_y = height() / 2.0;
+  const int offset = track_left + static_cast<int>(static_cast<double>((track_right - track_left) * value()) / qMax(1, maximum()));
 
-  p.drawPixmap(0, 0, pixmap_gradient_, 0, 0, offset, 0);
-  p.drawPixmap(0, 0, pixmap_inset_);
-  // The handle is kept inside the widget, since it's wider than the space before and after the track, so it would be clipped at 0% and 100%.
-  const int handle_width = handle_pixmaps_.value(0).width();
-  p.drawPixmap(std::clamp(offset - handle_width / 2, 0, qMax(0, width() - handle_width)), 0, handle_pixmaps_[anim_count_]);
+  const QRectF track_rect(track_left, center_y - kTrackHeight / 2.0, track_right - track_left, kTrackHeight);
+  p.setBrush(tokens.track);
+  p.drawRoundedRect(track_rect, kTrackHeight / 2.0, kTrackHeight / 2.0);
 
-  // Draw percentage number, or "Muted" in its place when muted
-  QStyleOptionViewItem opt;
-  p.setPen(opt.palette.color(QPalette::Normal, QPalette::Text));
-  QFont vol_font(opt.font);
-  vol_font.setPixelSize(9);
-  p.setFont(vol_font);
+  // The fill is left out while muted, so the slider reads as silent while the volume is kept.
+  if (!muted_ && offset > track_left) {
+    p.setBrush(isEnabled() ? tokens.text_secondary : tokens.text_muted);
+    p.drawRoundedRect(QRectF(track_left, track_rect.top(), offset - track_left, kTrackHeight), kTrackHeight / 2.0, kTrackHeight / 2.0);
+  }
 
-  const QString text = muted_ ? tr("Muted") : QString::number(value()) + QLatin1Char('%');
-  const QRect rect(0, 0, 34, 15);
-  p.drawText(rect, Qt::AlignRight | Qt::AlignVCenter, text);
+  if (anim_count_ > 0) {
+    p.setOpacity(static_cast<qreal>(anim_count_) / (ANIM_MAX - 1));
+    p.setBrush(tokens.text);
+    p.drawEllipse(QPointF(offset, center_y), kHandleRadius, kHandleRadius);
+  }
 
 }
 
 int VolumeSlider::trackLeft() const {
 
-  return qRound(static_cast<double>(kArtworkTrackLeft * width()) / kArtworkWidth);
+  return kHandleRadius + 1;
 
 }
 
 int VolumeSlider::trackRight() const {
 
-  return qRound(static_cast<double>(kArtworkTrackRight * width()) / kArtworkWidth);
-
-}
-
-void VolumeSlider::generateGradient(const int pixmap_width) {
-
-  // Scale the fixed-size mask to the widget width, so the gradient fill covers the whole slider.
-  const QImage scaled_mask = pixmap_width > 0 && pixmap_width != gradient_mask_.width() ? gradient_mask_.scaled(pixmap_width, gradient_mask_.height(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : gradient_mask_;
-
-  QImage gradient_image(scaled_mask.size(), QImage::Format_ARGB32_Premultiplied);
-  QPainter p(&gradient_image);
-
-  QLinearGradient gradient(gradient_image.rect().topLeft(), gradient_image.rect().topRight());
-  gradient.setColorAt(0, palette().color(QPalette::Window));
-  gradient.setColorAt(1, palette().color(QPalette::Highlight));
-  p.fillRect(gradient_image.rect(), QBrush(gradient));
-
-  p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-  p.drawImage(0, 0, scaled_mask);
-  p.end();
-
-  pixmap_gradient_ = QPixmap::fromImage(gradient_image);
+  return std::max(trackLeft() + 1, width() - kHandleRadius - 1);
 
 }
 
@@ -216,79 +171,10 @@ void VolumeSlider::slotAnimTimer() {
 void VolumeSlider::changeEvent(QEvent *e) {
 
   if (e->type() == QEvent::PaletteChange) {
-    generateGradient(width());
+    update();
   }
 
   SliderSlider::changeEvent(e);
-
-}
-
-QPixmap VolumeSlider::drawVolumePixmap(const int pixmap_width) const {
-
-  const int width_scaled = pixmap_width > 0 ? pixmap_width : kArtworkWidth;
-  QPixmap pixmap(width_scaled, kArtworkHeight);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  QPen pen(palette().color(QPalette::WindowText), 0.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-  painter.setPen(pen);
-
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.setRenderHint(QPainter::SmoothPixmapTransform);
-
-  // Scale the fixed-size artwork horizontally to the widget width.
-  const qreal scale = static_cast<qreal>(width_scaled) / kArtworkWidth;
-  auto scale_x = [scale](const int x) { return qRound(scale * x); };
-
-  // Draw volume control pixmap
-  QPolygon poly;
-  poly << QPoint(scale_x(kArtworkTrackLeft), 21) << QPoint(scale_x(kArtworkTrackRight), 21) << QPoint(scale_x(kArtworkTrackRight), 7) << QPoint(scale_x(kArtworkTrackLeft), 16) << QPoint(scale_x(kArtworkTrackLeft), 21);
-  QPainterPath path;
-  path.addPolygon(poly);
-  painter.drawPolygon(poly);
-  painter.drawLine(scale_x(kArtworkTrackLeft), 29, scale_x(kArtworkTrackRight), 29);
-
-  // Return QPixmap
-  return pixmap;
-
-}
-
-void VolumeSlider::drawVolumeSliderHandle() {
-
-  QImage pixmapHandle(u":/pictures/volumeslider-handle.png"_s);
-  QImage pixmapHandleGlow(u":/pictures/volumeslider-handle_glow.png"_s);
-
-  QImage pixmapHandleGlow_image(pixmapHandleGlow.size(), QImage::Format_ARGB32_Premultiplied);
-  QPainter painter(&pixmapHandleGlow_image);
-
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.setRenderHint(QPainter::SmoothPixmapTransform);
-
-  // Repaint volume slider handle glow image with theme highlight color
-  painter.fillRect(pixmapHandleGlow_image.rect(), QBrush(palette().color(QPalette::Highlight)));
-  painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-  painter.drawImage(0, 0, pixmapHandleGlow);
-
-  // Overlay the volume slider handle image
-  painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
-  painter.drawImage(0, 0, pixmapHandle);
-
-  // BEGIN Calculate handle animation pixmaps for mouse-over effect
-  float opacity = 0.0F;
-  const float step = 1.0F / ANIM_MAX;
-  QImage dst;
-  handle_pixmaps_.clear();
-  for (int i = 0; i < ANIM_MAX; ++i) {
-    dst = pixmapHandle.copy();
-
-    QPainter p(&dst);
-    p.setOpacity(opacity);
-    p.drawImage(0, 0, pixmapHandleGlow_image);
-    p.end();
-
-    handle_pixmaps_.append(QPixmap::fromImage(dst));
-    opacity += step;
-  }
-  // END
 
 }
 

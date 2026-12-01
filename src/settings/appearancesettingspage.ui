@@ -81,6 +81,13 @@
      </property>
      <layout class="QVBoxLayout" name="layout_colors">
       <item>
+       <widget class="QRadioButton" name="use_warm_color_set">
+        <property name="text">
+         <string>Use the warm color set (default)</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QRadioButton" name="use_system_color_set">
         <property name="text">
          <string>&amp;Use the system default color set</string>

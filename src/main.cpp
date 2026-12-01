@@ -244,7 +244,11 @@ int main(int argc, char *argv[]) {
 
   SettingsMigration::Migrate();
 
-  const QString default_style = QApplication::style() ? QApplication::style()->objectName() : QString();
+  // The main window's colors need a style which honours custom palette colors, so Fusion is the default when the platform style doesn't, like the native styles on macOS and Windows, and Breeze.
+  QString default_style = QApplication::style() ? QApplication::style()->objectName() : QString();
+  if (!default_style.isEmpty() && !Utilities::StyleHasCustomPaletteColorsSupport(default_style)) {
+    default_style = u"fusion"_s;
+  }
   {
     Settings s;
     s.beginGroup(AppearanceSettings::kSettingsGroup);
@@ -257,6 +261,11 @@ int main(int argc, char *argv[]) {
         if (!QApplication::setStyle(default_style)) {
           qLog(Error) << "Could not set default style" << default_style;
         }
+      }
+    }
+    else if (QApplication::style() && QApplication::style()->objectName().compare(default_style, Qt::CaseInsensitive) != 0) {
+      if (!QApplication::setStyle(default_style)) {
+        qLog(Error) << "Could not set default style" << default_style;
       }
     }
     if (dark_mode && QApplication::style()) {

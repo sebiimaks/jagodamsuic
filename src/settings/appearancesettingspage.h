@@ -85,6 +85,12 @@ class AppearanceSettingsPage : public SettingsPage {
   void SelectColor(const QPalette::ColorRole role);
   // Apply current_colors_ to the application palette (live preview).
   void ApplyCustomColors();
+  // The color preset of the checked color set option.
+  AppearanceSettings::ColorPreset SelectedColorPreset() const;
+  // Apply a color preset to the application palette (live preview).
+  void ApplyColorPreset(const AppearanceSettings::ColorPreset color_preset, const bool dark_mode);
+  // Dark mode also switches the warm color set to its dark variant, so it's available with the warm color set even when the style has no dark mode.
+  bool DarkModeAvailable(const QString &style_name) const;
   // Human-readable label for a palette color role.
   static QString ColorRoleLabel(const QPalette::ColorRole role);
 
@@ -94,7 +100,7 @@ class AppearanceSettingsPage : public SettingsPage {
   QString original_style_;
   QPalette system_palette_;
   bool original_dark_mode_;
-  bool original_use_custom_color_set_;
+  AppearanceSettings::ColorPreset original_color_preset_;
   QMap<QPalette::ColorRole, QColor> original_colors_;
   QMap<QPalette::ColorRole, QColor> current_colors_;
   QMap<QPalette::ColorRole, QPointer<QPushButton>> color_selectors_;

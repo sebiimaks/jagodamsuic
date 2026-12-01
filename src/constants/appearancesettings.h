@@ -40,10 +40,19 @@ enum class BackgroundImagePosition {
   BottomRight = 5
 };
 
+// The color set of the application palette.
+enum class ColorPreset {
+  System = 0,
+  Warm = 1,
+  Custom = 2
+};
+
 constexpr char kStyle[] = "style";
 constexpr char kSystemThemeIcons[] = "system_icons";
 constexpr char kDarkMode[] = "dark_mode";
 constexpr char kUseCustomColorSet[] = "use_custom_color_set";
+constexpr char kColorPreset[] = "color_preset";
+constexpr char kAccentColor[] = "accent_color";
 
 // Per-QPalette-role custom colors (the "central roles" from https://doc.qt.io/qt-6/qpalette.html).
 constexpr char kColorWindow[] = "color_window";
@@ -85,6 +94,9 @@ constexpr char kIconSizeConfigureButtons[] = "icon_size_configure_buttons";
 constexpr bool kDefaultDarkMode = false;
 constexpr bool kDefaultSystemIcons = false;
 constexpr bool kDefaultUseCustomColorSet = false;
+constexpr ColorPreset kDefaultColorPreset = ColorPreset::Warm;
+// RGB of the default accent, a berry red.
+constexpr unsigned int kDefaultAccentColor = 0xC8264A;
 constexpr bool kDefaultTabBarSystemColor = false;
 constexpr bool kDefaultTabBarGradient = true;
 

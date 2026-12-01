@@ -29,6 +29,10 @@
 #include <QColor>
 #include <QPalette>
 
+#include "constants/appearancesettings.h"
+
+class Settings;
+
 class Appearance : public QObject {
   Q_OBJECT
   Q_DISABLE_COPY_MOVE(Appearance)
@@ -47,7 +51,27 @@ class Appearance : public QObject {
 
   // A suitable set of colors for a dark theme, keyed by palette role (covers all of ColorRoles()).
   static const QMap<QPalette::ColorRole, QColor> &DarkColors();
-  
+
+  // The warm color set, the default color set, for light and dark mode, keyed by palette role.
+  // The highlight and link colors are added from the accent color when it's applied.
+  static const QMap<QPalette::ColorRole, QColor> &WarmLightColors();
+  static const QMap<QPalette::ColorRole, QColor> &WarmDarkColors();
+
+  // The color preset from the settings, which must be in the appearance group.
+  // Profiles from before the presets use the custom color set when it was enabled, and the default preset otherwise.
+  static AppearanceSettings::ColorPreset ColorPresetFromSettings(Settings &s);
+  static AppearanceSettings::ColorPreset CurrentColorPreset();
+
+  // The accent color for the play button, the slider fill and the active navigation item.
+  static QColor AccentColor();
+
+  // Whether the current style honours custom palette colors, which the warm and custom color sets need.
+  static bool StyleSupportsCustomColors();
+
+  // Applies the warm color set, the dark variant when dark mode is on, or the system uses a dark color scheme.
+  void ApplyWarmColors(const bool dark_mode) const;
+  bool UseDarkColors(const bool dark_mode) const;
+
   // The default style, captured before any user theme is applied so it can be restored later.
   const QString &default_style() const { return default_style_; }
   void set_default_style(const QString &style) { default_style_ = style; }

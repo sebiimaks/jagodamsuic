@@ -37,9 +37,14 @@
 #include <QColor>
 #include <QEvent>
 
+#include <QList>
+#include <QPair>
+
 #include "includes/shared_ptr.h"
 #include "logging.h"
 #include "utilities/colorutils.h"
+#include "appearance.h"
+#include "themetokens.h"
 #include "stylesheetloader.h"
 
 using namespace Qt::Literals::StringLiterals;
@@ -61,6 +66,45 @@ constexpr bool kUseTextColorForAlternateBase = false;
 }  // namespace
 
 using std::make_shared;
+
+namespace {
+
+QString CssColor(const QColor &color) {
+
+  if (color.alpha() == 255) return color.name();
+  return QStringLiteral("rgba(%1,%2,%3,%4%)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(qRound(color.alphaF() * 100.0F));
+
+}
+
+// Replaces the %token-<name> placeholders with the colors of the compact main window.
+void ReplaceTokens(QString *css, const ThemeTokens &tokens) {
+
+  // No name is the start of another name, so the order doesn't matter.
+  const QList<QPair<QString, QColor>> replacements = {
+    { u"%token-accent-soft"_s, tokens.accent_soft },
+    { u"%token-accent-text"_s, tokens.accent_text },
+    { u"%token-accent-fill"_s, tokens.accent },
+    { u"%token-on-accent"_s, tokens.on_accent },
+    { u"%token-primary-text"_s, tokens.text },
+    { u"%token-secondary-text"_s, tokens.text_secondary },
+    { u"%token-muted-text"_s, tokens.text_muted },
+    { u"%token-selection"_s, tokens.selection },
+    { u"%token-hover"_s, tokens.hover },
+    { u"%token-press"_s, tokens.press },
+    { u"%token-field"_s, tokens.field },
+    { u"%token-track"_s, tokens.track },
+    { u"%token-line"_s, tokens.line },
+    { u"%token-rail"_s, tokens.rail },
+    { u"%token-side"_s, tokens.side },
+  };
+
+  for (const QPair<QString, QColor> &replacement : replacements) {
+    css->replace(replacement.first, CssColor(replacement.second));
+  }
+
+}
+
+}  // namespace
 
 StyleSheetLoader::StyleSheetLoader(QObject *parent) : QObject(parent) {}
 
@@ -138,6 +182,8 @@ void StyleSheetLoader::UpdateStyleSheet(QWidget *widget, SharedPtr<StyleSheetDat
   ReplaceColor(&stylesheet, u"HighlightedText"_s, palette, QPalette::HighlightedText);
   ReplaceColor(&stylesheet, u"Link"_s, palette, QPalette::Link);
   ReplaceColor(&stylesheet, u"LinkVisited"_s, palette, QPalette::LinkVisited);
+
+  ReplaceTokens(&stylesheet, ThemeTokens::FromPalette(palette, Appearance::AccentColor()));
 
 #ifdef Q_OS_MACOS
   stylesheet.replace(QLatin1String("macos"), QLatin1String("*"));
