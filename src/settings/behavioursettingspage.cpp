@@ -166,7 +166,6 @@ void BehaviourSettingsPage::Load() {
 #endif
 
   ui_->checkbox_resumeplayback->setChecked(s.value(kResumePlayback, kDefaultResumePlayback).toBool());
-  ui_->checkbox_playingwidget->setChecked(s.value(kPlayingWidget, kDefaultPlayingWidget).toBool());
 
 #ifndef Q_OS_MACOS
   const StartupBehaviour startup_behaviour = static_cast<StartupBehaviour>(s.value(kStartupBehaviour, static_cast<int>(kDefaultStartupBehaviour)).toInt());
@@ -236,7 +235,6 @@ void BehaviourSettingsPage::Save() {
   s.setValue(kInhibitSleep, ui_->checkbox_inhibit_sleep->isChecked());
 #endif
   s.setValue(kResumePlayback, ui_->checkbox_resumeplayback->isChecked());
-  s.setValue(kPlayingWidget, ui_->checkbox_playingwidget->isChecked());
 
   StartupBehaviour startup_behaviour = StartupBehaviour::Remember;
   if (ui_->radiobutton_remember->isChecked()) startup_behaviour = StartupBehaviour::Remember;

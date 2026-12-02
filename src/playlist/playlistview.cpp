@@ -128,6 +128,7 @@ PlaylistView::PlaylistView(QWidget *parent)
       inhibit_autoscroll_(false),
       currently_autoscrolling_(false),
       row_height_(-1),
+      row_minimum_height_(AppearanceSettings::RowHeight(AppearanceSettings::kDefaultRowDensity)),
       currenttrack_play_(u":/pictures/currenttrack_play.png"_s),
       currenttrack_pause_(u":/pictures/currenttrack_pause.png"_s),
       cached_current_row_row_(-1),
@@ -257,6 +258,24 @@ void PlaylistView::SetItemDelegates() {
 
   setItemDelegateForColumn(static_cast<int>(Playlist::Column::EBUR128IntegratedLoudness), new Ebur128LoudnessLUFSItemDelegate(this));
   setItemDelegateForColumn(static_cast<int>(Playlist::Column::EBUR128LoudnessRange), new Ebur128LoudnessRangeLUItemDelegate(this));
+
+  ApplyRowMinimumHeight();
+
+}
+
+void PlaylistView::ApplyRowMinimumHeight() {
+
+  PlaylistDelegateBase *default_delegate = qobject_cast<PlaylistDelegateBase*>(itemDelegate());
+  if (default_delegate) {
+    default_delegate->set_minimum_height(row_minimum_height_);
+  }
+
+  for (int column = 0; column < Playlist::ColumnCount; ++column) {
+    PlaylistDelegateBase *delegate = qobject_cast<PlaylistDelegateBase*>(itemDelegateForColumn(column));
+    if (delegate) {
+      delegate->set_minimum_height(row_minimum_height_);
+    }
+  }
 
 }
 
@@ -1281,7 +1300,16 @@ void PlaylistView::ReloadSettings() {
     row_height_ = -1;
   }
   playlist_playing_song_color_ = playlist_playing_song_color;
+  const int row_density = s.value(AppearanceSettings::kRowDensity, static_cast<int>(AppearanceSettings::kDefaultRowDensity)).toInt();
   s.endGroup();
+
+  const int row_minimum_height = AppearanceSettings::RowHeight(static_cast<AppearanceSettings::RowDensity>(row_density));
+  if (row_minimum_height != row_minimum_height_) {
+    row_minimum_height_ = row_minimum_height;
+    ApplyRowMinimumHeight();
+    // The view caches the height of the rows, they get the new height with a new layout.
+    scheduleDelayedItemsLayout();
+  }
 
   if (currently_glowing_ && glow_enabled_ && isVisible()) StartGlowing();
   if (!glow_enabled_) StopGlowing();

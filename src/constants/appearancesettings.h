@@ -40,10 +40,26 @@ enum class BackgroundImagePosition {
   BottomRight = 5
 };
 
+// The color set of the application palette.
+enum class ColorPreset {
+  System = 0,
+  Warm = 1,
+  Custom = 2
+};
+
+// The height of the playlist rows.
+enum class RowDensity {
+  Compact = 0,
+  Regular = 1,
+  Comfortable = 2
+};
+
 constexpr char kStyle[] = "style";
 constexpr char kSystemThemeIcons[] = "system_icons";
 constexpr char kDarkMode[] = "dark_mode";
 constexpr char kUseCustomColorSet[] = "use_custom_color_set";
+constexpr char kColorPreset[] = "color_preset";
+constexpr char kAccentColor[] = "accent_color";
 
 // Per-QPalette-role custom colors (the "central roles" from https://doc.qt.io/qt-6/qpalette.html).
 constexpr char kColorWindow[] = "color_window";
@@ -58,9 +74,9 @@ constexpr char kColorButtonText[] = "color_button_text";
 constexpr char kColorBrightText[] = "color_bright_text";
 constexpr char kColorPlaceholderText[] = "color_placeholder_text";
 
-constexpr char kTabBarSystemColor[] = "tab_system_color";
-constexpr char kTabBarGradient[] = "tab_gradient";
-constexpr char kTabBarColor[] = "tab_color";
+constexpr char kRowDensity[] = "row_density";
+constexpr char kShowFormatBadge[] = "show_format_badge";
+constexpr char kShowAnalyzer[] = "show_analyzer";
 
 constexpr char kPlaylistPlayingSongColor[] = "playlist_playing_song_color";
 
@@ -75,8 +91,6 @@ constexpr char kBackgroundImageKeepAspectRatio[] = "background_image_keep_aspect
 constexpr char kBackgroundImageBlurRadius[] = "blur_radius";
 constexpr char kBackgroundImageOpacityLevel[] = "opacity_level";
 
-constexpr char kIconSizeTabbarSmallMode[] = "icon_size_tabbar_small_mode";
-constexpr char kIconSizeTabbarLargeMode[] = "icon_size_tabbar_large_mode";
 constexpr char kIconSizePlayControlButtons[] = "icon_size_play_control_buttons";
 constexpr char kIconSizePlaylistButtons[] = "icon_size_playlist_buttons";
 constexpr char kIconSizeLeftPanelButtons[] = "icon_size_left_panel_buttons";
@@ -85,8 +99,12 @@ constexpr char kIconSizeConfigureButtons[] = "icon_size_configure_buttons";
 constexpr bool kDefaultDarkMode = false;
 constexpr bool kDefaultSystemIcons = false;
 constexpr bool kDefaultUseCustomColorSet = false;
-constexpr bool kDefaultTabBarSystemColor = false;
-constexpr bool kDefaultTabBarGradient = true;
+constexpr ColorPreset kDefaultColorPreset = ColorPreset::Warm;
+// RGB of the default accent, a berry red.
+constexpr unsigned int kDefaultAccentColor = 0xC8264A;
+constexpr RowDensity kDefaultRowDensity = RowDensity::Regular;
+constexpr bool kDefaultShowFormatBadge = true;
+constexpr bool kDefaultShowAnalyzer = false;
 
 constexpr BackgroundImageType kDefaultBackgroundImageType = BackgroundImageType::Default;
 constexpr BackgroundImagePosition kDefaultBackgroundImagePosition = BackgroundImagePosition::BottomRight;
@@ -97,12 +115,15 @@ constexpr bool kDefaultBackgroundImageKeepAspectRatio = true;
 constexpr int kDefaultBackgroundImageBlurRadius = 0;
 constexpr int kDefaultBackgroundImageOpacityLevel = 40;
 
-constexpr int kDefaultIconSizeTabbarSmallMode = 32;
-constexpr int kDefaultIconSizeTabbarLargeMode = 40;
-constexpr int kDefaultIconSizePlayControlButtons = 32;
-constexpr int kDefaultIconSizePlaylistButtons = 20;
+constexpr int kDefaultIconSizePlayControlButtons = 18;
+constexpr int kDefaultIconSizePlaylistButtons = 16;
 constexpr int kDefaultIconSizeLeftPanelButtons = 22;
 constexpr int kDefaultIconSizeConfigureButtons = 20;
+
+// The minimum height of the playlist rows for a row density, the rows are taller when the font needs it.
+constexpr int RowHeight(const RowDensity row_density) {
+  return row_density == RowDensity::Compact ? 22 : row_density == RowDensity::Comfortable ? 30 : 26;
+}
 
 }  // namespace AppearanceSettings
 

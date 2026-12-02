@@ -167,7 +167,7 @@ int QueuedItemDelegate::queue_indicator_size(const QModelIndex &idx) const {
 
 
 PlaylistDelegateBase::PlaylistDelegateBase(QObject *parent, const QString &suffix)
-    : QueuedItemDelegate(parent), view_(qobject_cast<QTreeView*>(parent)), suffix_(suffix)
+    : QueuedItemDelegate(parent), view_(qobject_cast<QTreeView*>(parent)), suffix_(suffix), minimum_height_(kMinHeight)
 {
 }
 
@@ -217,7 +217,7 @@ QSize PlaylistDelegateBase::sizeHint(const QStyleOptionViewItem &option, const Q
   const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
   size.setHeight(style->sizeFromContents(QStyle::CT_ItemViewItem, &opt, QSize(), opt.widget).height());
 
-  if (size.height() < kMinHeight) size.setHeight(kMinHeight);
+  if (size.height() < minimum_height_) size.setHeight(minimum_height_);
   return size;
 
 }

@@ -45,6 +45,9 @@ class StyleSheetLoader : public QObject {
   // The stylesheet is reloaded when the widget's palette changes.
   void SetStyleSheet(QWidget *widget, const QString &filename);
 
+  // Replaces the placeholders again, for changes which don't change the palette, like the accent color.
+  void UpdateStyleSheets();
+
  protected:
   bool eventFilter(QObject *obj, QEvent *event) override;
 

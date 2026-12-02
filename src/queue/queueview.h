@@ -44,6 +44,10 @@ class QueueView : public QWidget {
   void SetPlaylistManager(SharedPtr<PlaylistManager> playlist_manager);
   void ReloadSettings();
 
+ Q_SIGNALS:
+  // The number of tracks in the queue of the current playlist, for the badge on the navigation rail.
+  void QueueCountChanged(const int count);
+
  private Q_SLOTS:
   void CurrentPlaylistChanged(Playlist *playlist);
   void PlaylistDestroyed();

@@ -1,0 +1,483 @@
+/*
+ * Strawberry Music Player
+ * Copyright 2026, jagodamsuic contributors
+ *
+ * Strawberry is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Strawberry is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Strawberry.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#include "config.h"
+
+#include <memory>
+
+#include "gtest_include.h"
+
+#include <QWidget>
+#include <QCoreApplication>
+#include <QLabel>
+#include <QHBoxLayout>
+#include <QLineEdit>
+#include <QToolButton>
+#include <QList>
+#include <QTest>
+#include <QString>
+#include <QIcon>
+#include <QRect>
+#include <QPoint>
+#include <QStackedWidget>
+#include <QSignalSpy>
+#include <QKeyEvent>
+
+#include "core/settings.h"
+#include "core/iconloader.h"
+#include "widgets/fancytabdata.h"
+#include "widgets/navigationrail.h"
+#include "widgets/sidebarwidget.h"
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+constexpr char kSettingsGroup[] = "SidebarWidgetTest";
+
+// A sidebar like the one of the main window: three tabs of the collection and one of a streaming service.
+class SidebarWidgetTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    Settings().remove(QLatin1String(kSettingsGroup));
+    sidebar_ = CreateSidebar(&views_);
+  }
+
+  void TearDown() override {
+    sidebar_.reset();
+    Settings().remove(QLatin1String(kSettingsGroup));
+  }
+
+  struct Views {
+    QLabel *collection = nullptr;
+    QLabel *queue = nullptr;
+    QLabel *files = nullptr;
+    QLabel *tidal = nullptr;
+  };
+
+  static std::unique_ptr<SidebarWidget> CreateSidebar(Views *views) {
+    std::unique_ptr<SidebarWidget> sidebar = std::make_unique<SidebarWidget>();
+    views->collection = new QLabel(u"Collection"_s);
+    views->queue = new QLabel(u"Queue"_s);
+    views->files = new QLabel(u"Files"_s);
+    views->tidal = new QLabel(u"Tidal"_s);
+    sidebar->AddTab(views->collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+    sidebar->AddTab(views->queue, u"queue"_s, IconLoader::Load(u"symbolic-queue"_s), u"Queue"_s);
+    sidebar->AddTab(views->files, u"files"_s, IconLoader::Load(u"symbolic-files"_s), u"Files"_s);
+    sidebar->AddTab(views->tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+    sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+    return sidebar;
+  }
+
+  QStackedWidget *Stack() const { return sidebar_->findChild<QStackedWidget*>(); }
+
+  std::unique_ptr<SidebarWidget> sidebar_;
+  Views views_;
+};
+
+}  // namespace
+
+TEST_F(SidebarWidgetTest, TabsAreAddedInOrder) {
+
+  ASSERT_EQ(4, sidebar_->count());
+  EXPECT_EQ(0, sidebar_->IndexOfTab(views_.collection));
+  EXPECT_EQ(1, sidebar_->IndexOfTab(views_.queue));
+  EXPECT_EQ(2, sidebar_->IndexOfTab(views_.files));
+  EXPECT_EQ(3, sidebar_->IndexOfTab(views_.tidal));
+  EXPECT_EQ(-1, sidebar_->IndexOfTab(nullptr));
+
+}
+
+TEST_F(SidebarWidgetTest, CurrentTabShowsItsPage) {
+
+  QSignalSpy spy(sidebar_.get(), &SidebarWidget::CurrentTabChanged);
+
+  sidebar_->setCurrentIndex(2);
+  EXPECT_EQ(2, sidebar_->currentIndex());
+  ASSERT_NE(nullptr, Stack());
+  EXPECT_EQ(views_.files->parentWidget(), Stack()->currentWidget());
+  ASSERT_GE(spy.count(), 1);
+  EXPECT_EQ(2, spy.last().at(0).toInt());
+
+  // An index that's out of range selects the first tab.
+  sidebar_->setCurrentIndex(42);
+  EXPECT_EQ(0, sidebar_->currentIndex());
+  EXPECT_EQ(views_.collection->parentWidget(), Stack()->currentWidget());
+
+}
+
+// The tabs of the streaming services are removed and added again when they're disabled and enabled in the settings.
+TEST_F(SidebarWidgetTest, DisableAndEnableTab) {
+
+  ASSERT_TRUE(sidebar_->DisableTab(views_.queue));
+  EXPECT_EQ(3, sidebar_->count());
+  EXPECT_EQ(-1, sidebar_->IndexOfTab(views_.queue));
+  EXPECT_FALSE(sidebar_->DisableTab(views_.queue));
+
+  ASSERT_TRUE(sidebar_->EnableTab(views_.queue));
+  EXPECT_EQ(4, sidebar_->count());
+  EXPECT_EQ(3, sidebar_->IndexOfTab(views_.queue));
+  // Enabling a tab which is already there changes nothing.
+  ASSERT_TRUE(sidebar_->EnableTab(views_.queue));
+  EXPECT_EQ(4, sidebar_->count());
+
+}
+
+// The order of the tabs is kept when the user moves them, with the same settings as the old sidebar.
+TEST_F(SidebarWidgetTest, OrderIsSaved) {
+
+  sidebar_->rail()->moveTab(2, 0);
+  ASSERT_EQ(0, sidebar_->IndexOfTab(views_.files));
+  sidebar_->setCurrentIndex(1);
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+
+  Views views;
+  std::unique_ptr<SidebarWidget> sidebar = CreateSidebar(&views);
+  EXPECT_EQ(0, sidebar->IndexOfTab(views.files));
+  EXPECT_EQ(1, sidebar->IndexOfTab(views.collection));
+  EXPECT_EQ(2, sidebar->IndexOfTab(views.queue));
+  EXPECT_EQ(3, sidebar->IndexOfTab(views.tidal));
+
+  Settings s;
+  s.beginGroup(QLatin1String(kSettingsGroup));
+  EXPECT_EQ(1, s.value(SidebarWidget::kCurrentTab).toInt());
+  s.endGroup();
+
+}
+
+// Clicking the current tab asks to hide the drawer, and clicking another tab asks to show it again.
+TEST_F(SidebarWidgetTest, ClickingTabsTogglesTheDrawer) {
+
+  QSignalSpy spy(sidebar_.get(), &SidebarWidget::DrawerToggleRequested);
+
+  Q_EMIT sidebar_->rail()->tabBarClicked(sidebar_->currentIndex());
+  ASSERT_EQ(1, spy.count());
+  EXPECT_FALSE(spy.last().at(0).toBool());
+
+  sidebar_->SetDrawerVisible(false);
+  Q_EMIT sidebar_->rail()->tabBarClicked(1);
+  ASSERT_EQ(2, spy.count());
+  EXPECT_TRUE(spy.last().at(0).toBool());
+
+  // Another tab while the drawer is shown only switches the page.
+  sidebar_->SetDrawerVisible(true);
+  Q_EMIT sidebar_->rail()->tabBarClicked(2);
+  EXPECT_EQ(2, spy.count());
+
+}
+
+TEST_F(SidebarWidgetTest, KeyboardActivationTogglesTheDrawer) {
+
+  QObject::connect(sidebar_.get(), &SidebarWidget::DrawerToggleRequested, sidebar_.get(), &SidebarWidget::SetDrawerVisible);
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  NavigationRail *rail = sidebar_->rail();
+
+  for (const Qt::Key key : { Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space }) {
+    sidebar_->SetDrawerVisible(false);
+    QTest::keyClick(rail, key);
+    EXPECT_TRUE(sidebar_->drawer_visible());
+    EXPECT_EQ(views_.files->parentWidget(), Stack()->currentWidget());
+
+    // Holding the key must not repeatedly open and close the drawer.
+    QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
+    QCoreApplication::sendEvent(rail, &repeat);
+    EXPECT_TRUE(sidebar_->drawer_visible());
+
+    QTest::keyClick(rail, key);
+    EXPECT_FALSE(sidebar_->drawer_visible());
+  }
+
+}
+
+TEST_F(SidebarWidgetTest, VerticalKeysSkipUnavailableTabs) {
+
+  NavigationRail *rail = sidebar_->rail();
+  sidebar_->SetTabVisible(views_.queue, false);
+  rail->setTabEnabled(sidebar_->IndexOfTab(views_.files), false);
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.collection));
+
+  QTest::keyClick(rail, Qt::Key_Down);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  EXPECT_EQ(views_.tidal->parentWidget(), Stack()->currentWidget());
+  QTest::keyClick(rail, Qt::Key_Down);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+
+  QTest::keyClick(rail, Qt::Key_Up);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+  QTest::keyClick(rail, Qt::Key_Up);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+
+  // The horizontal arrow keys keep QTabBar's existing behavior.
+  QTest::keyClick(rail, Qt::Key_Right);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  QTest::keyClick(rail, Qt::Key_Left);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+
+}
+
+// Without the drawer, the sidebar is as narrow as the rail, so the playlist gets the room.
+TEST_F(SidebarWidgetTest, HiddenDrawerLeavesTheRail) {
+
+  sidebar_->SetDrawerVisible(false);
+  EXPECT_FALSE(sidebar_->drawer_visible());
+  EXPECT_EQ(NavigationRail::kWidth, sidebar_->maximumWidth());
+
+  sidebar_->SetDrawerVisible(true);
+  EXPECT_TRUE(sidebar_->drawer_visible());
+  EXPECT_EQ(QWIDGETSIZE_MAX, sidebar_->maximumWidth());
+
+}
+
+TEST_F(SidebarWidgetTest, BadgeOnTab) {
+
+  sidebar_->SetBadge(views_.queue, 3);
+  NavigationRail *rail = sidebar_->rail();
+  EXPECT_EQ(3, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.queue))));
+  EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.files))));
+
+  sidebar_->SetBadge(views_.queue, 0);
+  EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.queue))));
+
+}
+
+// Regression test: after a tab was moved, the tab starting the second group was painted lower, with the room for the line above it, while QTabBar kept its old size, so a click on the lower part of its button selected the tab below.
+TEST_F(SidebarWidgetTest, MovedTabsKeepTheirButtonsInside) {
+
+  SidebarWidget sidebar;
+  QLabel *collection = new QLabel(u"Collection"_s);
+  QLabel *tidal = new QLabel(u"Tidal"_s);
+  QLabel *qobuz = new QLabel(u"Qobuz"_s);
+  sidebar.AddTab(collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar.AddTab(tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.AddTab(qobuz, u"qobuz"_s, QIcon(), u"Qobuz"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.LoadSettings(QLatin1String(kSettingsGroup));
+
+  NavigationRail *rail = sidebar.rail();
+  ASSERT_EQ(1, sidebar.IndexOfTab(tidal));
+  // The tabs are laid out before they're moved, like in the window.
+  ASSERT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(1).height());
+
+  // Qobuz is moved before Tidal, so it starts the group now.
+  rail->moveTab(sidebar.IndexOfTab(qobuz), 1);
+  ASSERT_EQ(1, sidebar.IndexOfTab(qobuz));
+
+  for (int index = 0; index < rail->count(); ++index) {
+    const QRect button_rect = rail->ButtonRect(index);
+    EXPECT_TRUE(rail->tabRect(index).contains(button_rect)) << index;
+    EXPECT_EQ(index, rail->tabAt(QPoint(button_rect.center().x(), button_rect.bottom()))) << index;
+  }
+
+}
+
+// A hidden tab keeps its place, so the saved order of the tabs stays the same, and it comes back where it was.
+TEST_F(SidebarWidgetTest, HiddenTabKeepsItsPlace) {
+
+  NavigationRail *rail = sidebar_->rail();
+  const int files_index = sidebar_->IndexOfTab(views_.files);
+  const QPoint files_position = rail->tabRect(files_index).center();
+
+  sidebar_->SetTabVisible(views_.files, false);
+  EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
+  EXPECT_FALSE(rail->isTabVisible(files_index));
+  // It's disabled too, so the keys and the mouse wheel don't select it.
+  EXPECT_FALSE(rail->isTabEnabled(files_index));
+  EXPECT_TRUE(rail->tabRect(files_index).isEmpty());
+  // It can't be clicked where it was, the tab after it moved up.
+  EXPECT_NE(files_index, rail->tabAt(files_position));
+
+  sidebar_->SetTabVisible(views_.files, true);
+  EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
+  EXPECT_TRUE(rail->isTabVisible(files_index));
+  EXPECT_TRUE(rail->isTabEnabled(files_index));
+
+}
+
+TEST_F(SidebarWidgetTest, HidingTheCurrentTabShowsAnother) {
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  sidebar_->SetTabVisible(views_.files, false);
+
+  EXPECT_NE(sidebar_->IndexOfTab(views_.files), sidebar_->currentIndex());
+  EXPECT_FALSE(views_.files->isVisibleTo(Stack()));
+
+}
+
+// Like restoring Devices after the device has been unplugged between sessions.
+TEST_F(SidebarWidgetTest, RestoringAnUnavailableTabSelectsAnAvailablePage) {
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+  sidebar_->SetTabVisible(views_.files, false);
+
+  // The fallback must also skip unavailable tabs at the beginning of the rail.
+  sidebar_->SetTabVisible(views_.collection, false);
+  sidebar_->rail()->setTabEnabled(sidebar_->IndexOfTab(views_.queue), false);
+  Settings settings;
+  settings.beginGroup(QLatin1String(kSettingsGroup));
+  sidebar_->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab).toInt());
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  EXPECT_EQ(views_.tidal->parentWidget(), Stack()->currentWidget());
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.queue));
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  sidebar_->setCurrentIndex(42);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+
+}
+
+TEST_F(SidebarWidgetTest, RestoringATabWithNoneAvailableDoesNothing) {
+
+  for (QWidget *view : { views_.collection, views_.queue, views_.files, views_.tidal }) {
+    sidebar_->SetTabVisible(view, false);
+  }
+  const int previous_index = sidebar_->currentIndex();
+  QSignalSpy changed_spy(sidebar_.get(), &SidebarWidget::CurrentTabChanged);
+  QSignalSpy toggle_spy(sidebar_.get(), &SidebarWidget::DrawerToggleRequested);
+  sidebar_->setCurrentIndex(2);
+  sidebar_->setCurrentIndex(42);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Up);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Down);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Return);
+  EXPECT_EQ(previous_index, sidebar_->currentIndex());
+  EXPECT_TRUE(changed_spy.isEmpty());
+  EXPECT_TRUE(toggle_spy.isEmpty());
+
+  SidebarWidget empty_sidebar;
+  empty_sidebar.setCurrentIndex(0);
+  EXPECT_EQ(-1, empty_sidebar.currentIndex());
+
+}
+
+// A hidden tab doesn't count for the groups: when the first streaming service is hidden, the next one has the line above it.
+TEST_F(SidebarWidgetTest, HiddenTabsDontCountForTheGroups) {
+
+  SidebarWidget sidebar;
+  QLabel *collection = new QLabel(u"Collection"_s);
+  QLabel *tidal = new QLabel(u"Tidal"_s);
+  QLabel *qobuz = new QLabel(u"Qobuz"_s);
+  sidebar.AddTab(collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar.AddTab(tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.AddTab(qobuz, u"qobuz"_s, QIcon(), u"Qobuz"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.LoadSettings(QLatin1String(kSettingsGroup));
+
+  NavigationRail *rail = sidebar.rail();
+  ASSERT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar.IndexOfTab(qobuz)).height());
+
+  sidebar.SetTabVisible(tidal, false);
+  EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar.IndexOfTab(qobuz)).height());
+  EXPECT_EQ(2 * NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->sizeHint().height());
+
+}
+
+// In a narrow window the drawer floats over the playlist next to the rail, so the playlist keeps its width, a click next to it asks to hide it, and in a wide window it's next to the rail again.
+TEST_F(SidebarWidgetTest, DrawerFloatsInNarrowWindows) {
+
+  QWidget window;
+  QHBoxLayout *layout = new QHBoxLayout(&window);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+  SidebarWidget *sidebar = new SidebarWidget(&window);
+  sidebar->AddTab(new QLabel(u"Collection"_s), u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  QWidget *playlist = new QWidget(&window);
+  layout->addWidget(sidebar);
+  layout->addWidget(playlist, 1);
+  // Like the main window, which hides and shows the drawer when it's asked.
+  QObject::connect(sidebar, &SidebarWidget::DrawerToggleRequested, sidebar, &SidebarWidget::SetDrawerVisible);
+  QSignalSpy floating_spy(sidebar, &SidebarWidget::DrawerFloatingChanged);
+
+  window.resize(SidebarWidget::kFloatingDrawerWindowWidth - 200, 600);
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+
+  ASSERT_TRUE(sidebar->drawer_floating());
+  EXPECT_EQ(1, floating_spy.count());
+  QWidget *drawer = window.findChild<QWidget*>(u"sidebar_drawer"_s);
+  ASSERT_NE(nullptr, drawer);
+  EXPECT_EQ(&window, drawer->parentWidget());
+  EXPECT_FALSE(drawer->isVisible());
+  // The layout gives the playlist the room of the drawer.
+  ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return sidebar->width() == NavigationRail::kWidth; }, 5000)) << sidebar->width();
+
+  // A keyboard user can open the drawer even though narrow windows start with it closed.
+  QTest::keyClick(sidebar->rail(), Qt::Key_Return);
+  EXPECT_TRUE(drawer->isVisible());
+  EXPECT_EQ(sidebar->mapTo(&window, QPoint(NavigationRail::kWidth, 0)), drawer->geometry().topLeft());
+  EXPECT_EQ(sidebar->height(), drawer->height());
+  EXPECT_LT(drawer->geometry().right(), window.width() - 1);
+
+  QSignalSpy toggle_spy(sidebar, &SidebarWidget::DrawerToggleRequested);
+  QTest::mouseClick(playlist, Qt::LeftButton, Qt::NoModifier, QPoint(playlist->width() - 10, playlist->height() / 2));
+  EXPECT_EQ(1, toggle_spy.count());
+  EXPECT_FALSE(drawer->isVisible());
+
+  window.resize(SidebarWidget::kFloatingDrawerWindowWidth + 200, 600);
+  ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return !sidebar->drawer_floating(); }, 5000));
+  EXPECT_EQ(2, floating_spy.count());
+  EXPECT_EQ(sidebar, drawer->parentWidget());
+
+}
+
+// Like in the main window, the view of the page is created before the sidebar, and the buttons of the rail after the drawer.
+// The keyboard focus goes from the rail and its buttons to the drawer, then to the rest of the window.
+TEST_F(SidebarWidgetTest, FocusGoesFromTheRailToTheDrawer) {
+
+  QWidget window;
+  QLineEdit *view = new QLineEdit(&window);
+  QHBoxLayout *layout = new QHBoxLayout(&window);
+  SidebarWidget *sidebar = new SidebarWidget(&window);
+  QLineEdit *playlist = new QLineEdit(&window);
+  layout->addWidget(sidebar);
+  layout->addWidget(playlist, 1);
+  sidebar->AddTab(view, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  QToolButton *settings_button = sidebar->AddRailButton(QIcon(), u"Settings"_s);
+  QToolButton *menu_button = sidebar->AddRailButton(QIcon(), u"Menu"_s);
+  QToolButton *hide_button = window.findChild<QToolButton*>(u"sidebar_hide_button"_s);
+  ASSERT_NE(nullptr, hide_button);
+
+  // The scroll buttons of the rail, shown when its tabs don't fit, don't take the focus, the keys scroll to the tabs.
+  const QList<QToolButton*> scroll_buttons = sidebar->rail()->findChildren<QToolButton*>();
+  for (const QToolButton *scroll_button : scroll_buttons) {
+    EXPECT_EQ(Qt::NoFocus, scroll_button->focusPolicy());
+  }
+
+  // The widgets taking the focus with the tab key, in the order of the focus chain, starting at the rail.
+  QList<QWidget*> focus_order;
+  QWidget *widget = sidebar->rail();
+  do {
+    if ((widget->focusPolicy() & Qt::TabFocus) && !widget->isHidden()) {
+      focus_order << widget;
+    }
+    widget = widget->nextInFocusChain();
+  } while (widget != sidebar->rail());
+
+  EXPECT_EQ(QList<QWidget*>() << sidebar->rail() << settings_button << menu_button << hide_button << view << playlist, focus_order);
+
+}
+
+// The first tab of the streaming services has room for the line separating them from the collection.
+TEST_F(SidebarWidgetTest, StreamingTabsStartASecondGroup) {
+
+  NavigationRail *rail = sidebar_->rail();
+  EXPECT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar_->IndexOfTab(views_.files)).height());
+  EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar_->IndexOfTab(views_.tidal)).height());
+  EXPECT_EQ(NavigationRail::kWidth, rail->sizeHint().width());
+
+}

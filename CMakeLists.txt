@@ -557,6 +557,8 @@ set(SOURCES
   src/core/jsonbaserequest.cpp
   src/core/oauthenticator.cpp
   src/core/appearance.cpp
+  src/core/themetokens.cpp
+  src/core/symboliciconengine.cpp
 
   src/utilities/strutils.cpp
   src/utilities/envutils.cpp
@@ -576,6 +578,7 @@ set(SOURCES
   src/utilities/xmlutils.cpp
   src/utilities/filemanagerutils.cpp
   src/utilities/coverutils.cpp
+  src/utilities/audioformatutils.cpp
   src/utilities/screenutils.cpp
   src/utilities/textencodingutils.cpp
   src/utilities/styleutils.cpp
@@ -833,8 +836,8 @@ set(SOURCES
   src/widgets/autoexpandingtreeview.cpp
   src/widgets/busyindicator.cpp
   src/widgets/clickablelabel.cpp
-  src/widgets/fancytabwidget.cpp
-  src/widgets/fancytabbar.cpp
+  src/widgets/navigationrail.cpp
+  src/widgets/sidebarwidget.cpp
   src/widgets/fancytabdata.cpp
   src/widgets/favoritewidget.cpp
   src/widgets/freespacebar.cpp
@@ -848,7 +851,8 @@ set(SOURCES
   src/widgets/ratingbox.cpp
   src/widgets/linetextedit.cpp
   src/widgets/multiloadingindicator.cpp
-  src/widgets/playingwidget.cpp
+  src/widgets/nowplayingstrip.cpp
+  src/widgets/playpausebutton.cpp
   src/widgets/renametablineedit.cpp
   src/widgets/sliderslider.cpp
   src/widgets/prettyslider.cpp
@@ -1148,8 +1152,8 @@ set(HEADERS
   src/widgets/autoexpandingtreeview.h
   src/widgets/busyindicator.h
   src/widgets/clickablelabel.h
-  src/widgets/fancytabwidget.h
-  src/widgets/fancytabbar.h
+  src/widgets/navigationrail.h
+  src/widgets/sidebarwidget.h
   src/widgets/fancytabdata.h
   src/widgets/favoritewidget.h
   src/widgets/freespacebar.h
@@ -1161,7 +1165,8 @@ set(HEADERS
   src/widgets/ratingbox.h
   src/widgets/linetextedit.h
   src/widgets/multiloadingindicator.h
-  src/widgets/playingwidget.h
+  src/widgets/nowplayingstrip.h
+  src/widgets/playpausebutton.h
   src/widgets/renametablineedit.h
   src/widgets/sliderslider.h
   src/widgets/prettyslider.h

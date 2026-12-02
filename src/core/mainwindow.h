@@ -44,6 +44,7 @@
 #include <QStringList>
 #include <QUrl>
 #include <QImage>
+#include <QColor>
 #include <QTimer>
 #include <QtEvents>
 
@@ -102,9 +103,11 @@ class WinSystemMediaTransportControls;
 #endif
 class AddStreamDialog;
 class RadioViewContainer;
+class StyleSheetLoader;
 #if QT_CONFIG(sessionmanager)
 class QSessionManager;
 #endif
+class QToolButton;
 
 #ifdef HAVE_DISCORD_RPC
 class DiscordRichPresence;
@@ -235,9 +238,6 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void AddStream();
   void AddStreamAccepted();
 
-  void PlayingWidgetPositionChanged(const bool above_status_bar);
-
-
   void ShowCoverManager();
   void ShowEqualizer();
 
@@ -255,8 +255,11 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void OpenSettingsDialog();
   void OpenSettingsDialogAtPage(const SettingsDialog::Page page);
 
-  void TabSwitched();
+  void ShowNowPlaying();
+  void SetMenuBarVisible(const bool visible);
+  void ShowAppMenu();
   void ToggleSidebar(const bool checked);
+  void DrawerFloatingChanged(const bool floating);
   void ToggleSearchCoverAuto(const bool checked);
   void SaveGeometry();
 
@@ -304,6 +307,9 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
  private:
   void SaveSettings();
+  // Shows or hides the drawer next to the rail, the splitter gets the width of the sidebar.
+  void ShowDockedDrawer(const bool visible);
+  void SetupAppMenu(const bool show_menu_bar);
 
   static void ApplyAddBehaviour(const BehaviourSettings::AddBehaviour b, MimeData *mimedata);
   void ApplyPlayBehaviour(const BehaviourSettings::PlayBehaviour b, MimeData *mimedata) const;
@@ -431,7 +437,6 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QTimer *metadata_queue_timer_;
 
   bool keep_running_;
-  bool playing_widget_;
 #ifdef HAVE_DBUS
   bool taskbar_progress_;
 #endif
@@ -453,6 +458,15 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   bool playlists_loaded_;
   bool delete_files_;
   QList<CommandlineOptions> pending_options_;
+
+  // The menu at the bottom of the rail, it has the menus of the menu bar, which is hidden unless the desktop shows it itself.
+  QMenu *app_menu_;
+  QToolButton *app_menu_button_;
+  QAction *action_show_menu_bar_;
+
+  StyleSheetLoader *css_loader_;
+  // The accent color the stylesheet has.
+  QColor stylesheet_accent_color_;
 
   class MetadataQueueEntry {
    public:

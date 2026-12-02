@@ -140,6 +140,26 @@ const char *const kRemovedKeys[] = {
   "Tidal/username",
   "Tidal/password",
   "Transcoder/faac/profile",
+  // The sidebar with tabs and the playing widget were replaced by the navigation rail and the playing bar.
+  "MainWindow/tab_mode",
+  "Behaviour/playing_widget",
+  "Appearance/tab_system_color",
+  "Appearance/tab_gradient",
+  "Appearance/tab_color",
+  "Appearance/icon_size_tabbar_small_mode",
+  "Appearance/icon_size_tabbar_large_mode",
+};
+
+// A setting with a new default, and the default of older versions.
+struct OldDefault {
+  const char *group;
+  const char *key;
+  int value;
+};
+
+const OldDefault kOldIconSizeDefaults[] = {
+  {"Appearance", "icon_size_play_control_buttons", 32},
+  {"Appearance", "icon_size_playlist_buttons", 20},
 };
 
 void MigrateRenamedKeys(Settings &s) {
@@ -165,6 +185,21 @@ void MigrateRenamedKeys(Settings &s) {
     if (case_only && s.format() == QSettings::IniFormat) s.sync();
 #endif
     if (!s.contains(new_key)) s.setValue(new_key, value);
+  }
+
+}
+
+// The buttons of the playing bar and the playlist header are smaller, older versions saved all icon sizes with the settings, so the old defaults are removed and the new defaults are used.
+// Older versions saved the size of the tab bar icons with them, which is removed after this, so a size chosen later is kept, even when it's the old default.
+void MigrateIconSizes(Settings &s) {
+
+  if (!s.contains(u"Appearance/icon_size_tabbar_small_mode"_s)) return;
+
+  for (const OldDefault &old_default : kOldIconSizeDefaults) {
+    const QString key = QString::fromLatin1(old_default.group) + u'/' + QString::fromLatin1(old_default.key);
+    if (s.contains(key) && s.value(key).toInt() == old_default.value) {
+      s.remove(key);
+    }
   }
 
 }
@@ -253,6 +288,8 @@ void Migrate() {
 
   Settings s;
   MigrateRenamedKeys(s);
+  // Before the removed keys, it needs to know whether the tab bar icon sizes were saved.
+  MigrateIconSizes(s);
   MigrateRemovedKeys(s);
   MigrateTranscoder(s);
   MigrateScrobblerSources(s);

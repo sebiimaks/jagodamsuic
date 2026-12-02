@@ -124,8 +124,10 @@
 #include "songeditor/lyricseditor.h"
 #include "songeditor/trackselectiondialog.h"
 #include "organize/organizedialog.h"
-#include "widgets/fancytabwidget.h"
-#include "widgets/playingwidget.h"
+#include "widgets/sidebarwidget.h"
+#include "widgets/navigationrail.h"
+#include "widgets/nowplayingstrip.h"
+#include "widgets/playpausebutton.h"
 #include "widgets/volumeslider.h"
 #include "widgets/multiloadingindicator.h"
 #include "widgets/trackslider.h"
@@ -267,6 +269,9 @@ using namespace Qt::Literals::StringLiterals;
 namespace {
 const int kTrackSliderUpdateTimeMs = 200;
 const int kTrackPositionUpdateTimeMs = 1000;
+
+// The width of the sidebar with the drawer open, when there's no width from before: the rail and a drawer of 288 pixels.
+constexpr int kDefaultSidebarWidth = NavigationRail::kWidth + 288;
 
 // Returns the rows of the playlist for the rows of the filter, which stay valid when the filter changes.
 QList<QPersistentModelIndex> SourceIndexes(Playlist *playlist, const QModelIndexList &proxy_indexes) {
@@ -446,7 +451,6 @@ MainWindow::MainWindow(Application *app,
       track_slider_timer_(new QTimer(this)),
       metadata_queue_timer_(new QTimer(this)),
       keep_running_(false),
-      playing_widget_(true),
 #ifdef HAVE_DBUS
       taskbar_progress_(false),
 #endif
@@ -461,7 +465,11 @@ MainWindow::MainWindow(Application *app,
       exit_count_(0),
       exit_started_(false),
       playlists_loaded_(false),
-      delete_files_(false) {
+      delete_files_(false),
+      app_menu_(nullptr),
+      app_menu_button_(nullptr),
+      action_show_menu_bar_(nullptr),
+      css_loader_(nullptr) {
 
   qLog(Debug) << "Starting";
 
@@ -487,43 +495,60 @@ MainWindow::MainWindow(Application *app,
 
   ui_->multi_loading_indicator->SetTaskManager(app_->task_manager());
   context_view_->Init(collection_view_->view(), album_cover_choice_controller_, app_->player(), app_->lyrics_providers());
-  ui_->widget_playing->Init(album_cover_choice_controller_);
+  ui_->now_playing->Init(album_cover_choice_controller_);
 
   // Initialize the search widget
   StyleHelper::setBaseColor(palette().color(QPalette::Highlight).darker());
 
-  // Add tabs to the fancy tab widget
-  ui_->tabs->AddTab(context_view_, u"context"_s, IconLoader::Load(u"strawberry"_s, true, 0, 32), tr("Context"));
-  ui_->tabs->AddTab(collection_view_, u"collection"_s, IconLoader::Load(u"library-music"_s, true, 0, 32), tr("Collection"));
-  ui_->tabs->AddTab(queue_view_, u"queue"_s, IconLoader::Load(u"footsteps"_s, true, 0, 32), tr("Queue"));
-  ui_->tabs->AddTab(playlist_list_, u"playlists"_s, IconLoader::Load(u"view-media-playlist"_s, true, 0, 32), tr("Playlists"));
-  ui_->tabs->AddTab(smartplaylists_view_, u"smartplaylists"_s, IconLoader::Load(u"view-media-playlist"_s, true, 0, 32), tr("Smart playlists"));
-  ui_->tabs->AddTab(file_view_, u"files"_s, IconLoader::Load(u"document-open"_s, true, 0, 32), tr("Files"));
-  ui_->tabs->AddTab(radio_view_, u"radios"_s, IconLoader::Load(u"radio"_s, true, 0, 32), tr("Radios"));
-  ui_->tabs->AddTab(device_view_, u"devices"_s, IconLoader::Load(u"device"_s, true, 0, 32), tr("Devices"));
+  // Add tabs to the navigation rail, the line icons are drawn in the colors of the rail, the streaming services keep their logos.
+  ui_->tabs->AddTab(context_view_, u"context"_s, IconLoader::Load(u"symbolic-now-playing"_s), tr("Now playing"));
+  ui_->tabs->AddTab(collection_view_, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), tr("Collection"));
+  ui_->tabs->AddTab(queue_view_, u"queue"_s, IconLoader::Load(u"symbolic-queue"_s), tr("Queue"));
+  ui_->tabs->AddTab(playlist_list_, u"playlists"_s, IconLoader::Load(u"symbolic-playlists"_s), tr("Playlists"));
+  ui_->tabs->AddTab(smartplaylists_view_, u"smartplaylists"_s, IconLoader::Load(u"symbolic-smart-playlists"_s), tr("Smart playlists"));
+  ui_->tabs->AddTab(file_view_, u"files"_s, IconLoader::Load(u"symbolic-files"_s), tr("Files"));
+  ui_->tabs->AddTab(radio_view_, u"radios"_s, IconLoader::Load(u"symbolic-radios"_s), tr("Radios"));
+  ui_->tabs->AddTab(device_view_, u"devices"_s, IconLoader::Load(u"symbolic-devices"_s), tr("Devices"));
 #ifdef HAVE_SUBSONIC
-  ui_->tabs->AddTab(subsonic_view_, u"subsonic"_s, IconLoader::Load(u"subsonic"_s, true, 0, 32), tr("Subsonic"));
+  ui_->tabs->AddTab(subsonic_view_, u"subsonic"_s, IconLoader::Load(u"subsonic"_s, true, 0, 32), tr("Subsonic"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_TIDAL
-  ui_->tabs->AddTab(tidal_view_, u"tidal"_s, IconLoader::Load(u"tidal"_s, true, 0, 32), tr("Tidal"));
+  ui_->tabs->AddTab(tidal_view_, u"tidal"_s, IconLoader::Load(u"tidal"_s, true, 0, 32), tr("Tidal"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_SPOTIFY
-  ui_->tabs->AddTab(spotify_view_, u"spotify"_s, IconLoader::Load(u"spotify"_s, true, 0, 32), tr("Spotify"));
+  ui_->tabs->AddTab(spotify_view_, u"spotify"_s, IconLoader::Load(u"spotify"_s, true, 0, 32), tr("Spotify"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_QOBUZ
-  ui_->tabs->AddTab(qobuz_view_, u"qobuz"_s, IconLoader::Load(u"qobuz"_s, true, 0, 32), tr("Qobuz"));
+  ui_->tabs->AddTab(qobuz_view_, u"qobuz"_s, IconLoader::Load(u"qobuz"_s, true, 0, 32), tr("Qobuz"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_PLEX
-  ui_->tabs->AddTab(plex_view_, u"plex"_s, IconLoader::Load(u"plex"_s, true, 0, 32), tr("Plex"));
+  ui_->tabs->AddTab(plex_view_, u"plex"_s, IconLoader::Load(u"plex"_s, true, 0, 32), tr("Plex"), SidebarWidget::TabGroup::Streaming);
 #endif
 #ifdef HAVE_JELLYFIN
-  ui_->tabs->AddTab(jellyfin_view_, u"jellyfin"_s, IconLoader::Load(u"jellyfin"_s, true, 0, 32), tr("Jellyfin"));
+  ui_->tabs->AddTab(jellyfin_view_, u"jellyfin"_s, IconLoader::Load(u"jellyfin"_s, true, 0, 32), tr("Jellyfin"), SidebarWidget::TabGroup::Streaming);
 #endif
 
-  // Add the playing widget to the fancy tab widget
-  ui_->tabs->AddBottomWidget(ui_->widget_playing);
-  ui_->tabs->SetBackgroundPixmap(QPixmap(u":/pictures/sidebar-background.png"_s));
   ui_->tabs->LoadSettings(QLatin1String(MainWindowSettings::kSettingsGroup));
+
+  // The rail only has the devices while there are any, connected or remembered.
+  const auto update_devices_tab = [this]() { ui_->tabs->SetTabVisible(device_view_, app_->device_manager()->rowCount(QModelIndex()) > 0); };
+  QObject::connect(&*app_->device_manager(), &DeviceManager::rowsInserted, this, update_devices_tab);
+  QObject::connect(&*app_->device_manager(), &DeviceManager::rowsRemoved, this, update_devices_tab);
+  QObject::connect(&*app_->device_manager(), &DeviceManager::modelReset, this, update_devices_tab);
+  update_devices_tab();
+
+  // The rail shows the number of queued tracks on the queue tab.
+  QObject::connect(queue_view_, &QueueView::QueueCountChanged, this, [this](const int queue_count) { ui_->tabs->SetBadge(queue_view_, queue_count); });
+
+  // Clicking the current tab hides the drawer and leaves the rail, like the "Show sidebar" action.
+  QObject::connect(ui_->tabs, &SidebarWidget::DrawerToggleRequested, this, [this](const bool visible) {
+    ui_->action_toggle_show_sidebar->setChecked(visible);
+    ToggleSidebar(visible);
+  });
+  QObject::connect(ui_->tabs, &SidebarWidget::DrawerFloatingChanged, this, &MainWindow::DrawerFloatingChanged);
+
+  QToolButton *rail_settings_button = ui_->tabs->AddRailButton(IconLoader::Load(u"symbolic-settings"_s), tr("Settings"));
+  QObject::connect(rail_settings_button, &QToolButton::clicked, ui_->action_settings, &QAction::trigger);
 
   track_position_timer_->setInterval(kTrackPositionUpdateTimeMs);
   QObject::connect(track_position_timer_, &QTimer::timeout, this, &MainWindow::UpdateTrackPosition);
@@ -582,11 +607,11 @@ MainWindow::MainWindow(Application *app,
 
   ui_->action_open_file->setIcon(IconLoader::Load(u"document-open"_s));
   ui_->action_open_cd->setIcon(IconLoader::Load(u"media-optical"_s));
-  ui_->action_previous_track->setIcon(IconLoader::Load(u"media-skip-backward"_s));
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
-  ui_->action_stop->setIcon(IconLoader::Load(u"media-playback-stop"_s));
-  ui_->action_stop_after_this_track->setIcon(IconLoader::Load(u"media-playback-stop"_s));
-  ui_->action_next_track->setIcon(IconLoader::Load(u"media-skip-forward"_s));
+  ui_->action_previous_track->setIcon(IconLoader::Load(u"symbolic-previous"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
+  ui_->action_stop->setIcon(IconLoader::Load(u"symbolic-stop"_s));
+  ui_->action_stop_after_this_track->setIcon(IconLoader::Load(u"symbolic-stop"_s));
+  ui_->action_next_track->setIcon(IconLoader::Load(u"symbolic-next"_s));
   ui_->action_quit->setIcon(IconLoader::Load(u"application-exit"_s));
 
   // Playlist
@@ -596,7 +621,7 @@ MainWindow::MainWindow(Application *app,
   ui_->action_add_stream->setIcon(IconLoader::Load(u"document-open-remote"_s));
   ui_->action_shuffle_mode->setIcon(IconLoader::Load(u"media-playlist-shuffle"_s));
   ui_->action_repeat_mode->setIcon(IconLoader::Load(u"media-playlist-repeat"_s));
-  ui_->action_new_playlist->setIcon(IconLoader::Load(u"document-new"_s));
+  ui_->action_new_playlist->setIcon(IconLoader::Load(u"symbolic-add"_s));
   ui_->action_save_playlist->setIcon(IconLoader::Load(u"document-save"_s));
   ui_->action_load_playlist->setIcon(IconLoader::Load(u"document-open"_s));
   ui_->action_jump->setIcon(IconLoader::Load(u"go-jump"_s));
@@ -620,13 +645,13 @@ MainWindow::MainWindow(Application *app,
   ui_->action_stop_collection_scan->setIcon(IconLoader::Load(u"dialog-error"_s));
   ui_->action_settings->setIcon(IconLoader::Load(u"configure"_s));
   ui_->action_console->setIcon(IconLoader::Load(u"keyboard"_s));
-  ui_->action_toggle_show_sidebar->setIcon(IconLoader::Load(u"view-choose"_s));
+  ui_->action_toggle_show_sidebar->setIcon(IconLoader::Load(u"symbolic-panel"_s));
   ui_->action_auto_complete_tags->setIcon(IconLoader::Load(u"musicbrainz"_s));
 
   // Scrobble
 
   ui_->action_toggle_scrobbling->setIcon(IconLoader::Load(u"scrobble-disabled"_s));
-  ui_->action_love->setIcon(IconLoader::Load(u"love"_s));
+  ui_->action_love->setIcon(IconLoader::Load(u"symbolic-love"_s));
 
   // File view connections
   QObject::connect(file_view_, &FileView::AddToPlaylist, this, &MainWindow::AddToPlaylist);
@@ -715,6 +740,9 @@ MainWindow::MainWindow(Application *app,
   playlist_actions.active_playlist = ui_->action_active_playlist;
   playlist_actions.close_playlist = ui_->action_close_playlist;
   playlist_actions.save_all_playlists = ui_->action_save_all_playlists;
+  playlist_actions.shuffle_playlist = ui_->action_shuffle;
+  playlist_actions.remove_duplicates = ui_->action_remove_duplicates;
+  playlist_actions.remove_unavailable = ui_->action_remove_unavailable;
   ui_->playlist->SetActions(playlist_actions);
   // Add the shuffle and repeat action groups to the menu
   ui_->action_shuffle_mode->setMenu(ui_->playlist_sequence->shuffle_menu());
@@ -725,6 +753,8 @@ MainWindow::MainWindow(Application *app,
   stop_menu->addAction(ui_->action_stop);
   stop_menu->addAction(ui_->action_stop_after_this_track);
   ui_->stop_button->setMenu(stop_menu);
+  ui_->pause_play_button->setMenu(stop_menu);
+  ui_->stop_button->hide();
 
   // Player connections
   QObject::connect(ui_->volume, &VolumeSlider::valueChanged, &*app_->player(), &Player::SetVolumeFromSlider);
@@ -1017,9 +1047,6 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(globalshortcuts_manager_, &GlobalShortcutsManager::Love, &*app_->scrobbler(), &AudioScrobbler::Love);
 #endif
 
-  // Fancy tabs
-  QObject::connect(ui_->tabs, &FancyTabWidget::CurrentTabChanged, this, &MainWindow::TabSwitched);
-
   // Context
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, context_view_, &ContextView::SongChanged);
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongMetadataChanged, context_view_, &ContextView::SongChanged);
@@ -1031,15 +1058,14 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(&*app_->player(), &Player::Error, context_view_, &ContextView::Error);
   QObject::connect(this, &MainWindow::AlbumCoverReady, context_view_, &ContextView::AlbumCoverLoaded);
   QObject::connect(this, &MainWindow::SearchCoverInProgress, context_view_->album_widget(), &ContextAlbum::SearchCoverInProgress);
-  QObject::connect(context_view_, &ContextView::AlbumEnabledChanged, this, &MainWindow::TabSwitched);
   QObject::connect(context_view_, &ContextView::SaveLyrics, &*app_->collection(), &CollectionManager::SaveLyrics);
   QObject::connect(context_view_, &ContextView::EditLyrics, this, &MainWindow::EditSongLyrics);
 
   // Analyzer
   QObject::connect(ui_->analyzer, &AnalyzerContainer::WheelEvent, this, &MainWindow::VolumeWheelEvent);
 
-  // Statusbar widgets
-  ui_->playlist_summary->setMinimumWidth(QFontMetrics(font()).horizontalAdvance(u"WW selected of WW tracks - [ WW:WW ]"_s));
+  // The summary of the playlist and the progress of running tasks are in the header of the playlist, next to the filter field.
+  ui_->playlist->AddHeaderWidget(ui_->status_bar_stack);
   ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::TaskCountChange, this, &MainWindow::TaskCountChanged);
 
@@ -1060,28 +1086,25 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(ui_->track_slider->waveform_proxy_style(), &WaveformProxyStyle::WaveformShow, &*app_->waveform_controller(), &WaveformController::SetEnabled);
 #endif
 
-  // Playing widget
-  qLog(Debug) << "Creating playing widget";
-  ui_->widget_playing->set_ideal_height(ui_->status_bar->sizeHint().height() + ui_->player_controls->sizeHint().height());
-  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, ui_->widget_playing, &PlayingWidget::SongChanged);
-  QObject::connect(&*app_->player(), &Player::PlaylistFinished, ui_->widget_playing, &PlayingWidget::Stopped);
-  QObject::connect(&*app_->player(), &Player::Playing, ui_->widget_playing, &PlayingWidget::Playing);
-  QObject::connect(&*app_->player(), &Player::Stopped, ui_->widget_playing, &PlayingWidget::Stopped);
-  QObject::connect(&*app_->player(), &Player::Error, ui_->widget_playing, &PlayingWidget::Error);
-  QObject::connect(ui_->widget_playing, &PlayingWidget::ShowAboveStatusBarChanged, this, &MainWindow::PlayingWidgetPositionChanged);
-  QObject::connect(this, &MainWindow::AlbumCoverReady, ui_->widget_playing, &PlayingWidget::AlbumCoverLoaded);
-  QObject::connect(this, &MainWindow::SearchCoverInProgress, ui_->widget_playing, &PlayingWidget::SearchCoverInProgress);
+  // The song in the playing bar, with its cover and the format of the file.
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, ui_->now_playing, &NowPlayingStrip::SongChanged);
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongMetadataChanged, ui_->now_playing, &NowPlayingStrip::SongChanged);
+  QObject::connect(&*app_->player(), &Player::PlaylistFinished, ui_->now_playing, &NowPlayingStrip::Stopped);
+  QObject::connect(&*app_->player(), &Player::Stopped, ui_->now_playing, &NowPlayingStrip::Stopped);
+  QObject::connect(this, &MainWindow::AlbumCoverReady, ui_->now_playing, &NowPlayingStrip::AlbumCoverLoaded);
+  QObject::connect(this, &MainWindow::SearchCoverInProgress, ui_->now_playing, &NowPlayingStrip::SearchCoverInProgress);
+  QObject::connect(ui_->now_playing, &NowPlayingStrip::FormatBadgeClicked, this, &MainWindow::ShowNowPlaying);
 
   QObject::connect(ui_->action_console, &QAction::triggered, this, &MainWindow::ShowConsole);
-  PlayingWidgetPositionChanged(ui_->widget_playing->show_above_status_bar());
 
   // Load theme
   // We need to save the default/system palette now, before loading user preferred theme (which will override it), to be able to restore it later
   appearance_->set_default_style(default_style);
   appearance_->set_system_palette(QApplication::palette());
   appearance_->LoadCustomPaletteColors();
-  StyleSheetLoader *css_loader = new StyleSheetLoader(this);
-  css_loader->SetStyleSheet(this, u":/style/strawberry.css"_s);
+  css_loader_ = new StyleSheetLoader(this);
+  stylesheet_accent_color_ = Appearance::AccentColor();
+  css_loader_->SetStyleSheet(this, u":/style/strawberry.css"_s);
 
   // Load playlists
   app_->playlist_manager()->Init(ui_->playlist_sequence, ui_->playlist);
@@ -1123,16 +1146,12 @@ MainWindow::MainWindow(Application *app,
   }
 
   if (!settings.contains(MainWindowSettings::kSplitterState) || !ui_->splitter->restoreState(settings.value(MainWindowSettings::kSplitterState).toByteArray())) {
-    ui_->splitter->setSizes(QList<int>() << 20 << (width() - 20));
+    ui_->splitter->setSizes(QList<int>() << kDefaultSidebarWidth << (width() - kDefaultSidebarWidth));
   }
+  // While the drawer is hidden, the splitter state only has the width of the rail, so the width with the drawer is saved too.
+  ui_->tabs->set_expanded_width(settings.value(MainWindowSettings::kSidebarWidth, 0).toInt());
 
-  ui_->tabs->setCurrentIndex(settings.value(FancyTabWidget::kCurrentTab, 1).toInt());
-  FancyTabWidget::Mode default_mode = FancyTabWidget::Mode::LargeSidebar;
-  FancyTabWidget::Mode tab_mode = static_cast<FancyTabWidget::Mode>(settings.value(FancyTabWidget::kTabMode, static_cast<int>(default_mode)).toInt());
-  if (tab_mode == FancyTabWidget::Mode::None) tab_mode = default_mode;
-  ui_->tabs->SetMode(tab_mode);
-
-  TabSwitched();
+  ui_->tabs->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab, 1).toInt());
 
   file_view_->SetPath(settings.value(MainWindowSettings::kFilePath, QDir::homePath()).toString());
 
@@ -1192,9 +1211,12 @@ MainWindow::MainWindow(Application *app,
 #endif
 
   bool show_sidebar = settings.value(MainWindowSettings::kShowSidebar, MainWindowSettings::kDefaultShowSidebar).toBool();
-  ui_->sidebar_layout->setVisible(show_sidebar);
   ui_->action_toggle_show_sidebar->setChecked(show_sidebar);
-  TabSwitched();
+  if (!show_sidebar) {
+    ToggleSidebar(false);
+  }
+
+  SetupAppMenu(settings.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool());
 
   QShortcut *close_window_shortcut = new QShortcut(this);
   close_window_shortcut->setKey(Qt::CTRL | Qt::SHIFT | Qt::Key_W);
@@ -1300,12 +1322,10 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(BehaviourSettings::kSettingsGroup);
   keep_running_ = keeprunning_available && s.value(BehaviourSettings::kKeepRunning, BehaviourSettings::kDefaultKeepRunning).toBool();
-  playing_widget_ = s.value(BehaviourSettings::kPlayingWidget, BehaviourSettings::kDefaultPlayingWidget).toBool();
   bool trayicon_progress = s.value(BehaviourSettings::kTrayIconProgress, BehaviourSettings::kDefaultTrayIconProgress).toBool();
 #ifdef HAVE_DBUS
   const bool taskbar_progress = s.value(BehaviourSettings::kTaskbarProgress, BehaviourSettings::kDefaultTaskbarProgress).toBool();
 #endif
-  if (playing_widget_ != ui_->widget_playing->IsEnabled()) TabSwitched();
   doubleclick_addmode_ = static_cast<BehaviourSettings::AddBehaviour>(s.value(BehaviourSettings::kDoubleClickAddMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickAddMode)).toInt());
   doubleclick_playmode_ = static_cast<BehaviourSettings::PlayBehaviour>(s.value(BehaviourSettings::kDoubleClickPlayMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickPlayMode)).toInt());
   doubleclick_playlist_addmode_ = static_cast<BehaviourSettings::PlaylistAddBehaviour>(s.value(BehaviourSettings::kDoubleClickPlaylistAddMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickPlaylistAddMode)).toInt());
@@ -1314,6 +1334,8 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(AppearanceSettings::kSettingsGroup);
   int iconsize = s.value(AppearanceSettings::kIconSizePlayControlButtons, AppearanceSettings::kDefaultIconSizePlayControlButtons).toInt();
+  const bool show_format_badge = s.value(AppearanceSettings::kShowFormatBadge, AppearanceSettings::kDefaultShowFormatBadge).toBool();
+  const bool show_analyzer = s.value(AppearanceSettings::kShowAnalyzer, AppearanceSettings::kDefaultShowAnalyzer).toBool();
   s.endGroup();
 
   systemtrayicon_->SetTrayiconProgress(trayicon_progress);
@@ -1330,6 +1352,19 @@ void MainWindow::ReloadSettings() {
   ui_->stop_button->setIconSize(QSize(iconsize, iconsize));
   ui_->forward_button->setIconSize(QSize(iconsize, iconsize));
   ui_->button_love->setIconSize(QSize(iconsize, iconsize));
+
+  ui_->now_playing->SetFormatBadgeEnabled(show_format_badge);
+  // The analyzer stops drawing while it's hidden.
+  ui_->analyzer->setVisible(show_analyzer);
+
+  // The stylesheet and the widgets which paint themselves use the accent color.
+  // The appearance settings read it again when they're saved, so the stylesheet is compared with the accent it has.
+  Appearance::ReloadAccentColor();
+  if (css_loader_ && Appearance::AccentColor() != stylesheet_accent_color_) {
+    stylesheet_accent_color_ = Appearance::AccentColor();
+    css_loader_->UpdateStyleSheets();
+    update();
+  }
 
   s.beginGroup(BackendSettings::kSettingsGroup);
   bool volume_control = s.value(BackendSettings::kVolumeControl, BackendSettings::kDefaultVolumeControl).toBool();
@@ -1354,7 +1389,13 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(MainWindowSettings::kSettingsGroup);
   album_cover_choice_controller_->search_cover_auto_action()->setChecked(s.value(MainWindowSettings::kSearchForCoverAuto, MainWindowSettings::kDefaultSearchForCoverAuto).toBool());
+  const bool show_menu_bar = s.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool();
   s.endGroup();
+
+  // The menu bar can be shown from the settings too, the action isn't there before the menu is set up, or with a native menu bar.
+  if (action_show_menu_bar_) {
+    action_show_menu_bar_->setChecked(show_menu_bar);
+  }
 
 #ifdef HAVE_SUBSONIC
   s.beginGroup(SubsonicSettings::kSettingsGroup);
@@ -1516,7 +1557,10 @@ void MainWindow::SaveSettings() {
 
   Settings s;
   s.beginGroup(MainWindowSettings::kSettingsGroup);
-  s.setValue(MainWindowSettings::kShowSidebar, ui_->action_toggle_show_sidebar->isChecked());
+  // The action is for the floating drawer in a narrow window, the setting is for the drawer next to the rail.
+  if (!ui_->tabs->drawer_floating()) {
+    s.setValue(MainWindowSettings::kShowSidebar, ui_->action_toggle_show_sidebar->isChecked());
+  }
   s.setValue(MainWindowSettings::kSearchForCoverAuto, album_cover_choice_controller_->search_cover_auto_action()->isChecked());
   s.endGroup();
 
@@ -1624,7 +1668,7 @@ void MainWindow::MediaStopped() {
 
   ui_->action_stop->setEnabled(false);
   ui_->action_stop_after_this_track->setEnabled(false);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
   ui_->action_play_pause->setText(tr("Play"));
 
   ui_->action_play_pause->setEnabled(true);
@@ -1661,7 +1705,7 @@ void MainWindow::MediaPaused() {
 
   ui_->action_stop->setEnabled(true);
   ui_->action_stop_after_this_track->setEnabled(true);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
   ui_->action_play_pause->setText(tr("Play"));
 
   ui_->action_play_pause->setEnabled(true);
@@ -1681,7 +1725,7 @@ void MainWindow::MediaPlaying() {
 
   ui_->action_stop->setEnabled(true);
   ui_->action_stop_after_this_track->setEnabled(true);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-pause"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-pause"_s));
   ui_->action_play_pause->setText(tr("Pause"));
 
   bool enable_play_pause(false);
@@ -1781,26 +1825,147 @@ void MainWindow::TrackSkipped(PlaylistItemPtr item) {
 
 }
 
-void MainWindow::TabSwitched() {
+void MainWindow::SetupAppMenu(const bool show_menu_bar) {
 
-  if (playing_widget_ && ui_->action_toggle_show_sidebar->isChecked() && (ui_->tabs->currentIndex() != ui_->tabs->IndexOfTab(context_view_) || !context_view_->album_enabled())) {
-    ui_->widget_playing->SetEnabled();
+  const QList<QMenu*> menus = { ui_->menu_music, ui_->menu_playlist, ui_->menu_tools, ui_->menu_help };
+
+  // Shortcuts of actions in a hidden menu bar don't work, so the actions are added to the window too.
+  for (QMenu *menu : menus) {
+    const QList<QAction*> menu_actions = menu->actions();
+    for (QAction *action : menu_actions) {
+      if (!action->isSeparator() && !action->menu()) {
+        addAction(action);
+      }
+    }
   }
-  else {
-    ui_->widget_playing->SetDisabled();
+
+  // The menu bar stays when the desktop shows it itself, like the macOS menu bar or a global menu on Linux.
+  if (ui_->menuBar->isNativeMenuBar()) return;
+
+  app_menu_ = new QMenu(this);
+  for (QMenu *menu : menus) {
+    app_menu_->addMenu(menu);
+  }
+  app_menu_->addSeparator();
+  action_show_menu_bar_ = app_menu_->addAction(tr("Show menu bar"));
+  action_show_menu_bar_->setCheckable(true);
+  action_show_menu_bar_->setChecked(show_menu_bar);
+  QObject::connect(action_show_menu_bar_, &QAction::toggled, this, &MainWindow::SetMenuBarVisible);
+
+  app_menu_button_ = ui_->tabs->AddRailButton(IconLoader::Load(u"symbolic-menu"_s), tr("Menu (F10)"));
+  app_menu_button_->setAccessibleName(tr("Menu"));
+  app_menu_button_->setMenu(app_menu_);
+  app_menu_button_->setPopupMode(QToolButton::InstantPopup);
+
+  QShortcut *app_menu_shortcut = new QShortcut(QKeySequence(Qt::Key_F10), this);
+  QObject::connect(app_menu_shortcut, &QShortcut::activated, this, &MainWindow::ShowAppMenu);
+
+  ui_->menuBar->setVisible(show_menu_bar);
+
+}
+
+void MainWindow::SetMenuBarVisible(const bool visible) {
+
+  if (ui_->menuBar->isNativeMenuBar()) return;
+
+  ui_->menuBar->setVisible(visible);
+  if (action_show_menu_bar_ && action_show_menu_bar_->isChecked() != visible) {
+    action_show_menu_bar_->setChecked(visible);
+  }
+
+  Settings s;
+  s.beginGroup(MainWindowSettings::kSettingsGroup);
+  s.setValue(MainWindowSettings::kShowMenuBar, visible);
+  s.endGroup();
+
+}
+
+void MainWindow::ShowAppMenu() {
+
+  if (ui_->menuBar->isVisible()) {
+    // Like in other applications, F10 opens the first menu of the menu bar while it's shown.
+    const QList<QAction*> menu_bar_actions = ui_->menuBar->actions();
+    if (!menu_bar_actions.isEmpty()) {
+      ui_->menuBar->setActiveAction(menu_bar_actions.constFirst());
+    }
+  }
+  else if (app_menu_button_) {
+    app_menu_button_->showMenu();
+  }
+
+}
+
+void MainWindow::ShowNowPlaying() {
+
+  // The badge in the playing bar opens the "Now playing" page, which has the details of the song.
+  ui_->tabs->setCurrentIndex(ui_->tabs->IndexOfTab(context_view_));
+  if (!ui_->action_toggle_show_sidebar->isChecked()) {
+    ui_->action_toggle_show_sidebar->setChecked(true);
+    ToggleSidebar(true);
   }
 
 }
 
 void MainWindow::ToggleSidebar(const bool checked) {
 
-  ui_->sidebar_layout->setVisible(checked);
-  TabSwitched();
+  // In a narrow window the drawer opens over the playlist, the splitter keeps only the rail, and the setting is for the drawer next to the rail.
+  if (ui_->tabs->drawer_floating()) {
+    ui_->tabs->SetDrawerVisible(checked);
+    return;
+  }
+
+  ShowDockedDrawer(checked);
 
   Settings s;
   s.beginGroup(MainWindowSettings::kSettingsGroup);
   s.setValue(MainWindowSettings::kShowSidebar, checked);
   s.endGroup();
+
+}
+
+void MainWindow::ShowDockedDrawer(const bool visible) {
+
+  // The rail stays, only the drawer next to it is hidden, and the playlist gets its room.
+  const QList<int> sizes = ui_->splitter->sizes();
+  const int total_width = sizes.value(0) + sizes.value(1);
+  if (visible) {
+    ui_->sidebar_layout->setMaximumWidth(QWIDGETSIZE_MAX);
+    ui_->tabs->SetDrawerVisible(true);
+    const int expanded_width = ui_->tabs->expanded_width();
+    const int sidebar_width = expanded_width > NavigationRail::kWidth ? expanded_width : kDefaultSidebarWidth;
+    if (total_width > sidebar_width && sizes.value(0) < sidebar_width) {
+      ui_->splitter->setSizes(QList<int>() << sidebar_width << total_width - sidebar_width);
+    }
+  }
+  else {
+    ui_->tabs->SetDrawerVisible(false);
+    ui_->sidebar_layout->setMaximumWidth(NavigationRail::kWidth);
+    if (total_width > NavigationRail::kWidth) {
+      ui_->splitter->setSizes(QList<int>() << NavigationRail::kWidth << total_width - NavigationRail::kWidth);
+    }
+  }
+  if (ui_->splitter->count() > 1 && ui_->splitter->handle(1)) {
+    ui_->splitter->handle(1)->setEnabled(visible);
+  }
+
+}
+
+void MainWindow::DrawerFloatingChanged(const bool floating) {
+
+  if (floating) {
+    // The drawer opens over the playlist now, so the splitter only keeps the rail.
+    ShowDockedDrawer(false);
+    ui_->action_toggle_show_sidebar->setChecked(false);
+  }
+  else {
+    // Back next to the rail, as the setting has it.
+    Settings s;
+    s.beginGroup(MainWindowSettings::kSettingsGroup);
+    const bool show_sidebar = s.value(MainWindowSettings::kShowSidebar, MainWindowSettings::kDefaultShowSidebar).toBool();
+    s.endGroup();
+    ui_->action_toggle_show_sidebar->setChecked(show_sidebar);
+    ToggleSidebar(show_sidebar);
+  }
 
 }
 
@@ -1823,7 +1988,15 @@ void MainWindow::SaveGeometry() {
   s.setValue(MainWindowSettings::kMinimized, isMinimized());
   s.setValue(MainWindowSettings::kHidden, isHidden());
   s.setValue(MainWindowSettings::kGeometry, saveGeometry());
-  s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
+  // While the drawer floats over the playlist in a narrow window, the splitter only has the rail, so the state with the drawer next to the rail is kept.
+  const bool drawer_floating = ui_->tabs->drawer_floating();
+  if (!drawer_floating) {
+    s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
+  }
+  const int sidebar_width = ui_->action_toggle_show_sidebar->isChecked() && !drawer_floating ? ui_->splitter->sizes().value(0) : ui_->tabs->expanded_width();
+  if (sidebar_width > NavigationRail::kWidth) {
+    s.setValue(MainWindowSettings::kSidebarWidth, sidebar_width);
+  }
   s.endGroup();
 
 }
@@ -3123,16 +3296,6 @@ void MainWindow::TaskCountChanged(const int count) {
   else {
     ui_->status_bar_stack->setCurrentWidget(ui_->multi_loading_indicator);
   }
-
-}
-
-void MainWindow::PlayingWidgetPositionChanged(const bool above_status_bar) {
-
-  if (above_status_bar) ui_->status_bar->setParent(ui_->centralWidget);
-  else ui_->status_bar->setParent(ui_->player_controls_container);
-
-  ui_->status_bar->parentWidget()->layout()->addWidget(ui_->status_bar);
-  ui_->status_bar->show();
 
 }
 

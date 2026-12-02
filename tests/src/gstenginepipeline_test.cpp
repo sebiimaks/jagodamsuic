@@ -1254,6 +1254,8 @@ TEST(GstEnginePipelineTest, FailedStartupSeekStartsPlayback) {
     pipeline.Play(false, 1 * GST_SECOND);
     EXPECT_TRUE(pipeline.play_pending());
     pipeline.PauseBeforePlaying();
+    // Prerolling can take more than a second on a busy machine, like when the tests run in parallel, so it's waited for, then the pause has to hold playback.
+    EXPECT_TRUE(WaitFor([&pipeline]() { return pipeline.state() == GST_STATE_PAUSED; }));
     ProcessEventsFor(1000);
     EXPECT_EQ(GST_STATE_PAUSED, pipeline.state());
     pipeline.UnpauseBeforePlaying();

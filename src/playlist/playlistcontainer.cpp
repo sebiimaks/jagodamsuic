@@ -28,6 +28,7 @@
 #include <QSortFilterProxyModel>
 #include <QScrollBar>
 #include <QAction>
+#include <QList>
 #include <QPoint>
 #include <QString>
 #include <QSize>
@@ -37,7 +38,7 @@
 #include <QFrame>
 #include <QPalette>
 #include <QTimer>
-#include <QTimeLine>
+#include <QMenu>
 #include <QFileDialog>
 #include <QLabel>
 #include <QKeySequence>
@@ -48,6 +49,7 @@
 
 #include "includes/shared_ptr.h"
 #include "core/iconloader.h"
+#include "core/symboliciconengine.h"
 #include "core/settings.h"
 #include "filterparser/filterparser.h"
 #include "playlist.h"
@@ -80,8 +82,8 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
       redo_(nullptr),
       playlist_(nullptr),
       starting_up_(true),
-      tab_bar_visible_(false),
-      tab_bar_animation_(new QTimeLine(500, this)),
+      menu_(new QMenu(this)),
+      show_clear_(true),
       no_matches_label_(nullptr),
       filter_timer_(new QTimer(this)) {
 
@@ -101,20 +103,22 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
   no_matches_palette.setColor(QPalette::Inactive, QPalette::WindowText, no_matches_color);
   no_matches_label_->setPalette(no_matches_palette);
 
-  // Remove QFrame border
-  ui_->toolbar->setStyleSheet(u"QFrame { border: 0px; }"_s);
-
   // Make it bold
   QFont no_matches_font = no_matches_label_->font();
   no_matches_font.setBold(true);
   no_matches_label_->setFont(no_matches_font);
 
-  // Tab bar
+  // Tab bar, it's always shown since it shares its row with the filter field.
   ui_->tab_bar->setExpanding(false);
   ui_->tab_bar->setMovable(true);
+  ui_->tab_bar->setDrawBase(false);
 
-  QObject::connect(tab_bar_animation_, &QTimeLine::frameChanged, this, &PlaylistContainer::SetTabBarHeight);
-  ui_->tab_bar->setMaximumHeight(0);
+  // The other playlist actions are in the menu at the end of the header.
+  ui_->menu_button->setIcon(IconLoader::Load(u"symbolic-more"_s));
+  ui_->menu_button->setToolTip(tr("Playlist actions"));
+  ui_->menu_button->setAccessibleName(tr("Playlist actions"));
+  ui_->menu_button->setMenu(menu_);
+  QObject::connect(menu_, &QMenu::aboutToShow, this, &PlaylistContainer::UpdateMenu);
 
   // Connections
   QObject::connect(ui_->tab_bar, &PlaylistTabBar::currentChanged, this, &PlaylistContainer::Save);
@@ -131,6 +135,7 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
   ui_->search_field->installEventFilter(this);
 
   ui_->search_field->setToolTip(FilterParser::ToolTip());
+  ui_->search_field->setPlaceholderText(tr("Filter playlist"));
 
   ReloadSettings();
 
@@ -142,10 +147,9 @@ PlaylistView *PlaylistContainer::view() const { return ui_->playlist; }
 
 void PlaylistContainer::SetActions(const Actions &actions) {
 
+  actions_ = actions;
+
   ui_->create_new->setDefaultAction(actions.new_playlist);
-  ui_->load->setDefaultAction(actions.load_playlist);
-  ui_->save->setDefaultAction(actions.save_playlist);
-  ui_->clear->setDefaultAction(actions.clear_playlist);
 
   ui_->tab_bar->SetActions(actions.new_playlist, actions.load_playlist);
 
@@ -159,7 +163,9 @@ void PlaylistContainer::SetActions(const Actions &actions) {
   QObject::connect(actions.active_playlist, &QAction::triggered, this, &PlaylistContainer::GoToActivePlaylistTab);
   QObject::connect(actions.close_playlist, &QAction::triggered, &*ui_->tab_bar, &PlaylistTabBar::CloseCurrentTab);
   QObject::connect(&*ui_->tab_bar, &PlaylistTabBar::LastTabCloseRequested, this, &PlaylistContainer::LastTabCloseRequested);
-  QObject::connect(actions.save_all_playlists, &QAction::triggered, &*manager_, &PlaylistManager::SaveAllPlaylists);
+  if (manager_) {
+    QObject::connect(actions.save_all_playlists, &QAction::triggered, &*manager_, &PlaylistManager::SaveAllPlaylists);
+  }
 
 }
 
@@ -239,8 +245,9 @@ void PlaylistContainer::SetViewModel(Playlist *playlist, const int scroll_positi
   redo_->setIcon(IconLoader::Load(u"edit-redo"_s));
   redo_->setShortcut(QKeySequence::Redo);
 
-  ui_->undo->setDefaultAction(undo_);
-  ui_->redo->setDefaultAction(redo_);
+  // The actions are in the menu of the header, they're added here too so their shortcuts work while the menu is closed.
+  addAction(undo_);
+  addAction(redo_);
 
   Q_EMIT UndoRedoActionsChanged(undo_, redo_);
 
@@ -254,11 +261,7 @@ void PlaylistContainer::ReloadSettings() {
   s.endGroup();
 
   ui_->create_new->setIconSize(QSize(iconsize, iconsize));
-  ui_->load->setIconSize(QSize(iconsize, iconsize));
-  ui_->save->setIconSize(QSize(iconsize, iconsize));
-  ui_->clear->setIconSize(QSize(iconsize, iconsize));
-  ui_->undo->setIconSize(QSize(iconsize, iconsize));
-  ui_->redo->setIconSize(QSize(iconsize, iconsize));
+  ui_->menu_button->setIconSize(QSize(iconsize, iconsize));
   ui_->search_field->setIconSize(iconsize);
 
   s.beginGroup(PlaylistSettings::kSettingsGroup);
@@ -266,12 +269,7 @@ void PlaylistContainer::ReloadSettings() {
   const bool show_toolbar = s.value(PlaylistSettings::kShowToolbar, PlaylistSettings::kDefaultShowToolbar).toBool();
   s.endGroup();
 
-  if (playlist_clear) {
-    ui_->clear->show();
-  }
-  else {
-    ui_->clear->hide();
-  }
+  show_clear_ = playlist_clear;
 
   ui_->toolbar->setVisible(show_toolbar);
 
@@ -288,11 +286,11 @@ void PlaylistContainer::FocusSearchField() {
 }
 
 void PlaylistContainer::ActivePlaying() {
-  UpdateActiveIcon(QIcon(u":/pictures/tiny-play.png"_s));
+  UpdateActiveIcon(SymbolicIconEngine::Icon(u"symbolic-playing"_s, SymbolicIconEngine::Style::Accent));
 }
 
 void PlaylistContainer::ActivePaused() {
-  UpdateActiveIcon(QIcon(u":/pictures/tiny-pause.png"_s));
+  UpdateActiveIcon(SymbolicIconEngine::Icon(u"symbolic-pause"_s, SymbolicIconEngine::Style::Accent));
 }
 
 void PlaylistContainer::ActiveStopped() { UpdateActiveIcon(QIcon()); }
@@ -319,20 +317,6 @@ void PlaylistContainer::PlaylistAdded(const int id, const QString &name, const b
     ui_->tab_bar->set_current_id(id);
   }
 
-  if (ui_->tab_bar->count() > 1) {
-    // Have to do this here because sizeHint() is only valid when there's a tab in the bar.
-    tab_bar_animation_->setFrameRange(0, ui_->tab_bar->sizeHint().height());
-
-    if (!isVisible()) {
-      // Skip the animation since the window is hidden (e.g. if we're still loading the UI).
-      tab_bar_visible_ = true;
-      ui_->tab_bar->setMaximumHeight(tab_bar_animation_->endFrame());
-    }
-    else {
-      SetTabBarVisible(true);
-    }
-  }
-
 }
 
 void PlaylistContainer::Started() { starting_up_ = false; }
@@ -340,8 +324,6 @@ void PlaylistContainer::Started() { starting_up_ = false; }
 void PlaylistContainer::PlaylistClosed(const int id) {
 
   ui_->tab_bar->RemoveTab(id);
-
-  if (ui_->tab_bar->count() <= 1) SetTabBarVisible(false);
 
 }
 
@@ -426,18 +408,31 @@ void PlaylistContainer::Save() {
 
 }
 
-void PlaylistContainer::SetTabBarVisible(const bool visible) {
+void PlaylistContainer::AddHeaderWidget(QWidget *widget) {
 
-  if (tab_bar_visible_ == visible) return;
-  tab_bar_visible_ = visible;
-
-  tab_bar_animation_->setDirection(visible ? QTimeLine::Forward : QTimeLine::Backward);
-  tab_bar_animation_->start();
+  ui_->layout_header->insertWidget(ui_->layout_header->indexOf(ui_->toolbar), widget);
 
 }
 
-void PlaylistContainer::SetTabBarHeight(const int height) {
-  ui_->tab_bar->setMaximumHeight(height);
+void PlaylistContainer::UpdateMenu() {
+
+  // The menu is filled when it opens, since the undo and redo actions belong to the current playlist.
+  menu_->clear();
+
+  const auto add_actions = [this](const QList<QAction*> &actions) {
+    bool added = false;
+    for (QAction *action : actions) {
+      if (!action) continue;
+      if (!added && !menu_->isEmpty()) menu_->addSeparator();
+      menu_->addAction(action);
+      added = true;
+    }
+  };
+
+  add_actions({ actions_.new_playlist, actions_.load_playlist, actions_.save_playlist, actions_.save_all_playlists });
+  add_actions({ undo_, redo_ });
+  add_actions({ actions_.shuffle_playlist, actions_.remove_duplicates, actions_.remove_unavailable, show_clear_ ? actions_.clear_playlist : nullptr });
+
 }
 
 void PlaylistContainer::MaybeUpdateFilter() {

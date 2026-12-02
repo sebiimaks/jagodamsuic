@@ -64,3 +64,131 @@ QToolButton::menu-button[accessibleName="MenuPopupToolButton"] {
   width: 16px;
   border: none;
 }
+
+/* Selected rows use a neutral tint, the accent marks the playing row. */
+QAbstractItemView {
+  selection-background-color: %token-selection;
+  selection-color: %token-selected-text;
+}
+
+/* The navigation rail and the drawer next to it. */
+#sidebar_rail QToolButton {
+  border: none;
+  border-radius: 11px;
+  padding: 0px;
+  background-color: transparent;
+}
+
+#sidebar_rail QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#sidebar_rail QToolButton::menu-indicator {
+  image: none;
+}
+
+#sidebar_drawer {
+  background-color: %token-side;
+}
+
+/* In a narrow window the drawer floats over the playlist. */
+#sidebar_drawer[floating="true"] {
+  border-right: 1px solid %token-line;
+}
+
+#sidebar_hide_button {
+  border: none;
+  border-radius: 7px;
+  padding: 5px;
+  background-color: transparent;
+}
+
+#sidebar_hide_button:hover {
+  background-color: %token-hover;
+}
+
+/* The playing bar along the bottom of the window. */
+#player_controls {
+  background-color: %token-rail;
+  border-top: 1px solid %token-line;
+}
+
+#player_controls QToolButton {
+  border: none;
+  border-radius: 8px;
+  padding: 4px;
+  background-color: transparent;
+}
+
+#player_controls QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#player_controls QToolButton:pressed {
+  background-color: %token-press;
+}
+
+#player_controls QToolButton#format_badge {
+  border: 1px solid %token-track;
+  border-radius: 6px;
+  padding: 1px 6px;
+  color: %token-secondary-text;
+}
+
+#player_controls QToolButton#format_badge:hover {
+  background-color: %token-hover;
+  color: %token-primary-text;
+}
+
+/* The header of the playlist: the playlist tabs, the summary, the filter field and the menu. */
+#playlist_header {
+  background-color: %token-rail;
+  border-bottom: 1px solid %token-line;
+}
+
+#playlist_header QTabBar::tab {
+  min-height: 26px;
+  padding: 0px 10px;
+  margin: 0px 1px;
+  border: none;
+  border-radius: 7px;
+  background-color: transparent;
+  color: %token-secondary-text;
+}
+
+#playlist_header QTabBar::tab:hover {
+  background-color: %token-hover;
+  color: %token-primary-text;
+}
+
+#playlist_header QTabBar::tab:selected {
+  background-color: %token-press;
+  color: %token-primary-text;
+}
+
+#playlist_header QToolButton {
+  border: none;
+  border-radius: 8px;
+  padding: 5px;
+  background-color: transparent;
+}
+
+#playlist_header QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#playlist_header QToolButton::menu-indicator {
+  image: none;
+}
+
+#playlist_header QLineEdit {
+  min-height: 24px;
+  border: none;
+  border-radius: 8px;
+  background-color: %palette-base;
+  color: %palette-text;
+}
+
+#playlist_summary {
+  color: %token-muted-text;
+}

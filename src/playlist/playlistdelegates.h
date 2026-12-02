@@ -87,12 +87,16 @@ class PlaylistDelegateBase : public QueuedItemDelegate {
 
   static const int kMinHeight;
 
+  // The rows are at least this high, for the row density from the settings.
+  void set_minimum_height(const int minimum_height) { minimum_height_ = minimum_height; }
+
  public Q_SLOTS:
   bool helpEvent(QHelpEvent *event, QAbstractItemView *view, const QStyleOptionViewItem &option, const QModelIndex &idx) override;
 
  protected:
   QTreeView *view_;
   QString suffix_;
+  int minimum_height_;
 };
 
 class LengthItemDelegate : public PlaylistDelegateBase {

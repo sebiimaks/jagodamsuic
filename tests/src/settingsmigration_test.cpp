@@ -243,6 +243,81 @@ TEST_F(SettingsMigrationTest, RemovesObsoleteKeys) {
 
 }
 
+// The settings of the sidebar with tabs and of the playing widget are removed, the settings the rail and the drawer use are kept.
+TEST_F(SettingsMigrationTest, RemovesSettingsOfReplacedWidgets) {
+
+  const QStringList removed_keys = QStringList() << u"MainWindow/tab_mode"_s << u"Behaviour/playing_widget"_s << u"Appearance/tab_system_color"_s << u"Appearance/tab_gradient"_s << u"Appearance/tab_color"_s << u"Appearance/icon_size_tabbar_small_mode"_s << u"Appearance/icon_size_tabbar_large_mode"_s;
+  {
+    Settings s;
+    for (const QString &key : removed_keys) s.setValue(key, 1);
+    s.setValue(u"MainWindow/show_sidebar"_s, false);
+    s.setValue(u"MainWindow/current_tab"_s, 3);
+    s.setValue(u"MainWindow/tab_collection"_s, 2);
+  }
+
+  SettingsMigration::Migrate();
+
+  Settings s;
+  for (const QString &key : removed_keys) EXPECT_FALSE(s.contains(key)) << key.toStdString();
+  EXPECT_FALSE(s.value(u"MainWindow/show_sidebar"_s, true).toBool());
+  EXPECT_EQ(3, s.value(u"MainWindow/current_tab"_s).toInt());
+  EXPECT_EQ(2, s.value(u"MainWindow/tab_collection"_s).toInt());
+
+}
+
+// Older versions saved all icon sizes, the old defaults of the sizes with new defaults are removed, so the new defaults are used.
+TEST_F(SettingsMigrationTest, RemovesOldDefaultIconSizes) {
+
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    s.setValue(u"icon_size_tabbar_small_mode"_s, 32);
+    s.setValue(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons), 32);
+    s.setValue(QLatin1String(AppearanceSettings::kIconSizePlaylistButtons), 20);
+    s.setValue(QLatin1String(AppearanceSettings::kIconSizeLeftPanelButtons), 22);
+    s.endGroup();
+  }
+
+  SettingsMigration::Migrate();
+
+  Settings s;
+  s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+  EXPECT_FALSE(s.contains(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons)));
+  EXPECT_FALSE(s.contains(QLatin1String(AppearanceSettings::kIconSizePlaylistButtons)));
+  EXPECT_EQ(22, s.value(QLatin1String(AppearanceSettings::kIconSizeLeftPanelButtons)).toInt());
+  s.endGroup();
+
+}
+
+// Other sizes chosen in older versions are kept, and a size chosen after the migration is kept, also when it's the old default.
+TEST_F(SettingsMigrationTest, KeepsChosenIconSizes) {
+
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    s.setValue(u"icon_size_tabbar_small_mode"_s, 32);
+    s.setValue(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons), 24);
+    s.endGroup();
+  }
+
+  SettingsMigration::Migrate();
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    EXPECT_EQ(24, s.value(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons)).toInt());
+    s.setValue(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons), 32);
+    s.endGroup();
+  }
+
+  SettingsMigration::Migrate();
+
+  Settings s;
+  s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+  EXPECT_EQ(32, s.value(QLatin1String(AppearanceSettings::kIconSizePlayControlButtons)).toInt());
+  s.endGroup();
+
+}
+
 // Other output formats are not changed when the old WMA caps are replaced.
 TEST_F(SettingsMigrationTest, KeepsOtherLastOutputFormat) {
 

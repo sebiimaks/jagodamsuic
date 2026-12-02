@@ -117,12 +117,11 @@ Copyright: 2017-2021, Jonas Kvinge <jonas@jkvinge.net>
            2003-2005, Mark Kretschmann <markey@web.de>
 License: GPL-2+
 
-Files: src/widgets/fancytabwidget.cpp
-       src/widgets/fancytabwidget.h
-       src/widgets/fancytabbar.cpp
-       src/widgets/fancytabbar.h
+Files: src/widgets/sidebarwidget.cpp
+       src/widgets/sidebarwidget.h
 Copyright: 2018, Vikram Ambrose <ambroseworks@gmail.com>
-           2018, Jonas Kvinge <jonas@jkvinge.net>
+           2018-2026, Jonas Kvinge <jonas@jkvinge.net>
+           2026, jagodamsuic contributors
 License: GPL-3+
 
 Files: src/core/application.cpp

@@ -69,13 +69,6 @@
     </widget>
    </item>
    <item>
-    <widget class="QCheckBox" name="checkbox_playingwidget">
-     <property name="text">
-      <string>Show playing widget</string>
-     </property>
-    </widget>
-   </item>
-   <item>
     <widget class="QGroupBox" name="groupbox_startup">
      <property name="title">
       <string>On startup</string>
@@ -403,7 +396,6 @@
   <tabstop>checkbox_taskbar_progress</tabstop>
   <tabstop>checkbox_resumeplayback</tabstop>
   <tabstop>checkbox_inhibit_sleep</tabstop>
-  <tabstop>checkbox_playingwidget</tabstop>
   <tabstop>radiobutton_remember</tabstop>
   <tabstop>radiobutton_show</tabstop>
   <tabstop>radiobutton_hide</tabstop>

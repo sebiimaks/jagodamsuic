@@ -46,17 +46,19 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QMainWindow>
+#include <QMenuBar>
 #include <QSettings>
 
 #include "appearancesettingspage.h"
 #include "constants/appearancesettings.h"
+#include "constants/mainwindowsettings.h"
 #include "constants/filefilterconstants.h"
 #include "utilities/styleutils.h"
 #include "core/iconloader.h"
 #include "core/stylehelper.h"
 #include "core/settings.h"
 #include "core/appearance.h"
-#include "widgets/fancytabwidget.h"
 #include "settingspage.h"
 #include "settingsdialog.h"
 #include "ui_appearancesettingspage.h"
@@ -64,14 +66,31 @@
 using namespace Qt::Literals::StringLiterals;
 using namespace AppearanceSettings;
 
+namespace {
+
+// Like at startup, styles with a dark mode of their own get the dark color scheme for dark mode.
+// Otherwise the color scheme is left to the system: the warm color set has its own dark colors for dark mode, and follows the color scheme of the system without it, so a dark color scheme set for another style must not stay.
+void SetColorScheme(const QString &style_name, const bool dark_mode) {
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+  QGuiApplication::styleHints()->setColorScheme(Utilities::StyleHasDarkModeSupport(style_name) && dark_mode ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
+#else
+  Q_UNUSED(style_name)
+  Q_UNUSED(dark_mode)
+#endif
+
+}
+
+}  // namespace
+
 AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr<Appearance> appearance, QWidget *parent)
     : SettingsPage(dialog, parent),
       ui_(new Ui_AppearanceSettingsPage),
       appearance_(appearance),
       original_style_(QApplication::style() ? QApplication::style()->objectName() : QString()),
-      system_palette_(QApplication::palette()),
+      system_palette_(appearance ? appearance->system_palette() : QApplication::palette()),
       original_dark_mode_(false),
-      original_use_custom_color_set_(false),
+      original_color_preset_(AppearanceSettings::ColorPreset::System),
       background_image_type_(BackgroundImageType::Default) {
 
   ui_->setupUi(this);
@@ -91,15 +110,21 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
   ui_->combobox_background_image_position->setItemData(3, static_cast<int>(BackgroundImagePosition::BottomLeft));
   ui_->combobox_background_image_position->setItemData(4, static_cast<int>(BackgroundImagePosition::BottomRight));
 
+  ui_->combobox_row_density->setItemData(0, static_cast<int>(RowDensity::Compact));
+  ui_->combobox_row_density->setItemData(1, static_cast<int>(RowDensity::Regular));
+  ui_->combobox_row_density->setItemData(2, static_cast<int>(RowDensity::Comfortable));
+
   QObject::connect(ui_->checkbox_dark_mode, &QCheckBox::toggled, this, &AppearanceSettingsPage::DarkModeToggled);
 
+  QObject::connect(ui_->use_warm_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
+  QObject::connect(ui_->use_system_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
   QObject::connect(ui_->use_custom_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
   QObject::connect(ui_->use_custom_color_set, &QRadioButton::toggled, ui_->widget_custom_colors, &QWidget::setEnabled);
   QObject::connect(ui_->button_dark_colors, &QPushButton::pressed, this, &AppearanceSettingsPage::SetDarkColors);
   QObject::connect(ui_->button_reset_colors, &QPushButton::pressed, this, &AppearanceSettingsPage::ResetToDefaultColors);
 
-  QObject::connect(ui_->select_tabbar_color, &QPushButton::pressed, this, &AppearanceSettingsPage::TabBarSelectBGColor);
-  QObject::connect(ui_->tabbar_system_color, &QRadioButton::toggled, this, &AppearanceSettingsPage::TabBarSystemColor);
+  QObject::connect(ui_->select_accent_color, &QPushButton::pressed, this, &AppearanceSettingsPage::SelectAccentColor);
+  QObject::connect(ui_->button_reset_accent_color, &QPushButton::pressed, this, &AppearanceSettingsPage::ResetAccentColor);
 
   QObject::connect(ui_->select_playlist_playing_song_color, &QPushButton::pressed, this, &AppearanceSettingsPage::PlaylistPlayingSongSelectColor);
   QObject::connect(ui_->playlist_playing_song_color_system, &QRadioButton::toggled, this, &AppearanceSettingsPage::PlaylistPlayingSongColorSystem);
@@ -158,7 +183,8 @@ void AppearanceSettingsPage::Load() {
   const QPalette palette = QApplication::palette();
 
   // Keep in mind originals colors, in case the user clicks on Cancel, to be able to restore colors
-  original_use_custom_color_set_ = s.value(kUseCustomColorSet, kDefaultUseCustomColorSet).toBool();
+  original_color_preset_ = Appearance::ColorPresetFromSettings(s);
+  const bool use_custom_color_set = original_color_preset_ == ColorPreset::Custom;
 
   current_colors_.clear();
   for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
@@ -174,16 +200,26 @@ void AppearanceSettingsPage::Load() {
 
   UpdateColorSelectorsColors();
 
-  // Tabbar background color
-  bool tabbar_system_color = s.value(kTabBarSystemColor, kDefaultTabBarSystemColor).toBool();
-  ui_->tabbar_gradient->setChecked(s.value(kTabBarGradient, kDefaultTabBarGradient).toBool());
-  ui_->tabbar_system_color->setChecked(tabbar_system_color);
-  ui_->tabbar_custom_color->setChecked(!tabbar_system_color);
+  // Layout
+  current_accent_color_ = Appearance::AccentColor();
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
 
-  current_tabbar_bg_color_ = s.value(kTabBarColor, FancyTabWidget::DefaultTabbarBgColor()).value<QColor>();
+  int row_density_index = ui_->combobox_row_density->findData(s.value(kRowDensity, static_cast<int>(kDefaultRowDensity)).toInt());
+  if (row_density_index < 0) {
+    row_density_index = ui_->combobox_row_density->findData(static_cast<int>(kDefaultRowDensity));
+  }
+  ui_->combobox_row_density->setCurrentIndex(row_density_index);
 
-  UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
-  TabBarSystemColor(ui_->tabbar_system_color->isChecked());
+  ui_->checkbox_show_format_badge->setChecked(s.value(kShowFormatBadge, kDefaultShowFormatBadge).toBool());
+  ui_->checkbox_show_analyzer->setChecked(s.value(kShowAnalyzer, kDefaultShowAnalyzer).toBool());
+
+  {
+    Settings mainwindow_settings;
+    mainwindow_settings.beginGroup(MainWindowSettings::kSettingsGroup);
+    ui_->checkbox_show_menu_bar->setChecked(mainwindow_settings.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool());
+    mainwindow_settings.endGroup();
+  }
+  ui_->checkbox_show_menu_bar->setVisible(!MenuBarIsNative());
 
   // Currently playing song color
   current_playlist_playing_song_color_ = s.value(kPlaylistPlayingSongColor).value<QColor>();
@@ -204,9 +240,18 @@ void AppearanceSettingsPage::Load() {
   }
   background_image_filename_ = s.value(kBackgroundImageFilename).toString();
 
-  ui_->use_system_color_set->setChecked(!original_use_custom_color_set_);
-  ui_->use_custom_color_set->setChecked(original_use_custom_color_set_);
-  ui_->widget_custom_colors->setEnabled(original_use_custom_color_set_);
+  switch (original_color_preset_) {
+    case ColorPreset::Warm:
+      ui_->use_warm_color_set->setChecked(true);
+      break;
+    case ColorPreset::Custom:
+      ui_->use_custom_color_set->setChecked(true);
+      break;
+    case ColorPreset::System:
+      ui_->use_system_color_set->setChecked(true);
+      break;
+  }
+  ui_->widget_custom_colors->setEnabled(use_custom_color_set);
 
   switch (background_image_type_) {
     case BackgroundImageType::Default:
@@ -245,14 +290,11 @@ void AppearanceSettingsPage::Load() {
   ui_->checkbox_background_image_do_not_cut->setEnabled(ui_->checkbox_background_image_stretch->isChecked() && ui_->checkbox_background_image_keep_aspect_ratio->isChecked());
 
   // Button sizes
-  ui_->spinbox_icon_size_tabbar_small_mode->setValue(s.value(kIconSizeTabbarSmallMode, kDefaultIconSizeTabbarSmallMode).toInt());
-  ui_->spinbox_icon_size_tabbar_large_mode->setValue(s.value(kIconSizeTabbarLargeMode, kDefaultIconSizeTabbarLargeMode).toInt());
   ui_->spinbox_icon_size_play_control_buttons->setValue(s.value(kIconSizePlayControlButtons, kDefaultIconSizePlayControlButtons).toInt());
   ui_->spinbox_icon_size_playlist_buttons->setValue(s.value(kIconSizePlaylistButtons, kDefaultIconSizePlaylistButtons).toInt());
   ui_->spinbox_icon_size_left_panel_buttons->setValue(s.value(kIconSizeLeftPanelButtons, kDefaultIconSizeLeftPanelButtons).toInt());
   ui_->spinbox_icon_size_configure_buttons->setValue(s.value(kIconSizeConfigureButtons, kDefaultIconSizeConfigureButtons).toInt());
 
-  original_tabbar_bg_color_ = current_tabbar_bg_color_;
   original_background_image_filename_ = background_image_filename_;
   original_playlist_playing_song_color_ = current_playlist_playing_song_color_;
 
@@ -286,28 +328,42 @@ void AppearanceSettingsPage::Save() {
   s.setValue(kSystemThemeIcons, ui_->checkbox_system_icons->isChecked());
 #endif
 
-  const bool dark_mode = Utilities::StyleHasDarkModeSupport(selected_style) && ui_->checkbox_dark_mode->isChecked();
-  s.setValue(kDarkMode, dark_mode);
+  // The accent color goes before the colors, the warm color set uses it for the highlight.
+  // The default accent isn't saved, so a new default would be used.
+  if (current_accent_color_ == Appearance::DefaultAccentColor()) {
+    s.remove(kAccentColor);
+  }
+  else {
+    s.setValue(kAccentColor, current_accent_color_);
+  }
+  Appearance::ReloadAccentColor();
 
   // Colors
-  const bool use_custom_color_set = Utilities::StyleHasCustomPaletteColorsSupport(selected_style) && ui_->use_custom_color_set->isChecked();
+  const ColorPreset color_preset = Utilities::StyleHasCustomPaletteColorsSupport(selected_style) ? SelectedColorPreset() : ColorPreset::System;
+  const bool use_custom_color_set = color_preset == ColorPreset::Custom;
+  s.setValue(kColorPreset, static_cast<int>(color_preset));
+  // Kept for older versions, which only know the custom color set.
   s.setValue(kUseCustomColorSet, use_custom_color_set);
+
+  const bool dark_mode = (Utilities::StyleHasDarkModeSupport(selected_style) || color_preset == ColorPreset::Warm) && ui_->checkbox_dark_mode->isChecked();
+  s.setValue(kDarkMode, dark_mode);
+
   if (use_custom_color_set) {
     for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
       s.setValue(color_role.settings_key, current_colors_.value(color_role.role));
     }
   }
   else {
-    QApplication::setPalette(system_palette_);
+    ApplyColorPreset(color_preset, dark_mode);
     for (const Appearance::ColorRole &color_role : Appearance::ColorRoles()) {
       s.remove(color_role.settings_key);
     }
   }
 
-  // Tabbar background color
-  s.setValue(kTabBarSystemColor, ui_->tabbar_system_color->isChecked());
-  s.setValue(kTabBarGradient, ui_->tabbar_gradient->isChecked());
-  s.setValue(kTabBarColor, current_tabbar_bg_color_);
+  // Layout
+  s.setValue(kRowDensity, ui_->combobox_row_density->currentData().toInt());
+  s.setValue(kShowFormatBadge, ui_->checkbox_show_format_badge->isChecked());
+  s.setValue(kShowAnalyzer, ui_->checkbox_show_analyzer->isChecked());
 
   // Currently playing song color
   if (ui_->playlist_playing_song_color_system->isChecked()) {
@@ -353,8 +409,6 @@ void AppearanceSettingsPage::Save() {
   s.setValue(kBackgroundImageOpacityLevel, ui_->slider_background_image_opacity->value());
 
   // Button sizes
-  s.setValue(kIconSizeTabbarSmallMode, ui_->spinbox_icon_size_tabbar_small_mode->value());
-  s.setValue(kIconSizeTabbarLargeMode, ui_->spinbox_icon_size_tabbar_large_mode->value());
   s.setValue(kIconSizePlayControlButtons, ui_->spinbox_icon_size_play_control_buttons->value());
   s.setValue(kIconSizePlaylistButtons, ui_->spinbox_icon_size_playlist_buttons->value());
   s.setValue(kIconSizeLeftPanelButtons, ui_->spinbox_icon_size_left_panel_buttons->value());
@@ -362,14 +416,19 @@ void AppearanceSettingsPage::Save() {
 
   s.endGroup();
 
+  if (!MenuBarIsNative()) {
+    s.beginGroup(MainWindowSettings::kSettingsGroup);
+    s.setValue(MainWindowSettings::kShowMenuBar, ui_->checkbox_show_menu_bar->isChecked());
+    s.endGroup();
+  }
+
   appearance_->set_system_palette(system_palette_);
 
   // Cancel restores the look of the saved settings, these are the saved settings now, so clicking Cancel after Apply doesn't change the look back to how it was when the dialog was opened while keeping the settings.
   original_style_ = QApplication::style() ? QApplication::style()->objectName() : QString();
   original_dark_mode_ = dark_mode;
-  original_use_custom_color_set_ = use_custom_color_set;
+  original_color_preset_ = color_preset;
   original_colors_ = current_colors_;
-  original_tabbar_bg_color_ = current_tabbar_bg_color_;
   original_background_image_filename_ = background_image_filename_;
   original_playlist_playing_song_color_ = current_playlist_playing_song_color_;
 
@@ -382,19 +441,16 @@ void AppearanceSettingsPage::Cancel() {
     ApplyStyle(current_style, original_style_);
   }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  QGuiApplication::styleHints()->setColorScheme(original_dark_mode_ ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#endif
+  SetColorScheme(original_style_, original_dark_mode_);
 
-  if (original_use_custom_color_set_) {
+  if (original_color_preset_ == ColorPreset::Custom) {
     Appearance::SetCustomPaletteColors(original_colors_);
   }
   else {
-    QApplication::setPalette(system_palette_);
+    ApplyColorPreset(original_color_preset_, original_dark_mode_);
   }
 
   background_image_filename_ = original_background_image_filename_;
-  current_tabbar_bg_color_ = original_tabbar_bg_color_;
   current_playlist_playing_song_color_ = original_playlist_playing_song_color_;
 
 }
@@ -430,28 +486,29 @@ void AppearanceSettingsPage::SetStyle(const QString &new_style, const bool apply
 
   const QString style_for_caps = apply ? current_style : (new_style.compare("default"_L1, Qt::CaseInsensitive) == 0 ? appearance_->default_style() : new_style);
   const bool custom_palette_colors_support = Utilities::StyleHasCustomPaletteColorsSupport(style_for_caps);
-  const bool dark_mode_support = Utilities::StyleHasDarkModeSupport(style_for_caps);
-
-  if (!dark_mode_support && ui_->checkbox_dark_mode->isChecked()) {
-    ui_->checkbox_dark_mode->setChecked(false);
-  }
 
   if (!custom_palette_colors_support && !ui_->use_system_color_set->isChecked()) {
     ui_->use_system_color_set->setChecked(true);
   }
 
-  ui_->checkbox_dark_mode->setEnabled(dark_mode_support);
+  if (!DarkModeAvailable(style_for_caps) && ui_->checkbox_dark_mode->isChecked()) {
+    ui_->checkbox_dark_mode->setChecked(false);
+  }
+
+  ui_->checkbox_dark_mode->setEnabled(DarkModeAvailable(style_for_caps));
   ui_->groupbox_colors->setEnabled(custom_palette_colors_support);
 
   if (style_changed) {
+    // The color scheme goes first, the warm color set follows it.
+    SetColorScheme(style_for_caps, ui_->checkbox_dark_mode->isChecked());
     QApplication::setPalette(QPalette());
     system_palette_ = QApplication::palette();
     if (ui_->use_custom_color_set->isChecked()) {
       ApplyCustomColors();
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    QGuiApplication::styleHints()->setColorScheme(dark_mode_support && ui_->checkbox_dark_mode->isChecked() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#endif
+    else if (ui_->use_warm_color_set->isChecked()) {
+      ApplyColorPreset(ColorPreset::Warm, ui_->checkbox_dark_mode->isChecked());
+    }
   }
 
 }
@@ -479,11 +536,43 @@ bool AppearanceSettingsPage::ApplyStyle(const QString &current_style, const QStr
 
 void AppearanceSettingsPage::DarkModeToggled(const bool checked) {
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  QGuiApplication::styleHints()->setColorScheme(checked ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#else
-  Q_UNUSED(checked)
-#endif
+  const QString style_name = QApplication::style() ? QApplication::style()->name() : QString();
+  SetColorScheme(style_name, checked);
+
+  if (ui_->use_warm_color_set->isChecked()) {
+    ApplyColorPreset(ColorPreset::Warm, checked);
+  }
+
+}
+
+AppearanceSettings::ColorPreset AppearanceSettingsPage::SelectedColorPreset() const {
+
+  if (ui_->use_custom_color_set->isChecked()) return ColorPreset::Custom;
+  if (ui_->use_warm_color_set->isChecked()) return ColorPreset::Warm;
+  return ColorPreset::System;
+
+}
+
+void AppearanceSettingsPage::ApplyColorPreset(const ColorPreset color_preset, const bool dark_mode) {
+
+  switch (color_preset) {
+    case ColorPreset::Custom:
+      ApplyCustomColors();
+      break;
+    case ColorPreset::Warm:
+      QApplication::setPalette(system_palette_);
+      appearance_->ApplyWarmColors(dark_mode);
+      break;
+    case ColorPreset::System:
+      QApplication::setPalette(system_palette_);
+      break;
+  }
+
+}
+
+bool AppearanceSettingsPage::DarkModeAvailable(const QString &style_name) const {
+
+  return Utilities::StyleHasDarkModeSupport(style_name) || (ui_->use_warm_color_set->isChecked() && Utilities::StyleHasCustomPaletteColorsSupport(style_name));
 
 }
 
@@ -561,12 +650,13 @@ void AppearanceSettingsPage::SetDarkColors() {
 
 void AppearanceSettingsPage::UseCustomColorSetOptionChanged(const bool checked) {
 
-  if (checked) {
-    ApplyCustomColors();
-  }
-  else {
-    QApplication::setPalette(system_palette_);
-  }
+  // Every color set option calls this when it's toggled, only the one which was checked applies its colors.
+  if (!checked) return;
+
+  ApplyColorPreset(SelectedColorPreset(), ui_->checkbox_dark_mode->isChecked());
+
+  const QString style_name = QApplication::style() ? QApplication::style()->name() : QString();
+  ui_->checkbox_dark_mode->setEnabled(DarkModeAvailable(style_name));
 
 }
 
@@ -624,27 +714,31 @@ void AppearanceSettingsPage::BackgroundImageOpacityLevelChanged(const int percen
   ui_->label_background_image_opacity->setText(QStringLiteral("%1%").arg(percent));
 }
 
-void AppearanceSettingsPage::TabBarSystemColor(const bool checked) {
+void AppearanceSettingsPage::SelectAccentColor() {
 
-  if (checked) {
-    current_tabbar_bg_color_ = FancyTabWidget::DefaultTabbarBgColor();
-    UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
-  }
-  ui_->layout_tabbar_color->setEnabled(!checked);
-  ui_->select_tabbar_color->setEnabled(!checked);
+  const QColor color_selected = QColorDialog::getColor(current_accent_color_, this, tr("Select the accent color"));
+  if (!color_selected.isValid() || color_selected == current_accent_color_) return;
+  current_accent_color_ = color_selected;
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
+
+  set_changed();
 
 }
 
-void AppearanceSettingsPage::TabBarSelectBGColor() {
+void AppearanceSettingsPage::ResetAccentColor() {
 
-  if (ui_->tabbar_system_color->isChecked()) return;
-
-  QColor color_selected = QColorDialog::getColor(current_tabbar_bg_color_);
-  if (!color_selected.isValid()) return;
-  current_tabbar_bg_color_ = color_selected;
-  UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
+  if (current_accent_color_ == Appearance::DefaultAccentColor()) return;
+  current_accent_color_ = Appearance::DefaultAccentColor();
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
 
   set_changed();
+
+}
+
+bool AppearanceSettingsPage::MenuBarIsNative() const {
+
+  const QMainWindow *mainwindow = dialog() ? dialog()->mainwindow() : nullptr;
+  return mainwindow && mainwindow->menuBar()->isNativeMenuBar();
 
 }
 
