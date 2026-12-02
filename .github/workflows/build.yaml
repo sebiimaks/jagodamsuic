@@ -5,14 +5,29 @@ on:
     types: [opened, synchronize, reopened]
   release:
     types: [published]
+  # Forks only build the Debian package for amd64, the other jobs check github.event.repository.fork.
+  # It's built for trixie, a manual run can build it for another release.
+  workflow_dispatch:
+    inputs:
+      debian_version:
+        description: Debian release
+        type: choice
+        options: [ 'trixie', 'bookworm', 'forky' ]
+        default: 'trixie'
+
+# A newer push to a pull request cancels the build of the older one.
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: ${{github.event_name == 'pull_request'}}
 
 jobs:
 
   build-opensuse:
     name: Build openSUSE
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -173,9 +188,10 @@ jobs:
 
   build-fedora:
     name: Build Fedora
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -315,9 +331,10 @@ jobs:
 
   build-openmandriva:
     name: Build OpenMandriva
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -464,9 +481,10 @@ jobs:
 
   build-mageia:
     name: Build Mageia
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -615,12 +633,14 @@ jobs:
     name: Build Debian
     if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release') ||
+        (github.event_name == 'workflow_dispatch')
+    # The ubuntu-latest runners are amd64.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        debian_version: [ 'bookworm', 'trixie', 'forky' ]
+        debian_version: [ "${{inputs.debian_version || 'trixie'}}" ]
     container:
       image: debian:${{matrix.debian_version}}
     steps:
@@ -767,9 +787,10 @@ jobs:
 
   build-ubuntu:
     name: Build Ubuntu
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1050,9 +1071,10 @@ jobs:
 
   build-appimage:
     name: Build AppImage
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     container:
       image: opensuse/tumbleweed
@@ -1245,8 +1267,9 @@ jobs:
 
   build-freebsd:
     name: Build FreeBSD
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
-        (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi')
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+        (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi'))
     runs-on: ubuntu-latest
     steps:
     - name: Checkout
@@ -1279,8 +1302,9 @@ jobs:
 
   build-openbsd:
     name: Build OpenBSD
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
-        (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi')
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos' && github.ref_name != 'nsi') ||
+        (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos' && github.head_ref != 'nsi'))
     runs-on: ubuntu-latest
     steps:
     - name: Checkout
@@ -1308,10 +1332,11 @@ jobs:
 
   build-macos:
     name: Build macOS
-    if: (github.repository == 'strawberrymusicplayer/strawberry-private') ||
+    if: github.event.repository.fork == false && (
+        (github.repository == 'strawberrymusicplayer/strawberry-private') ||
         (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'nsi') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'nsi') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
 
     strategy:
       fail-fast: false
@@ -1516,9 +1541,10 @@ jobs:
 
   build-windows-mingw:
     name: Build Windows MinGW
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1761,9 +1787,10 @@ jobs:
 
   build-windows-msvc:
     name: Build Windows MSVC
-    if: (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos') ||
+    if: github.event.repository.fork == false && (
+        (github.event_name == 'push' && github.repository == 'strawberrymusicplayer/strawberry' && github.ref_name != 'l10n_master' && github.ref_name != 'macos') ||
         (github.event_name == 'pull_request' && github.head_ref != 'l10n_master' && github.head_ref != 'macos') ||
-        (github.event_name == 'release')
+        (github.event_name == 'release'))
     strategy:
       fail-fast: false
       matrix:
