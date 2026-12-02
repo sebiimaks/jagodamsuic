@@ -76,6 +76,7 @@ class SidebarWidget : public QWidget {
   bool drawer_visible() const { return drawer_visible_; }
   // The width with the drawer from before it was hidden, to open it again at that width.
   int expanded_width() const { return expanded_width_; }
+  void set_expanded_width(const int width) { expanded_width_ = width; }
 
   NavigationRail *rail() const { return rail_; }
 

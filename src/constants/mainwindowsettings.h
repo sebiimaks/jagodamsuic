@@ -31,6 +31,7 @@ constexpr char kMinimized[] = "minimized";
 constexpr char kHidden[] = "hidden";
 constexpr char kGeometry[] = "geometry";
 constexpr char kSplitterState[] = "splitter_state";
+constexpr char kSidebarWidth[] = "sidebar_width";
 constexpr char kDoNotShowSponsorMessage[] = "do_not_show_sponsor_message";
 constexpr char kFilePath[] = "file_path";
 constexpr char kIgnoreRosetta[] = "ignore_rosetta";

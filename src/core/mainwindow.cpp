@@ -1140,6 +1140,8 @@ MainWindow::MainWindow(Application *app,
   if (!settings.contains(MainWindowSettings::kSplitterState) || !ui_->splitter->restoreState(settings.value(MainWindowSettings::kSplitterState).toByteArray())) {
     ui_->splitter->setSizes(QList<int>() << kDefaultSidebarWidth << (width() - kDefaultSidebarWidth));
   }
+  // While the drawer is hidden, the splitter state only has the width of the rail, so the width with the drawer is saved too.
+  ui_->tabs->set_expanded_width(settings.value(MainWindowSettings::kSidebarWidth, 0).toInt());
 
   ui_->tabs->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab, 1).toInt());
 
@@ -1901,7 +1903,8 @@ void MainWindow::ToggleSidebar(const bool checked) {
   if (checked) {
     ui_->sidebar_layout->setMaximumWidth(QWIDGETSIZE_MAX);
     ui_->tabs->SetDrawerVisible(true);
-    const int sidebar_width = std::max(ui_->tabs->expanded_width(), kDefaultSidebarWidth);
+    const int expanded_width = ui_->tabs->expanded_width();
+    const int sidebar_width = expanded_width > NavigationRail::kWidth ? expanded_width : kDefaultSidebarWidth;
     if (total_width > sidebar_width && sizes.value(0) < sidebar_width) {
       ui_->splitter->setSizes(QList<int>() << sidebar_width << total_width - sidebar_width);
     }
@@ -1944,6 +1947,10 @@ void MainWindow::SaveGeometry() {
   s.setValue(MainWindowSettings::kHidden, isHidden());
   s.setValue(MainWindowSettings::kGeometry, saveGeometry());
   s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
+  const int sidebar_width = ui_->action_toggle_show_sidebar->isChecked() ? ui_->splitter->sizes().value(0) : ui_->tabs->expanded_width();
+  if (sidebar_width > NavigationRail::kWidth) {
+    s.setValue(MainWindowSettings::kSidebarWidth, sidebar_width);
+  }
   s.endGroup();
 
 }
