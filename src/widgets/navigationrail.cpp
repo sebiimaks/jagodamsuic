@@ -21,6 +21,7 @@
 
 #include <algorithm>
 
+#include <QGuiApplication>
 #include <QTabBar>
 #include <QString>
 #include <QIcon>
@@ -54,7 +55,8 @@ constexpr int kBadgeHeight = 16;
 
 NavigationRail::NavigationRail(QWidget *parent)
     : QTabBar(parent),
-      hover_index_(-1) {
+      hover_index_(-1),
+      tab_sizes_outdated_(false) {
 
   setShape(QTabBar::RoundedWest);
   setDrawBase(false);
@@ -66,6 +68,8 @@ NavigationRail::NavigationRail(QWidget *parent)
   setFocusPolicy(Qt::TabFocus);
   setFixedWidth(kWidth);
   setAccessibleName(tr("Sources"));
+
+  QObject::connect(this, &QTabBar::tabMoved, this, &NavigationRail::TabMoved);
 
 }
 
@@ -86,6 +90,7 @@ void NavigationRail::SetBadge(FancyTabData *tab, const int badge_count) {
 void NavigationRail::SetSecondGroup(FancyTabData *tab, const bool second_group) {
 
   second_group_.insert(tab, second_group);
+  UpdateTabSizes();
   updateGeometry();
   update();
 
@@ -95,6 +100,33 @@ bool NavigationRail::StartsSecondGroup(const int index) const {
 
   if (index <= 0) return false;
   return second_group_.value(tab_data(index), false) && !second_group_.value(tab_data(index - 1), false);
+
+}
+
+void NavigationRail::TabMoved() {
+
+  // While a tab is dragged, QTabBar moves the other tabs out of its way, they're laid out again when it's dropped.
+  if (QGuiApplication::mouseButtons() & Qt::LeftButton) {
+    tab_sizes_outdated_ = true;
+    return;
+  }
+
+  UpdateTabSizes();
+
+}
+
+void NavigationRail::UpdateTabSizes() {
+
+  tab_sizes_outdated_ = false;
+
+  for (int index = 0; index < count(); ++index) {
+    if (tabRect(index).height() != tabSizeHint(index).height()) {
+      // QTabBar lays out the tabs again after the icon size is set, it has no other function for it.
+      setIconSize(iconSize());
+      update();
+      return;
+    }
+  }
 
 }
 
@@ -224,6 +256,16 @@ void NavigationRail::mouseMoveEvent(QMouseEvent *e) {
     update();
   }
   QTabBar::mouseMoveEvent(e);
+
+}
+
+void NavigationRail::mouseReleaseEvent(QMouseEvent *e) {
+
+  QTabBar::mouseReleaseEvent(e);
+
+  if (tab_sizes_outdated_) {
+    UpdateTabSizes();
+  }
 
 }
 

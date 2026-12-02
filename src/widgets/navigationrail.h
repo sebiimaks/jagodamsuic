@@ -67,14 +67,22 @@ class NavigationRail : public QTabBar {
   QSize minimumTabSizeHint(const int index) const override;
   void paintEvent(QPaintEvent *e) override;
   void mouseMoveEvent(QMouseEvent *e) override;
+  void mouseReleaseEvent(QMouseEvent *e) override;
   void leaveEvent(QEvent *e) override;
+
+ private Q_SLOTS:
+  void TabMoved();
 
  private:
   bool StartsSecondGroup(const int index) const;
+  // The first tab of the second group is higher, for the line above it, so which tabs are higher changes when tabs are moved.
+  // QTabBar moves the tabs with the sizes they had, so they're laid out again when a size doesn't match anymore.
+  void UpdateTabSizes();
 
   QHash<FancyTabData*, int> badges_;
   QHash<FancyTabData*, bool> second_group_;
   int hover_index_;
+  bool tab_sizes_outdated_;
 };
 
 #endif  // NAVIGATIONRAIL_H

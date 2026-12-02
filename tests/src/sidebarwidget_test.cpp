@@ -27,6 +27,8 @@
 #include <QLabel>
 #include <QString>
 #include <QIcon>
+#include <QRect>
+#include <QPoint>
 #include <QStackedWidget>
 #include <QSignalSpy>
 
@@ -195,6 +197,35 @@ TEST_F(SidebarWidgetTest, BadgeOnTab) {
 
   sidebar_->SetBadge(views_.queue, 0);
   EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.queue))));
+
+}
+
+// Regression test: after a tab was moved, the tab starting the second group was painted lower, with the room for the line above it, while QTabBar kept its old size, so a click on the lower part of its button selected the tab below.
+TEST_F(SidebarWidgetTest, MovedTabsKeepTheirButtonsInside) {
+
+  SidebarWidget sidebar;
+  QLabel *collection = new QLabel(u"Collection"_s);
+  QLabel *tidal = new QLabel(u"Tidal"_s);
+  QLabel *qobuz = new QLabel(u"Qobuz"_s);
+  sidebar.AddTab(collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar.AddTab(tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.AddTab(qobuz, u"qobuz"_s, QIcon(), u"Qobuz"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.LoadSettings(QLatin1String(kSettingsGroup));
+
+  NavigationRail *rail = sidebar.rail();
+  ASSERT_EQ(1, sidebar.IndexOfTab(tidal));
+  // The tabs are laid out before they're moved, like in the window.
+  ASSERT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(1).height());
+
+  // Qobuz is moved before Tidal, so it starts the group now.
+  rail->moveTab(sidebar.IndexOfTab(qobuz), 1);
+  ASSERT_EQ(1, sidebar.IndexOfTab(qobuz));
+
+  for (int index = 0; index < rail->count(); ++index) {
+    const QRect button_rect = rail->ButtonRect(index);
+    EXPECT_TRUE(rail->tabRect(index).contains(button_rect)) << index;
+    EXPECT_EQ(index, rail->tabAt(QPoint(button_rect.center().x(), button_rect.bottom()))) << index;
+  }
 
 }
 
