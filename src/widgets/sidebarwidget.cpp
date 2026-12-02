@@ -26,6 +26,7 @@
 
 #include <QApplication>
 #include <QWidget>
+#include <QList>
 #include <QMultiMap>
 #include <QString>
 #include <QIcon>
@@ -38,6 +39,7 @@
 #include <QStackedWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QLayoutItem>
 #include <QPoint>
 #include <QStyle>
 #include <QEvent>
@@ -146,6 +148,7 @@ int SidebarWidget::InsertTab(const int preferred_index, FancyTabData *tab) {
 
   if (stack_->indexOf(tab->page()) < 0) {
     stack_->addWidget(tab->page());
+    MovePageInFocusChain(tab->page());
   }
 
   // The label is the text of the tab for accessibility, the rail only paints the icon.
@@ -160,6 +163,23 @@ int SidebarWidget::InsertTab(const int preferred_index, FancyTabData *tab) {
   }
 
   return index;
+
+}
+
+void SidebarWidget::MovePageInFocusChain(QWidget *page) {
+
+  QList<QWidget*> page_widgets;
+  for (QWidget *widget = button_hide_->nextInFocusChain(); widget && widget != button_hide_; widget = widget->nextInFocusChain()) {
+    if (page->isAncestorOf(widget) && (widget->focusPolicy() & Qt::TabFocus)) {
+      page_widgets << widget;
+    }
+  }
+
+  QWidget *previous_widget = button_hide_;
+  for (QWidget *widget : std::as_const(page_widgets)) {
+    QWidget::setTabOrder(previous_widget, widget);
+    previous_widget = widget;
+  }
 
 }
 
@@ -257,6 +277,12 @@ void SidebarWidget::SetBadge(QWidget *widget_view, const int badge_count) {
 
 QToolButton *SidebarWidget::AddRailButton(const QIcon &icon, const QString &text) {
 
+  // The buttons come after the rail and the buttons before them in the focus chain, they're created after the drawer.
+  QWidget *previous_widget = rail_;
+  if (rail_buttons_layout_->count() > 0) {
+    previous_widget = rail_buttons_layout_->itemAt(rail_buttons_layout_->count() - 1)->widget();
+  }
+
   QToolButton *button = new QToolButton(rail_column_);
   button->setIcon(icon);
   button->setIconSize(QSize(NavigationRail::kIconSize, NavigationRail::kIconSize));
@@ -265,6 +291,7 @@ QToolButton *SidebarWidget::AddRailButton(const QIcon &icon, const QString &text
   button->setToolTip(text);
   button->setAccessibleName(text);
   rail_buttons_layout_->addWidget(button, 0, Qt::AlignHCenter);
+  QWidget::setTabOrder(previous_widget, button);
 
   return button;
 

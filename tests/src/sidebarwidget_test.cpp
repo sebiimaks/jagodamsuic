@@ -26,6 +26,9 @@
 #include <QWidget>
 #include <QLabel>
 #include <QHBoxLayout>
+#include <QLineEdit>
+#include <QToolButton>
+#include <QList>
 #include <QTest>
 #include <QString>
 #include <QIcon>
@@ -328,6 +331,38 @@ TEST_F(SidebarWidgetTest, DrawerFloatsInNarrowWindows) {
   ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return !sidebar->drawer_floating(); }, 5000));
   EXPECT_EQ(2, floating_spy.count());
   EXPECT_EQ(sidebar, drawer->parentWidget());
+
+}
+
+// Like in the main window, the view of the page is created before the sidebar, and the buttons of the rail after the drawer.
+// The keyboard focus goes from the rail and its buttons to the drawer, then to the rest of the window.
+TEST_F(SidebarWidgetTest, FocusGoesFromTheRailToTheDrawer) {
+
+  QWidget window;
+  QLineEdit *view = new QLineEdit(&window);
+  QHBoxLayout *layout = new QHBoxLayout(&window);
+  SidebarWidget *sidebar = new SidebarWidget(&window);
+  QLineEdit *playlist = new QLineEdit(&window);
+  layout->addWidget(sidebar);
+  layout->addWidget(playlist, 1);
+  sidebar->AddTab(view, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  QToolButton *settings_button = sidebar->AddRailButton(QIcon(), u"Settings"_s);
+  QToolButton *menu_button = sidebar->AddRailButton(QIcon(), u"Menu"_s);
+  QToolButton *hide_button = window.findChild<QToolButton*>(u"sidebar_hide_button"_s);
+  ASSERT_NE(nullptr, hide_button);
+
+  // The widgets taking the focus with the tab key, in the order of the focus chain, starting at the rail.
+  QList<QWidget*> focus_order;
+  QWidget *widget = sidebar->rail();
+  do {
+    if ((widget->focusPolicy() & Qt::TabFocus) && !widget->isHidden()) {
+      focus_order << widget;
+    }
+    widget = widget->nextInFocusChain();
+  } while (widget != sidebar->rail());
+
+  EXPECT_EQ(QList<QWidget*>() << sidebar->rail() << settings_button << menu_button << hide_button << view << playlist, focus_order);
 
 }
 

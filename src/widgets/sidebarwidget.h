@@ -110,6 +110,9 @@ class SidebarWidget : public QWidget {
 
  private:
   int InsertTab(const int preferred_index, FancyTabData *tab);
+  // The views of the pages can be created before the sidebar, like in the main window, then they come first in the focus chain of the window.
+  // They're moved after the header of the drawer, so the keyboard focus goes from the rail to the drawer, then to the rest of the window.
+  void MovePageInFocusChain(QWidget *page);
   void UpdateDrawerFloating();
   void SetDrawerFloating(const bool floating);
   void UpdateFloatingDrawerGeometry();
