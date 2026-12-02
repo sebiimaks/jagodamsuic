@@ -25,14 +25,18 @@
 #include "config.h"
 
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
 #include "settingspage.h"
 
 #include "includes/shared_ptr.h"
+#include "collection/collectionlist.h"
 
 class QModelIndex;
+class QMenu;
+class QAction;
 class SettingsDialog;
 class CollectionManager;
 class CollectionBackend;
@@ -51,9 +55,32 @@ class CollectionSettingsPage : public SettingsPage {
   void Load() override;
   void Save() override;
 
+  // Starts a new collection, asking for its name and its first folder, like from the collection view.
+  // The collection view shows it when the settings are saved.
+  void StartNewCollection();
+
+  // The collections as edited, they're saved with the other settings.
+  const CollectionList::ItemList &collections() const { return collections_; }
+  int current_collection_id() const;
+  void SetCurrentCollection(const int id);
+
+  // These change the collections without asking, they return a message to show when they can't.
+  QString AddCollection(const QString &name);
+  QString RenameCurrentCollection(const QString &name);
+  QString RemoveCurrentCollection();
+  QString AddDirectoryPath(const QString &path);
+  void RemoveDirectoryPath(const QString &path);
+  void MoveDirectoryPath(const QString &path, const int collection_id);
+
  private Q_SLOTS:
   void AddDirectory();
   void RemoveDirectory();
+  void CollectionIndexChanged(const int index);
+  void NewCollection();
+  void RenameCollection();
+  void RemoveCollection();
+  void UpdateMoveDirectoryMenu();
+  void MoveDirectoryActionTriggered(QAction *action);
 
   void CurrentRowChanged(const QModelIndex &idx);
   void SongTrackingToggled();
@@ -69,6 +96,15 @@ class CollectionSettingsPage : public SettingsPage {
 
  private:
   void UpdateIconDiskCacheSize();
+  // Fills the box with the collections and shows the folders of the collection.
+  void ShowCollection(const int id);
+  void UpdateCollectionButtons();
+  QString SelectedDirectoryPath() const;
+  // Asks for the name of a new collection, then for its first folder, returns the id of the collection or -1.
+  int AskForNewCollection();
+  QString CollectionName(const int id) const;
+  // Finishes queued folder changes, using the last saved folders rather than unsaved edits.
+  void UpdatePendingDirectories();
 
  private:
   Ui_CollectionSettingsPage *ui_;
@@ -79,6 +115,18 @@ class CollectionSettingsPage : public SettingsPage {
   CollectionSettingsDirectoryModel *collectionsettings_directory_model_;
   CollectionDirectoryModel *collection_directory_model_;
   bool initialized_model_;
+
+  CollectionList::ItemList collections_;
+  // The collection showing its folders.
+  int collection_index_;
+  // A collection made from the collection view, shown there when the settings are saved.
+  int new_collection_id_;
+  // The ids of removed collections are not used again before the settings are saved.
+  int next_collection_id_;
+  QMenu *menu_move_directory_;
+  QStringList saved_directory_paths_;
+  QSet<QString> pending_directory_additions_;
+  QSet<QString> pending_directory_removals_;
 };
 
 #endif  // COLLECTIONSETTINGSPAGE_H

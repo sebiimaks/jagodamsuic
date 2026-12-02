@@ -110,6 +110,7 @@ class SettingsDialog : public QDialog {
   QMainWindow *mainwindow() const { return mainwindow_; }
 
   void OpenAtPage(const Page page);
+  SettingsPage *settings_page(const Page page_id) const { return pages_.contains(page_id) ? pages_.value(page_id).page_ : nullptr; }
 
  protected:
   void showEvent(QShowEvent *e) override;

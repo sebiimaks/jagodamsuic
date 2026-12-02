@@ -34,6 +34,9 @@
 #include <QTemporaryDir>
 #include <QFileInfo>
 #include <QThreadPool>
+#include <QSet>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -45,6 +48,13 @@
 #include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionwatcher.h"
+#include "collection/collectionmodel.h"
+#include "collection/collectionfilter.h"
+#include "collection/collectionlist.h"
+#include "collection/collectiondirectory.h"
+#include "collection/collectiondirectorymodel.h"
+#include "core/settings.h"
+#include "constants/collectionsettings.h"
 
 #include "test_utils.h"
 
@@ -361,6 +371,83 @@ TEST_F(CollectionManagerTest, WatcherPausedWhileBlockingTaskRuns) {
   // A pause signal received after the task finished doesn't pause the collection watcher again.
   Q_EMIT task_manager_->PauseCollectionWatchers();
   EXPECT_FALSE(WatcherRescanPaused());
+
+  ASSERT_TRUE(Exit());
+
+}
+
+
+TEST_F(CollectionManagerTest, FilterFollowsTheShownCollection) {
+
+  const auto remove_collections = []() {
+    Settings s;
+    s.beginGroup(CollectionSettings::kSettingsGroup);
+    s.remove(QLatin1String(CollectionSettings::kCollections));
+    s.remove(QLatin1String(CollectionSettings::kCurrentCollection));
+    s.endGroup();
+  };
+  remove_collections();
+  const auto cleanup = qScopeGuard(remove_collections);
+
+  const QString music_path = temp_dir_.filePath(u"Music"_s);
+  const QString books_path = temp_dir_.filePath(u"Audiobooks"_s);
+  ASSERT_TRUE(QDir().mkpath(music_path));
+  ASSERT_TRUE(QDir().mkpath(books_path));
+
+  CollectionList::Item music;
+  music.id = 1;
+  music.name = u"Music"_s;
+  music.paths << music_path;
+  CollectionList::Item books;
+  books.id = 2;
+  books.name = u"Audiobooks"_s;
+  books.paths << books_path;
+  CollectionList::Save(CollectionList::ItemList() << music << books);
+  CollectionList::SaveCurrentId(1);
+  collection_manager_->ReloadSettings();
+
+  CollectionFilter *filter = collection_manager_->model()->filter();
+  CollectionList *collection_list = collection_manager_->collection_list();
+  ASSERT_EQ(2, collection_list->count());
+  EXPECT_TRUE(filter->filters_directories());
+  EXPECT_TRUE(filter->filter_directory_ids().isEmpty());
+
+  // The filter follows the directories when they're added to the collection database.
+  CollectionDirectoryModel *directory_model = collection_manager_->model()->directory_model();
+  collection_manager_->backend()->AddDirectoryAsync(music_path);
+  collection_manager_->backend()->AddDirectoryAsync(books_path);
+  QElapsedTimer timer;
+  timer.start();
+  while (directory_model->rowCount() < 2 && timer.elapsed() < 10000) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+  }
+  ASSERT_EQ(2, directory_model->rowCount());
+  int music_directory_id = -1;
+  int books_directory_id = -1;
+  for (const CollectionDirectory &directory : directory_model->directories()) {
+    if (directory.path == music_path) music_directory_id = directory.id;
+    if (directory.path == books_path) books_directory_id = directory.id;
+  }
+  EXPECT_EQ(QSet<int>() << music_directory_id, filter->filter_directory_ids());
+
+  collection_list->SetCurrent(2);
+  EXPECT_EQ(QSet<int>() << books_directory_id, filter->filter_directory_ids());
+
+  collection_list->SetCurrent(CollectionList::kAllCollectionsId);
+  EXPECT_FALSE(filter->filters_directories());
+
+  // Showing a song of another collection shows its collection, but not when all collections are shown.
+  collection_manager_->SelectCollectionOfDirectory(books_directory_id);
+  EXPECT_EQ(CollectionList::kAllCollectionsId, collection_list->current_id());
+  collection_list->SetCurrent(1);
+  collection_manager_->SelectCollectionOfDirectory(books_directory_id);
+  EXPECT_EQ(2, collection_list->current_id());
+  EXPECT_EQ(QSet<int>() << books_directory_id, filter->filter_directory_ids());
+
+  // With only one collection, all songs are shown.
+  CollectionList::Save(CollectionList::ItemList() << music);
+  collection_manager_->ReloadSettings();
+  EXPECT_FALSE(filter->filters_directories());
 
   ASSERT_TRUE(Exit());
 

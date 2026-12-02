@@ -28,6 +28,7 @@
 
 class CollectionFilterWidget;
 class CollectionView;
+class CollectionSwitcher;
 class Ui_CollectionViewContainer;
 
 class CollectionViewContainer : public QWidget {
@@ -39,11 +40,14 @@ class CollectionViewContainer : public QWidget {
 
   CollectionFilterWidget *filter_widget() const;
   CollectionView *view() const;
+  // The dropdown with the shown collection, it's hidden until it's put in the header of the drawer.
+  CollectionSwitcher *collection_switcher() const { return collection_switcher_; }
 
   void ReloadSettings() const;
 
  private:
   Ui_CollectionViewContainer *ui_;
+  CollectionSwitcher *collection_switcher_;
 };
 
 #endif  // COLLECTIONVIEWCONTAINER_H

@@ -44,6 +44,7 @@ class TagReaderClient;
 class CollectionBackend;
 class CollectionModel;
 class CollectionWatcher;
+class CollectionList;
 class AlbumCoverLoader;
 
 class CollectionManager : public QObject {
@@ -69,6 +70,11 @@ class CollectionManager : public QObject {
   SharedPtr<CollectionBackend> backend() const { return backend_; }
   CollectionWatcher *watcher() const { return watcher_; }
   CollectionModel *model() const { return model_; }
+  // The collections, like music and audiobooks, and the one shown in the collection view.
+  CollectionList *collection_list() const { return collection_list_; }
+
+  // Shows the collection of the directory, when one of several collections is shown, like when showing a song in the collection.
+  void SelectCollectionOfDirectory(const int directory_id);
 
   QString full_rescan_reason(const int schema_version) const { return full_rescan_revisions_.value(schema_version, QString()); }
 
@@ -105,6 +111,8 @@ class CollectionManager : public QObject {
 
  private Q_SLOTS:
   void ExitReceived();
+  // Shows only the songs of the directories of the shown collection, or all songs when all or the only collection is shown.
+  void UpdateCollectionFilter();
   void SongsPlaycountChanged(const SongList &songs, const bool save_tags = false);
   void SongsRatingChanged(const SongList &songs, const bool save_tags = false);
   void SongsLyricsChanged(const SongList &songs, const bool save_lyrics_tags, const bool save_synced_lyrics_tags);
@@ -127,6 +135,7 @@ class CollectionManager : public QObject {
 
   SharedPtr<CollectionBackend> backend_;
   CollectionModel *model_;
+  CollectionList *collection_list_;
 
   CollectionWatcher *watcher_;
   Thread *watcher_thread_;

@@ -1,0 +1,160 @@
+/*
+ * Strawberry Music Player
+ * Copyright 2026, jagodamsuic contributors
+ *
+ * Strawberry is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Strawberry is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Strawberry.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#include "config.h"
+
+#include "gtest_include.h"
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QMenu>
+#include <QAction>
+#include <QSignalSpy>
+
+#include "core/settings.h"
+#include "constants/collectionsettings.h"
+#include "collection/collectionlist.h"
+#include "collection/collectionswitcher.h"
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+CollectionList::Item MakeItem(const int id, const QString &name, const QStringList &paths) {
+
+  CollectionList::Item item;
+  item.id = id;
+  item.name = name;
+  item.paths = paths;
+  return item;
+
+}
+
+class CollectionSwitcherTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    Settings().remove(QLatin1String(CollectionSettings::kSettingsGroup));
+  }
+
+  void TearDown() override {
+    Settings().remove(QLatin1String(CollectionSettings::kSettingsGroup));
+  }
+
+  // The texts of the menu, with - for a separator.
+  static QStringList MenuTexts(const CollectionSwitcher &switcher) {
+    QStringList texts;
+    const QList<QAction*> actions = switcher.menu()->actions();
+    for (const QAction *action : actions) {
+      texts << (action->isSeparator() ? u"-"_s : action->text());
+    }
+    return texts;
+  }
+
+  static QAction *MenuAction(const CollectionSwitcher &switcher, const QString &text) {
+    const QList<QAction*> actions = switcher.menu()->actions();
+    for (QAction *action : actions) {
+      if (action->text() == text) return action;
+    }
+    return nullptr;
+  }
+};
+
+TEST_F(CollectionSwitcherTest, OneCollectionHasNoEntryForAllCollections) {
+
+  CollectionList collection_list;
+  CollectionSwitcher switcher;
+  switcher.SetCollectionList(&collection_list);
+
+  const QString name = CollectionList::DefaultCollectionName();
+  EXPECT_EQ(QStringList() << name << u"-"_s << u"New collection..."_s << u"Manage collections..."_s, MenuTexts(switcher));
+  EXPECT_EQ(name, switcher.text());
+  ASSERT_NE(nullptr, MenuAction(switcher, name));
+  EXPECT_TRUE(MenuAction(switcher, name)->isChecked());
+
+}
+
+TEST_F(CollectionSwitcherTest, ChoosingACollectionShowsIt) {
+
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"Music"_s, { u"/music"_s }) << MakeItem(2, u"Books & Talks"_s, { u"/books"_s }));
+  CollectionList collection_list;
+  CollectionSwitcher switcher;
+  switcher.SetCollectionList(&collection_list);
+
+  // An & in a name is shown, not made a shortcut.
+  EXPECT_EQ(QStringList() << u"Music"_s << u"Books && Talks"_s << u"All collections"_s << u"-"_s << u"New collection..."_s << u"Manage collections..."_s, MenuTexts(switcher));
+
+  QAction *action_books = MenuAction(switcher, u"Books && Talks"_s);
+  ASSERT_NE(nullptr, action_books);
+  action_books->trigger();
+  EXPECT_EQ(2, collection_list.current_id());
+  EXPECT_TRUE(action_books->isChecked());
+  EXPECT_FALSE(MenuAction(switcher, u"Music"_s)->isChecked());
+  EXPECT_EQ(u"Books && Talks"_s, switcher.text());
+  EXPECT_EQ(u"Collection: Books & Talks"_s, switcher.accessibleName());
+
+  MenuAction(switcher, u"All collections"_s)->trigger();
+  EXPECT_EQ(CollectionList::kAllCollectionsId, collection_list.current_id());
+  EXPECT_EQ(u"All collections"_s, switcher.text());
+
+}
+
+TEST_F(CollectionSwitcherTest, CommandsKeepTheShownCollection) {
+
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"Music"_s, {}) << MakeItem(2, u"Podcasts"_s, {}));
+  CollectionList::SaveCurrentId(2);
+  CollectionList collection_list;
+  CollectionSwitcher switcher;
+  switcher.SetCollectionList(&collection_list);
+
+  QSignalSpy spy_new(&switcher, &CollectionSwitcher::NewCollectionRequested);
+  QSignalSpy spy_manage(&switcher, &CollectionSwitcher::ManageCollectionsRequested);
+
+  switcher.new_collection_action()->trigger();
+  EXPECT_EQ(1, spy_new.count());
+  switcher.manage_collections_action()->trigger();
+  EXPECT_EQ(1, spy_manage.count());
+
+  EXPECT_EQ(2, collection_list.current_id());
+  EXPECT_TRUE(MenuAction(switcher, u"Podcasts"_s)->isChecked());
+
+}
+
+TEST_F(CollectionSwitcherTest, FollowsTheCollections) {
+
+  CollectionList collection_list;
+  CollectionSwitcher switcher;
+  switcher.SetCollectionList(&collection_list);
+  const int one_collection_width = switcher.sizeHint().width();
+
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"Music"_s, {}) << MakeItem(3, u"Podcasts and radio plays"_s, {}));
+  collection_list.ReloadSettings();
+  EXPECT_EQ(QStringList() << u"Music"_s << u"Podcasts and radio plays"_s << u"All collections"_s << u"-"_s << u"New collection..."_s << u"Manage collections..."_s, MenuTexts(switcher));
+
+  collection_list.SetCurrent(3);
+  EXPECT_EQ(u"Podcasts and radio plays"_s, switcher.text());
+  EXPECT_TRUE(MenuAction(switcher, u"Podcasts and radio plays"_s)->isChecked());
+
+  // The button fits the name, and can be narrower when the name is elided.
+  EXPECT_GT(switcher.sizeHint().width(), one_collection_width);
+  EXPECT_LT(switcher.minimumSizeHint().width(), switcher.sizeHint().width());
+
+}
+
+}  // namespace

@@ -21,6 +21,7 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <utility>
 #include <limits>
 
@@ -43,6 +44,10 @@
 #include <QSpinBox>
 #include <QSettings>
 #include <QMessageBox>
+#include <QInputDialog>
+#include <QSignalBlocker>
+#include <QMenu>
+#include <QAction>
 
 #include "constants/filesystemconstants.h"
 #include "core/iconloader.h"
@@ -54,6 +59,7 @@
 #include "collection/collectionmodel.h"
 #include "collection/collectiondirectory.h"
 #include "collection/collectiondirectorymodel.h"
+#include "collection/collectionlist.h"
 #include "collectionsettingspage.h"
 #include "collectionsettingsdirectorymodel.h"
 #include "playlist/playlistdelegates.h"
@@ -78,7 +84,11 @@ CollectionSettingsPage::CollectionSettingsPage(SettingsDialog *dialog,
       collection_model_(collection_model),
       collectionsettings_directory_model_(new CollectionSettingsDirectoryModel(this)),
       collection_directory_model_(collection_directory_model),
-      initialized_model_(false) {
+      initialized_model_(false),
+      collection_index_(0),
+      new_collection_id_(-1),
+      next_collection_id_(CollectionList::kDefaultCollectionId),
+      menu_move_directory_(new QMenu(this)) {
 
   ui_->setupUi(this);
   ui_->list->setItemDelegate(new NativeSeparatorsDelegate(this));
@@ -95,6 +105,16 @@ CollectionSettingsPage::CollectionSettingsPage(SettingsDialog *dialog,
 
   QObject::connect(ui_->add_directory, &QPushButton::clicked, this, &CollectionSettingsPage::AddDirectory);
   QObject::connect(ui_->remove_directory, &QPushButton::clicked, this, &CollectionSettingsPage::RemoveDirectory);
+
+  ui_->move_directory->setMenu(menu_move_directory_);
+  QObject::connect(menu_move_directory_, &QMenu::aboutToShow, this, &CollectionSettingsPage::UpdateMoveDirectoryMenu);
+  QObject::connect(menu_move_directory_, &QMenu::triggered, this, &CollectionSettingsPage::MoveDirectoryActionTriggered);
+  QObject::connect(ui_->combobox_collection, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &CollectionSettingsPage::CollectionIndexChanged);
+  QObject::connect(ui_->button_new_collection, &QPushButton::clicked, this, &CollectionSettingsPage::NewCollection);
+  QObject::connect(ui_->button_rename_collection, &QPushButton::clicked, this, &CollectionSettingsPage::RenameCollection);
+  QObject::connect(ui_->button_remove_collection, &QPushButton::clicked, this, &CollectionSettingsPage::RemoveCollection);
+  QObject::connect(collection_directory_model_, &QAbstractItemModel::rowsInserted, this, &CollectionSettingsPage::UpdatePendingDirectories);
+  QObject::connect(collection_directory_model_, &QAbstractItemModel::rowsRemoved, this, &CollectionSettingsPage::UpdatePendingDirectories);
 
 #ifdef HAVE_SONGTRACKING
   QObject::connect(ui_->song_tracking, &QCheckBox::toggled, this, &CollectionSettingsPage::SongTrackingToggled);
@@ -138,11 +158,28 @@ void CollectionSettingsPage::Load() {
     QObject::connect(ui_->list->selectionModel(), &QItemSelectionModel::currentRowChanged, this, &CollectionSettingsPage::CurrentRowChanged);
   }
 
-  ui_->list->model()->removeRows(0, ui_->list->model()->rowCount());
-  const QStringList paths = collection_directory_model_->paths();
-  for (const QString &path : paths) {
-    collectionsettings_directory_model_->AddDirectory(path);
+  // The collections have the folders of the collection database, a folder no collection has belongs to the first collection.
+  const QStringList database_paths = collection_directory_model_->paths();
+  collections_ = CollectionList::Load();
+  for (CollectionList::Item &item : collections_) {
+    QStringList item_paths;
+    for (const QString &path : std::as_const(item.paths)) {
+      // A saved folder can still be waiting for its database update when the dialog is reopened.
+      if (database_paths.contains(path) || pending_directory_additions_.contains(path) || pending_directory_removals_.contains(path)) item_paths << path;
+    }
+    item.paths = item_paths;
   }
+  for (const QString &path : database_paths) {
+    if (pending_directory_removals_.contains(path)) continue;
+    if (std::none_of(collections_.begin(), collections_.end(), [&path](const CollectionList::Item &item) { return item.paths.contains(path); })) {
+      collections_.first().paths << path;
+    }
+  }
+  new_collection_id_ = -1;
+  next_collection_id_ = CollectionList::NextId(collections_);
+
+  // The page shows the collection shown in the collection view.
+  ShowCollection(collection_ ? collection_->collection_list()->current_id() : CollectionList::LoadCurrentId());
 
   Settings s;
 
@@ -233,14 +270,69 @@ void CollectionSettingsPage::Save() {
 
   s.endGroup();
 
+  // The folders of all collections are in the collection database, so a folder moved to another collection keeps its songs.
+  QStringList collection_paths;
+  for (const CollectionList::Item &item : std::as_const(collections_)) {
+    collection_paths << item.paths;
+  }
+  saved_directory_paths_ = collection_paths;
+
   for (const CollectionDirectory &dir : collection_directory_model_->directories()) {
-    if (!collectionsettings_directory_model_->paths().contains(dir.path)) {
+    if (!collection_paths.contains(dir.path) && !pending_directory_removals_.contains(dir.path)) {
+      pending_directory_removals_.insert(dir.path);
       collection_backend_->RemoveDirectoryAsync(dir);
     }
   }
 
-  for (const QString &path : collectionsettings_directory_model_->paths()) {
-    if (!collection_directory_model_->paths().contains(path)) {
+  for (const QString &path : std::as_const(collection_paths)) {
+    if (!collection_directory_model_->paths().contains(path) && !pending_directory_additions_.contains(path) && !pending_directory_removals_.contains(path)) {
+      pending_directory_additions_.insert(path);
+      collection_backend_->AddDirectoryAsync(path);
+    }
+  }
+
+  CollectionList::Save(collections_);
+
+  // The collection view shows a collection made from it, otherwise the collection it showed when it still exists.
+  int current_id = CollectionList::LoadCurrentId();
+  if (new_collection_id_ != -1 && CollectionList::IndexOfId(collections_, new_collection_id_) != -1) {
+    current_id = new_collection_id_;
+  }
+  else if (current_id == CollectionList::kAllCollectionsId ? collections_.count() < 2 : CollectionList::IndexOfId(collections_, current_id) == -1) {
+    current_id = collections_.first().id;
+  }
+  CollectionList::SaveCurrentId(current_id);
+  new_collection_id_ = -1;
+
+}
+
+void CollectionSettingsPage::UpdatePendingDirectories() {
+
+  const QStringList database_paths = collection_directory_model_->paths();
+  const QSet<QString> additions = pending_directory_additions_;
+  for (const QString &path : additions) {
+    if (!database_paths.contains(path)) continue;
+    pending_directory_additions_.remove(path);
+
+    // A later Apply may have removed this folder while its addition was queued.
+    if (!saved_directory_paths_.contains(path) && !pending_directory_removals_.contains(path)) {
+      for (const CollectionDirectory &dir : collection_directory_model_->directories()) {
+        if (dir.path != path) continue;
+        pending_directory_removals_.insert(path);
+        collection_backend_->RemoveDirectoryAsync(dir);
+        break;
+      }
+    }
+  }
+
+  const QSet<QString> removals = pending_directory_removals_;
+  for (const QString &path : removals) {
+    if (database_paths.contains(path)) continue;
+    pending_directory_removals_.remove(path);
+
+    // Likewise, an explicitly re-added folder must wait for its queued removal to finish.
+    if (saved_directory_paths_.contains(path) && !pending_directory_additions_.contains(path)) {
+      pending_directory_additions_.insert(path);
       collection_backend_->AddDirectoryAsync(path);
     }
   }
@@ -262,25 +354,295 @@ void CollectionSettingsPage::AddDirectory() {
       (void)messagebox.exec();
       return;
     }
-    collectionsettings_directory_model_->AddDirectory(path);
+    const QString error = AddDirectoryPath(path);
+    if (!error.isEmpty()) {
+      QMessageBox messagebox(QMessageBox::Warning, tr("Add folder"), error, QMessageBox::Ok, this);
+      (void)messagebox.exec();
+      return;
+    }
 
     s.setValue(kLastPath, path);
-
-    set_changed();
   }
 
 }
 
 void CollectionSettingsPage::RemoveDirectory() {
 
-  collectionsettings_directory_model_->RemoveDirectory(ui_->list->currentIndex());
-
-  set_changed();
+  RemoveDirectoryPath(SelectedDirectoryPath());
 
 }
 
 void CollectionSettingsPage::CurrentRowChanged(const QModelIndex &idx) {
+
   ui_->remove_directory->setEnabled(idx.isValid());
+  ui_->move_directory->setEnabled(idx.isValid() && collections_.count() > 1);
+
+}
+
+QString CollectionSettingsPage::SelectedDirectoryPath() const {
+
+  return ui_->list->currentIndex().isValid() ? ui_->list->currentIndex().data().toString() : QString();
+
+}
+
+QString CollectionSettingsPage::CollectionName(const int id) const {
+
+  const int index = CollectionList::IndexOfId(collections_, id);
+  return index == -1 ? QString() : collections_[index].name;
+
+}
+
+int CollectionSettingsPage::current_collection_id() const {
+
+  return collection_index_ >= 0 && collection_index_ < collections_.count() ? collections_[collection_index_].id : -1;
+
+}
+
+void CollectionSettingsPage::SetCurrentCollection(const int id) {
+
+  ShowCollection(id);
+
+}
+
+void CollectionSettingsPage::ShowCollection(const int id) {
+
+  collection_index_ = std::max(0, CollectionList::IndexOfId(collections_, id));
+
+  {
+    const QSignalBlocker blocker(ui_->combobox_collection);
+    ui_->combobox_collection->clear();
+    for (const CollectionList::Item &item : std::as_const(collections_)) {
+      ui_->combobox_collection->addItem(item.name, item.id);
+    }
+    ui_->combobox_collection->setCurrentIndex(collection_index_);
+  }
+
+  collectionsettings_directory_model_->SetDirectories(collections_.value(collection_index_).paths);
+  UpdateCollectionButtons();
+
+}
+
+void CollectionSettingsPage::CollectionIndexChanged(const int index) {
+
+  if (index < 0 || index >= collections_.count()) return;
+
+  collection_index_ = index;
+  collectionsettings_directory_model_->SetDirectories(collections_[index].paths);
+  UpdateCollectionButtons();
+
+}
+
+void CollectionSettingsPage::UpdateCollectionButtons() {
+
+  const bool directory_selected = ui_->list->currentIndex().isValid();
+  ui_->button_remove_collection->setEnabled(collections_.count() > 1);
+  ui_->remove_directory->setEnabled(directory_selected);
+  ui_->move_directory->setEnabled(directory_selected && collections_.count() > 1);
+
+}
+
+QString CollectionSettingsPage::AddCollection(const QString &name) {
+
+  const QString collection_name = name.trimmed();
+  if (collection_name.isEmpty()) {
+    return tr("A collection needs a name.");
+  }
+  if (CollectionList::NameInUse(collections_, collection_name)) {
+    return tr("There is already a collection named %1.").arg(collection_name);
+  }
+
+  CollectionList::Item item;
+  item.id = std::max(next_collection_id_, CollectionList::NextId(collections_));
+  item.name = collection_name;
+  collections_ << item;
+  next_collection_id_ = item.id + 1;
+
+  ShowCollection(item.id);
+  set_changed();
+
+  return QString();
+
+}
+
+QString CollectionSettingsPage::RenameCurrentCollection(const QString &name) {
+
+  const int id = current_collection_id();
+  if (id == -1) return QString();
+
+  const QString collection_name = name.trimmed();
+  if (collection_name.isEmpty()) {
+    return tr("A collection needs a name.");
+  }
+  if (CollectionList::NameInUse(collections_, collection_name, id)) {
+    return tr("There is already a collection named %1.").arg(collection_name);
+  }
+
+  collections_[collection_index_].name = collection_name;
+  ShowCollection(id);
+  set_changed();
+
+  return QString();
+
+}
+
+QString CollectionSettingsPage::RemoveCurrentCollection() {
+
+  if (collections_.count() < 2) {
+    return tr("The last collection can't be removed.");
+  }
+  if (current_collection_id() == -1) return QString();
+
+  collections_.removeAt(collection_index_);
+  ShowCollection(collections_.value(std::max(0, collection_index_ - 1)).id);
+  set_changed();
+
+  return QString();
+
+}
+
+QString CollectionSettingsPage::AddDirectoryPath(const QString &path) {
+
+  if (path.isEmpty() || current_collection_id() == -1) return QString();
+
+  // A folder can only be in the collection database once, songs in a folder inside another folder would be scanned twice.
+  int collection_id = -1;
+  const QString overlapping_path = CollectionList::OverlappingPath(collections_, path, &collection_id);
+  if (!overlapping_path.isEmpty()) {
+    const QString collection_name = CollectionName(collection_id);
+    if (overlapping_path == path) {
+      return tr("The folder %1 is already in the collection %2.").arg(QDir::toNativeSeparators(path), collection_name);
+    }
+    if (CollectionList::IsPathInFolder(path, overlapping_path)) {
+      return tr("The folder %1 is in the folder %2 of the collection %3, a folder can only be in the collection once.").arg(QDir::toNativeSeparators(path), QDir::toNativeSeparators(overlapping_path), collection_name);
+    }
+    return tr("The folder %1 contains the folder %2 of the collection %3, a folder can only be in the collection once.").arg(QDir::toNativeSeparators(path), QDir::toNativeSeparators(overlapping_path), collection_name);
+  }
+
+  collections_[collection_index_].paths << path;
+  collectionsettings_directory_model_->AddDirectory(path);
+  UpdateCollectionButtons();
+  set_changed();
+
+  return QString();
+
+}
+
+void CollectionSettingsPage::RemoveDirectoryPath(const QString &path) {
+
+  if (path.isEmpty()) return;
+
+  for (CollectionList::Item &item : collections_) {
+    item.paths.removeAll(path);
+  }
+  collectionsettings_directory_model_->SetDirectories(collections_.value(collection_index_).paths);
+  UpdateCollectionButtons();
+  set_changed();
+
+}
+
+void CollectionSettingsPage::MoveDirectoryPath(const QString &path, const int collection_id) {
+
+  const int index = CollectionList::IndexOfId(collections_, collection_id);
+  if (path.isEmpty() || index == -1 || collections_[index].paths.contains(path)) return;
+
+  for (CollectionList::Item &item : collections_) {
+    item.paths.removeAll(path);
+  }
+  collections_[index].paths << path;
+  collectionsettings_directory_model_->SetDirectories(collections_.value(collection_index_).paths);
+  UpdateCollectionButtons();
+  set_changed();
+
+}
+
+void CollectionSettingsPage::UpdateMoveDirectoryMenu() {
+
+  menu_move_directory_->clear();
+  for (const CollectionList::Item &item : std::as_const(collections_)) {
+    if (item.id == current_collection_id()) continue;
+    QAction *action = menu_move_directory_->addAction(QString(item.name).replace(u'&', u"&&"_s));
+    action->setData(item.id);
+  }
+
+}
+
+void CollectionSettingsPage::MoveDirectoryActionTriggered(QAction *action) {
+
+  if (!action) return;
+
+  MoveDirectoryPath(SelectedDirectoryPath(), action->data().toInt());
+
+}
+
+int CollectionSettingsPage::AskForNewCollection() {
+
+  QString name;
+  while (true) {
+    bool ok = false;
+    name = QInputDialog::getText(this, tr("New collection"), tr("Name of the collection:"), QLineEdit::Normal, name, &ok);
+    if (!ok) return -1;
+    const QString error = AddCollection(name);
+    if (error.isEmpty()) break;
+    QMessageBox messagebox(QMessageBox::Warning, tr("New collection"), error, QMessageBox::Ok, this);
+    (void)messagebox.exec();
+  }
+
+  // A collection is made of folders, so its first folder is asked for right away.
+  const int id = current_collection_id();
+  AddDirectory();
+
+  return id;
+
+}
+
+void CollectionSettingsPage::NewCollection() {
+
+  (void)AskForNewCollection();
+
+}
+
+void CollectionSettingsPage::StartNewCollection() {
+
+  const int id = AskForNewCollection();
+  if (id != -1) {
+    new_collection_id_ = id;
+  }
+
+}
+
+void CollectionSettingsPage::RenameCollection() {
+
+  if (current_collection_id() == -1) return;
+
+  QString name = collections_[collection_index_].name;
+  while (true) {
+    bool ok = false;
+    name = QInputDialog::getText(this, tr("Rename collection"), tr("Name of the collection:"), QLineEdit::Normal, name, &ok);
+    if (!ok) return;
+    const QString error = RenameCurrentCollection(name);
+    if (error.isEmpty()) return;
+    QMessageBox messagebox(QMessageBox::Warning, tr("Rename collection"), error, QMessageBox::Ok, this);
+    (void)messagebox.exec();
+  }
+
+}
+
+void CollectionSettingsPage::RemoveCollection() {
+
+  if (collections_.count() < 2 || current_collection_id() == -1) return;
+
+  const CollectionList::Item item = collections_[collection_index_];
+  QMessageBox messagebox(QMessageBox::Question, tr("Remove collection"), tr("Remove the collection %1?").arg(item.name), QMessageBox::Cancel, this);
+  if (!item.paths.isEmpty()) {
+    messagebox.setInformativeText(tr("Its folders and their songs are removed from the collection when the settings are saved, with their play counts and ratings. The files on disk are kept."));
+  }
+  QPushButton *button_remove = messagebox.addButton(tr("Remove"), QMessageBox::DestructiveRole);
+  messagebox.setDefaultButton(QMessageBox::Cancel);
+  (void)messagebox.exec();
+  if (messagebox.clickedButton() != button_remove) return;
+
+  (void)RemoveCurrentCollection();
+
 }
 
 void CollectionSettingsPage::SongTrackingToggled() {

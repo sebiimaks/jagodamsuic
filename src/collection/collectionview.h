@@ -91,6 +91,7 @@ class CollectionView : public CollectionTreeView {
   QString EmptyTitleText() const override;
   QString EmptyText() const override;
   void EmptyClicked() override;
+  bool ShowsEmptyText() const override;
   void AddContextMenuActions(QMenu *menu) override;
   void UpdateContextMenuActions(const bool has_selection) override;
 
@@ -105,6 +106,8 @@ class CollectionView : public CollectionTreeView {
   void NoShowInVarious();
   void Delete();
   void DeleteFilesFinished(const SongList &songs_with_errors, const QStringList &log);
+  // A collection without folders, one of several, shows how to add a folder.
+  void UpdateCollectionWithoutFolders();
 
  private:
   void SetShowInVarious(const bool on);
@@ -144,6 +147,7 @@ class CollectionView : public CollectionTreeView {
   ScopedPtr<LyricsEditor> lyrics_editor_;
 
   bool delete_files_;
+  bool collection_without_folders_;
 };
 
 #endif  // COLLECTIONVIEW_H

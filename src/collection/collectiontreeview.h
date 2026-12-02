@@ -91,6 +91,9 @@ class CollectionTreeView : public AutoExpandingTreeView {
   virtual QString EmptyTitleText() const = 0;
   virtual QString EmptyText() const = 0;
   virtual void EmptyClicked() = 0;
+  // Whether the texts are shown instead of the songs, subclasses can show them for other reasons too, then they call UpdateEmptyText() when that changes.
+  virtual bool ShowsEmptyText() const { return total_song_count_ == 0; }
+  void UpdateEmptyText();
 
   // Called once when the context menu is created, to add actions after the playlist actions.
   virtual void AddContextMenuActions(QMenu *menu) { Q_UNUSED(menu) }
@@ -117,6 +120,7 @@ class CollectionTreeView : public AutoExpandingTreeView {
   void TryRestoreFocus();
 
  private:
+  void UpdateEmptyCursor();
   QMimeData *SelectedMimeData() const;
   // Whether the collection model only shows the loading indicator, between the two resets of reloading it.
   bool IsLoading() const;

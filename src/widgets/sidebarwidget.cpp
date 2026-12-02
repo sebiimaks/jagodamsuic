@@ -73,6 +73,7 @@ SidebarWidget::SidebarWidget(QWidget *parent)
       rail_buttons_layout_(new QVBoxLayout),
       drawer_(new QWidget(this)),
       drawer_layout_(new QVBoxLayout(drawer_)),
+      header_layout_(nullptr),
       title_(new QLabel(this)),
       button_hide_(new QToolButton(this)),
       stack_(new QStackedWidget(this)),
@@ -101,14 +102,17 @@ SidebarWidget::SidebarWidget(QWidget *parent)
 
   QWidget *header = new QWidget(drawer_);
   header->setFixedHeight(kHeaderHeight);
-  QHBoxLayout *header_layout = new QHBoxLayout(header);
-  header_layout->setContentsMargins(16, 0, 8, 0);
-  header_layout->setSpacing(2);
+  header_layout_ = new QHBoxLayout(header);
+  header_layout_->setContentsMargins(8, 0, 8, 0);
+  header_layout_->setSpacing(2);
 
+  // The title is indented like the text of a header widget, which has room for its hover background.
+  title_->setObjectName(u"sidebar_title"_s);
   QFont title_font = title_->font();
   title_font.setWeight(QFont::DemiBold);
   title_->setFont(title_font);
-  header_layout->addWidget(title_, 1);
+  title_->setContentsMargins(8, 0, 0, 0);
+  header_layout_->addWidget(title_, 1);
 
   button_hide_->setObjectName(u"sidebar_hide_button"_s);
   button_hide_->setIcon(IconLoader::Load(u"symbolic-panel"_s));
@@ -116,7 +120,7 @@ SidebarWidget::SidebarWidget(QWidget *parent)
   button_hide_->setAutoRaise(true);
   button_hide_->setToolTip(tr("Hide the panel"));
   button_hide_->setAccessibleName(tr("Hide the panel"));
-  header_layout->addWidget(button_hide_);
+  header_layout_->addWidget(button_hide_);
 
   drawer_layout_->addWidget(header);
   drawer_layout_->addWidget(stack_, 1);
@@ -180,6 +184,44 @@ void SidebarWidget::MovePageInFocusChain(QWidget *page) {
     QWidget::setTabOrder(previous_widget, widget);
     previous_widget = widget;
   }
+
+}
+
+void SidebarWidget::SetHeaderWidget(QWidget *widget_view, QWidget *header_widget) {
+
+  if (!widget_view || !header_widget || header_widgets_.value(widget_view, nullptr) == header_widget) return;
+
+  if (QWidget *previous_header_widget = header_widgets_.value(widget_view, nullptr)) {
+    header_layout_->removeWidget(previous_header_widget);
+    previous_header_widget->hide();
+  }
+
+  header_widgets_.insert(widget_view, header_widget);
+  header_layout_->insertWidget(header_layout_->indexOf(button_hide_), header_widget, 1, Qt::AlignLeft | Qt::AlignVCenter);
+
+  // The keyboard focus goes from the rail to the header widget, then to the button hiding the drawer and to the page.
+  // The widget is put after the widget taking the focus before the button, the widgets in between don't take the focus.
+  QWidget *previous_widget = button_hide_->previousInFocusChain();
+  while (previous_widget && previous_widget != button_hide_ && (previous_widget == header_widget || !(previous_widget->focusPolicy() & Qt::TabFocus))) {
+    previous_widget = previous_widget->previousInFocusChain();
+  }
+  if (previous_widget && previous_widget != button_hide_ && (header_widget->focusPolicy() & Qt::TabFocus)) {
+    QWidget::setTabOrder(previous_widget, header_widget);
+  }
+
+  FancyTabData *tab = rail_->tab_data(rail_->currentIndex());
+  UpdateHeader(tab ? tab->widget_view() : nullptr);
+
+}
+
+void SidebarWidget::UpdateHeader(QWidget *widget_view) {
+
+  QWidget *header_widget = header_widgets_.value(widget_view, nullptr);
+  for (QWidget *widget : std::as_const(header_widgets_)) {
+    if (widget != header_widget) widget->hide();
+  }
+  title_->setVisible(!header_widget);
+  if (header_widget) header_widget->show();
 
 }
 
@@ -489,6 +531,7 @@ void SidebarWidget::RailCurrentChanged(const int index) {
   if (tab) {
     stack_->setCurrentWidget(tab->page());
     title_->setText(tab->label());
+    UpdateHeader(tab->widget_view());
   }
 
   Q_EMIT CurrentTabChanged(index);

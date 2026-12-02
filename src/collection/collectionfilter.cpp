@@ -86,7 +86,7 @@ bool CollectionFilter::filterAcceptsRow(const int source_row, const QModelIndex 
 
 bool CollectionFilter::HasSongFilter() const {
 
-  return filter_options_.filter_mode() != CollectionFilterOptions::FilterMode::All || filter_options_.max_age() != -1 || filter_options_.min_rating() >= 0.0F;
+  return filter_options_.filter_mode() != CollectionFilterOptions::FilterMode::All || filter_options_.max_age() != -1 || filter_options_.min_rating() >= 0.0F || filter_options_.filter_directories();
 
 }
 
@@ -109,11 +109,12 @@ void CollectionFilter::CalculateFilterData(QSet<int> *duplicate_song_ids, QSet<Q
   const QList<CollectionItem*> song_nodes = model->song_nodes();
 
   // Whether a song is a duplicate depends on the other songs, available songs are duplicates when they have the same artist, album and title, and none of these are empty.
+  // Only the songs of the shown directories are compared, so a song is not a duplicate of a song in another collection.
   if (filter_options_.filter_mode() == CollectionFilterOptions::FilterMode::Duplicates) {
     QHash<QString, QList<int>> song_ids_by_key;
     for (const CollectionItem *node : song_nodes) {
       const Song &song = node->metadata;
-      if (song.unavailable() || song.artist().isEmpty() || song.album().isEmpty() || song.title().isEmpty()) continue;
+      if (!filter_options_.MatchesDirectory(song) || song.unavailable() || song.artist().isEmpty() || song.album().isEmpty() || song.title().isEmpty()) continue;
       song_ids_by_key[song.artist() + QChar(u'\0') + song.album() + QChar(u'\0') + song.title()] << song.id();
     }
     for (const QList<int> &song_ids : std::as_const(song_ids_by_key)) {
@@ -254,6 +255,28 @@ void CollectionFilter::SetFilterMinRating(const float filter_min_rating) {
 
   BeginRowsFilterChange();
   filter_options_.set_min_rating(filter_min_rating);
+  CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
+  EndRowsFilterChange();
+
+}
+
+void CollectionFilter::SetFilterDirectoryIds(const QSet<int> &directory_ids) {
+
+  if (filter_options_.filter_directories() && filter_options_.directory_ids() == directory_ids) return;
+
+  BeginRowsFilterChange();
+  filter_options_.set_directory_ids(directory_ids);
+  CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
+  EndRowsFilterChange();
+
+}
+
+void CollectionFilter::ClearFilterDirectoryIds() {
+
+  if (!filter_options_.filter_directories()) return;
+
+  BeginRowsFilterChange();
+  filter_options_.clear_directory_ids();
   CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
   EndRowsFilterChange();
 
