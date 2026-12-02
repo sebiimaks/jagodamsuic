@@ -68,7 +68,7 @@ QToolButton::menu-button[accessibleName="MenuPopupToolButton"] {
 /* Selected rows use a neutral tint, the accent marks the playing row. */
 QAbstractItemView {
   selection-background-color: %token-selection;
-  selection-color: %token-primary-text;
+  selection-color: %token-selected-text;
 }
 
 /* The navigation rail and the drawer next to it. */

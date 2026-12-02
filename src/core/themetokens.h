@@ -51,6 +51,7 @@ struct ThemeTokens {
   QColor hover;           // Hovered controls, translucent.
   QColor press;           // Pressed and selected controls, translucent.
   QColor selection;       // Selected rows in item views, opaque.
+  QColor selected_text;   // Text of selected rows in item views.
   QColor text;            // Primary text.
   QColor text_secondary;  // Secondary text, such as the artist below a title.
   QColor text_muted;      // Counts, hints and column headers, still readable on the rail.

@@ -92,6 +92,22 @@ TEST_P(ThemeTokensContrastTest, TextIsReadableOnTheRail) {
 INSTANTIATE_TEST_SUITE_P(LightAndDark, ThemeTokensContrastTest, ::testing::Bool());
 
 // A low contrast palette is corrected, so the text stays readable with custom colors too.
+// Item views can use another pair of colors than the window, like a dark list in a light window, selected rows use the colors of the item views.
+TEST(ThemeTokensTest, SelectedRowsUseTheColorsOfItemViews) {
+
+  QPalette palette;
+  palette.setColor(QPalette::Window, Qt::white);
+  palette.setColor(QPalette::WindowText, Qt::black);
+  palette.setColor(QPalette::Base, QColor(0x20, 0x20, 0x20));
+  palette.setColor(QPalette::Text, Qt::white);
+
+  const ThemeTokens tokens = ThemeTokens::FromPalette(palette, QColor(0xC8, 0x26, 0x4A));
+  EXPECT_GE(ThemeTokens::ContrastRatio(tokens.selected_text, tokens.selection), 4.5F);
+  // The selection is a shade of the base, it doesn't take the colors of the window.
+  EXPECT_LT(ThemeTokens::ContrastRatio(tokens.selection, palette.color(QPalette::Base)), 1.5F);
+
+}
+
 TEST(ThemeTokensTest, MutedTextIsCorrectedOnLowContrastPalettes) {
 
   QPalette palette;

@@ -89,6 +89,7 @@ void ReplaceTokens(QString *css, const ThemeTokens &tokens) {
     { u"%token-secondary-text"_s, tokens.text_secondary },
     { u"%token-muted-text"_s, tokens.text_muted },
     { u"%token-selection"_s, tokens.selection },
+    { u"%token-selected-text"_s, tokens.selected_text },
     { u"%token-hover"_s, tokens.hover },
     { u"%token-press"_s, tokens.press },
     { u"%token-field"_s, tokens.field },

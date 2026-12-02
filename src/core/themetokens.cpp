@@ -117,7 +117,11 @@ ThemeTokens ThemeTokens::FromPalette(const QPalette &palette, const QColor &acce
   tokens.track = Mix(window_color, text_color, is_dark ? 0.18F : 0.12F);
   tokens.hover = WithAlpha(text_color, is_dark ? 16 : 14);
   tokens.press = WithAlpha(text_color, is_dark ? 26 : 23);
-  tokens.selection = Mix(base_color, text_color, is_dark ? 0.14F : 0.08F);
+  // Item views use the base and text colors, which can be another pair than the window and its text, like dark lists in a light window.
+  const QColor item_text_color = palette.color(QPalette::Text);
+  const bool is_base_dark = Utilities::IsPaletteDark(palette, QPalette::Base, QPalette::Text);
+  tokens.selection = Mix(base_color, item_text_color, is_base_dark ? 0.14F : 0.08F);
+  tokens.selected_text = WithTextContrast(item_text_color, ForegroundOn(tokens.selection), tokens.selection);
   tokens.text = text_color;
   tokens.text_secondary = WithTextContrast(Mix(text_color, window_color, 0.28F), text_color, window_color);
   tokens.text_muted = WithTextContrast(Mix(text_color, window_color, 0.45F), text_color, window_color);
