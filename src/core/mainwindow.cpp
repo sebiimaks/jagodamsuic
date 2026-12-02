@@ -1095,6 +1095,7 @@ MainWindow::MainWindow(Application *app,
   appearance_->set_system_palette(QApplication::palette());
   appearance_->LoadCustomPaletteColors();
   css_loader_ = new StyleSheetLoader(this);
+  stylesheet_accent_color_ = Appearance::AccentColor();
   css_loader_->SetStyleSheet(this, u":/style/strawberry.css"_s);
 
   // Load playlists
@@ -1347,10 +1348,11 @@ void MainWindow::ReloadSettings() {
   ui_->analyzer->setVisible(show_analyzer);
 
   // The stylesheet and the widgets which paint themselves use the accent color.
-  const QColor accent_color = Appearance::AccentColor();
+  // The appearance settings read it again when they're saved, so the stylesheet is compared with the accent it has.
   Appearance::ReloadAccentColor();
-  if (Appearance::AccentColor() != accent_color) {
-    if (css_loader_) css_loader_->UpdateStyleSheets();
+  if (css_loader_ && Appearance::AccentColor() != stylesheet_accent_color_) {
+    stylesheet_accent_color_ = Appearance::AccentColor();
+    css_loader_->UpdateStyleSheets();
     update();
   }
 

@@ -328,6 +328,16 @@ void AppearanceSettingsPage::Save() {
   s.setValue(kSystemThemeIcons, ui_->checkbox_system_icons->isChecked());
 #endif
 
+  // The accent color goes before the colors, the warm color set uses it for the highlight.
+  // The default accent isn't saved, so a new default would be used.
+  if (current_accent_color_ == Appearance::DefaultAccentColor()) {
+    s.remove(kAccentColor);
+  }
+  else {
+    s.setValue(kAccentColor, current_accent_color_);
+  }
+  Appearance::ReloadAccentColor();
+
   // Colors
   const ColorPreset color_preset = Utilities::StyleHasCustomPaletteColorsSupport(selected_style) ? SelectedColorPreset() : ColorPreset::System;
   const bool use_custom_color_set = color_preset == ColorPreset::Custom;
@@ -351,13 +361,6 @@ void AppearanceSettingsPage::Save() {
   }
 
   // Layout
-  // The default accent isn't saved, so a new default would be used.
-  if (current_accent_color_ == Appearance::DefaultAccentColor()) {
-    s.remove(kAccentColor);
-  }
-  else {
-    s.setValue(kAccentColor, current_accent_color_);
-  }
   s.setValue(kRowDensity, ui_->combobox_row_density->currentData().toInt());
   s.setValue(kShowFormatBadge, ui_->checkbox_show_format_badge->isChecked());
   s.setValue(kShowAnalyzer, ui_->checkbox_show_analyzer->isChecked());

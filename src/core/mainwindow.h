@@ -44,6 +44,7 @@
 #include <QStringList>
 #include <QUrl>
 #include <QImage>
+#include <QColor>
 #include <QTimer>
 #include <QtEvents>
 
@@ -461,6 +462,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QAction *action_show_menu_bar_;
 
   StyleSheetLoader *css_loader_;
+  // The accent color the stylesheet has.
+  QColor stylesheet_accent_color_;
 
   class MetadataQueueEntry {
    public:

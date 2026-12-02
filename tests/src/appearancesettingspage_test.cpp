@@ -270,6 +270,32 @@ TEST_F(AppearanceSettingsPageTest, ResetAccentColorRemovesIt) {
 
 }
 
+// Regression test: Apply set the warm colors before it saved the new accent color, so the highlight of the palette kept the old accent.
+TEST_F(AppearanceSettingsPageTest, ApplyUsesTheNewAccentInTheWarmColors) {
+
+  RemoveColorPreset();
+  const QColor accent_color(0x20, 0x60, 0xC0);
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    s.setValue(QLatin1String(AppearanceSettings::kAccentColor), accent_color);
+    s.endGroup();
+  }
+  Appearance::ReloadAccentColor();
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  ASSERT_TRUE(UseWarmColorSetChecked(&page));
+
+  QPushButton *button_reset_accent_color = page.findChild<QPushButton*>(u"button_reset_accent_color"_s);
+  ASSERT_NE(nullptr, button_reset_accent_color);
+  Q_EMIT button_reset_accent_color->pressed();
+  page.Apply();
+
+  EXPECT_EQ(Appearance::DefaultAccentColor(), Appearance::AccentColor());
+  EXPECT_EQ(Appearance::DefaultAccentColor(), QApplication::palette().color(QPalette::Highlight));
+
+}
+
 // Apply saves the preset, and keeps the setting older versions read for the custom color set off.
 TEST_F(AppearanceSettingsPageTest, ApplySavesWarmColorPreset) {
 
