@@ -127,7 +127,7 @@ SidebarWidget::SidebarWidget(QWidget *parent)
   main_layout_->addWidget(drawer_, 1);
 
   QObject::connect(rail_, &QTabBar::currentChanged, this, &SidebarWidget::RailCurrentChanged);
-  QObject::connect(rail_, &QTabBar::tabBarClicked, this, &SidebarWidget::RailTabClicked);
+  QObject::connect(rail_, &NavigationRail::TabActivated, this, &SidebarWidget::RailTabActivated);
   QObject::connect(button_hide_, &QToolButton::clicked, this, [this]() { Q_EMIT DrawerToggleRequested(false); });
 
 }
@@ -255,8 +255,18 @@ int SidebarWidget::currentIndex() const {
 
 void SidebarWidget::setCurrentIndex(int index) {
 
-  if (rail_->count() == 0) return;
-  if (index < 0 || index >= rail_->count()) index = 0;
+  // A saved tab, such as Devices, may be hidden now. QTabBar permits selecting
+  // hidden or disabled tabs programmatically, so find an available page first.
+  if (index < 0 || index >= rail_->count() || !rail_->isTabVisible(index) || !rail_->isTabEnabled(index)) {
+    index = -1;
+    for (int candidate = 0; candidate < rail_->count(); ++candidate) {
+      if (rail_->isTabVisible(candidate) && rail_->isTabEnabled(candidate)) {
+        index = candidate;
+        break;
+      }
+    }
+    if (index < 0) return;
+  }
 
   const int previous_index = rail_->currentIndex();
   rail_->setCurrentIndex(index);
@@ -485,7 +495,7 @@ void SidebarWidget::RailCurrentChanged(const int index) {
 
 }
 
-void SidebarWidget::RailTabClicked(const int index) {
+void SidebarWidget::RailTabActivated(const int index) {
 
   if (index < 0) return;
 

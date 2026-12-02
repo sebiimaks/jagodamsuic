@@ -22,11 +22,24 @@
 #include "gtest_include.h"
 
 #include <QMap>
+#include <QApplication>
 #include <QColor>
+#include <QFrame>
+#include <QImage>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPalette>
+#include <QPainter>
+#include <QStyle>
+#include <QStyleOptionTab>
+#include <QTabBar>
 
 #include "core/appearance.h"
+#include "core/stylesheetloader.h"
+#include "core/symboliciconengine.h"
 #include "core/themetokens.h"
+
+using namespace Qt::Literals::StringLiterals;
 
 namespace {
 
@@ -120,3 +133,115 @@ TEST(ThemeTokensTest, MutedTextIsCorrectedOnLowContrastPalettes) {
   EXPECT_GE(ThemeTokens::ContrastRatio(tokens.text_muted, tokens.rail), 4.5F);
 
 }
+
+namespace {
+
+// Exercise the real stylesheet on Qt widgets. The QLineEdit also covers the Linux/Windows filter on macOS, where SearchField is native.
+class PlaylistHeaderPaletteTest : public ::testing::TestWithParam<bool> {
+ protected:
+  void SetUp() override {
+    original_palette_ = QApplication::palette();
+    original_style_ = QApplication::style()->name();
+    QApplication::setStyle(u"Fusion"_s);
+
+    palette_ = QApplication::style()->standardPalette();
+    const QColor window_color = GetParam() ? QColor(0x20, 0x20, 0x20) : QColor(Qt::white);
+    const QColor window_text = GetParam() ? QColor(Qt::white) : QColor(Qt::black);
+    const QColor base_color = GetParam() ? QColor(Qt::white) : QColor(0x20, 0x20, 0x20);
+    const QColor text_color = GetParam() ? QColor(Qt::black) : QColor(Qt::white);
+    palette_.setColor(QPalette::Window, window_color);
+    palette_.setColor(QPalette::WindowText, window_text);
+    palette_.setColor(QPalette::Button, window_color);
+    palette_.setColor(QPalette::ButtonText, window_text);
+    palette_.setColor(QPalette::Base, base_color);
+    palette_.setColor(QPalette::Text, text_color);
+    palette_.setColor(QPalette::PlaceholderText, GetParam() ? QColor(0x60, 0x60, 0x60) : QColor(0xB0, 0xB0, 0xB0));
+    QApplication::setPalette(palette_);
+  }
+
+  void TearDown() override {
+    QApplication::setStyle(original_style_);
+    QApplication::setPalette(original_palette_);
+  }
+
+  static int ReadablePixelCount(const QImage &image, const QColor &background) {
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        const QColor color = image.pixelColor(x, y);
+        if (color.alpha() == 255 && ThemeTokens::ContrastRatio(color, background) >= 4.5F) ++count;
+      }
+    }
+    return count;
+  }
+
+  QPalette palette_;
+  QPalette original_palette_;
+  QString original_style_;
+};
+
+}  // namespace
+
+TEST_P(PlaylistHeaderPaletteTest, StylesheetKeepsHeaderLabelsAndIconsReadable) {
+
+  QWidget window;
+  QFrame header(&window);
+  header.setObjectName(u"playlist_header"_s);
+  QTabBar tabs(&header);
+  QLabel summary(u"30 tracks"_s, &header);
+  summary.setObjectName(u"playlist_summary"_s);
+  StyleSheetLoader loader;
+  loader.SetStyleSheet(&window, u":/style/strawberry.css"_s);
+  header.ensurePolished();
+  tabs.ensurePolished();
+  summary.ensurePolished();
+
+  const QColor background = header.palette().color(QPalette::Window);
+  EXPECT_GE(ThemeTokens::ContrastRatio(summary.palette().color(QPalette::WindowText), background), 4.5F);
+
+  // Draw the tab using its actual stylesheet in each state, checking the text against the composited background.
+  const QList<QStyle::State> states = { QStyle::State_None, QStyle::State_MouseOver, QStyle::State_Selected };
+  for (const QStyle::State state : states) {
+    QStyleOptionTab option;
+    option.initFrom(&tabs);
+    option.rect = QRect(0, 0, 160, 32);
+    option.state = QStyle::State_Enabled | QStyle::State_Active | state;
+    option.shape = QTabBar::RoundedNorth;
+    option.position = QStyleOptionTab::OnlyOneTab;
+    option.text = u"Playlist"_s;
+    QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(background);
+    QPainter painter(&image);
+    tabs.style()->drawControl(QStyle::CE_TabBarTab, &option, &painter, &tabs);
+    painter.end();
+    const QColor tab_background = image.pixelColor(4, image.height() / 2);
+    EXPECT_GT(ReadablePixelCount(image.copy(QRect(20, 4, 120, 24)), tab_background), 10) << "tab state " << static_cast<int>(state);
+  }
+
+  const QIcon icon = SymbolicIconEngine::Icon(u"symbolic-more"_s);
+  EXPECT_GT(ReadablePixelCount(icon.pixmap(QSize(24, 24), 1.0).toImage(), background), 10);
+
+}
+
+TEST_P(PlaylistHeaderPaletteTest, StylesheetKeepsFilterTextAndPlaceholderReadable) {
+
+  QWidget window;
+  QFrame header(&window);
+  header.setObjectName(u"playlist_header"_s);
+  QLineEdit filter(&header);
+  filter.setPlaceholderText(u"Filter playlist"_s);
+  StyleSheetLoader loader;
+  loader.SetStyleSheet(&window, u":/style/strawberry.css"_s);
+  filter.ensurePolished();
+
+  const QPalette field_palette = filter.palette();
+  const QColor background = field_palette.color(QPalette::Base);
+  EXPECT_EQ(palette_.color(QPalette::Base), background);
+  EXPECT_GE(ThemeTokens::ContrastRatio(field_palette.color(QPalette::Text), background), 4.5F);
+  EXPECT_GE(ThemeTokens::ContrastRatio(field_palette.color(QPalette::PlaceholderText), background), 4.5F);
+  EXPECT_EQ(palette_.color(QPalette::Highlight), field_palette.color(QPalette::Highlight));
+  EXPECT_EQ(palette_.color(QPalette::HighlightedText), field_palette.color(QPalette::HighlightedText));
+
+}
+
+INSTANTIATE_TEST_SUITE_P(LightAndDarkWindowsWithOppositeLists, PlaylistHeaderPaletteTest, ::testing::Bool());

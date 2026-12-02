@@ -29,6 +29,7 @@
 
 class QPaintEvent;
 class QMouseEvent;
+class QKeyEvent;
 class QEvent;
 class FancyTabData;
 
@@ -62,12 +63,17 @@ class NavigationRail : public QTabBar {
   // The rounded square around the icon of the tab.
   QRect ButtonRect(const int index) const;
 
+ Q_SIGNALS:
+  // A tab was clicked or the current tab was activated with the keyboard.
+  void TabActivated(const int index);
+
  protected:
   QSize tabSizeHint(const int index) const override;
   QSize minimumTabSizeHint(const int index) const override;
   void paintEvent(QPaintEvent *e) override;
   void mouseMoveEvent(QMouseEvent *e) override;
   void mouseReleaseEvent(QMouseEvent *e) override;
+  void keyPressEvent(QKeyEvent *e) override;
   void leaveEvent(QEvent *e) override;
 
  private Q_SLOTS:

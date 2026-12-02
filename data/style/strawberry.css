@@ -142,7 +142,7 @@ QAbstractItemView {
 
 /* The header of the playlist: the playlist tabs, the summary, the filter field and the menu. */
 #playlist_header {
-  background-color: %palette-base;
+  background-color: %token-rail;
   border-bottom: 1px solid %token-line;
 }
 
@@ -185,7 +185,8 @@ QAbstractItemView {
   min-height: 24px;
   border: none;
   border-radius: 8px;
-  background-color: %token-field;
+  background-color: %palette-base;
+  color: %palette-text;
 }
 
 #playlist_summary {

@@ -37,6 +37,7 @@
 #include <QVariant>
 #include <QPaintEvent>
 #include <QMouseEvent>
+#include <QKeyEvent>
 #include <QEvent>
 
 #include "core/appearance.h"
@@ -78,6 +79,7 @@ NavigationRail::NavigationRail(QWidget *parent)
   }
 
   QObject::connect(this, &QTabBar::tabMoved, this, &NavigationRail::TabMoved);
+  QObject::connect(this, &QTabBar::tabBarClicked, this, &NavigationRail::TabActivated);
 
 }
 
@@ -292,5 +294,38 @@ void NavigationRail::leaveEvent(QEvent *e) {
   hover_index_ = -1;
   update();
   QTabBar::leaveEvent(e);
+
+}
+
+void NavigationRail::keyPressEvent(QKeyEvent *e) {
+
+  switch (e->key()) {
+    case Qt::Key_Up:
+    case Qt::Key_Down: {
+      const int direction = e->key() == Qt::Key_Up ? -1 : 1;
+      const int first_index = currentIndex() < 0 ? (direction > 0 ? 0 : count() - 1) : currentIndex() + direction;
+      for (int index = first_index; index >= 0 && index < count(); index += direction) {
+        if (isTabVisible(index) && isTabEnabled(index)) {
+          setCurrentIndex(index);
+          break;
+        }
+      }
+      e->accept();
+      return;
+    }
+
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_Space:
+      if (!e->isAutoRepeat() && currentIndex() >= 0 && isTabVisible(currentIndex()) && isTabEnabled(currentIndex())) {
+        Q_EMIT TabActivated(currentIndex());
+      }
+      e->accept();
+      return;
+
+    default:
+      QTabBar::keyPressEvent(e);
+      break;
+  }
 
 }

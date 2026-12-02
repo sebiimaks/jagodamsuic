@@ -42,7 +42,7 @@ class FancyTabData;
 class NavigationRail;
 
 // The sidebar of the main window: a navigation rail of icons, and a drawer next to it with the page of the current tab.
-// Clicking the current tab again asks to hide the drawer, so only the rail is left.
+// Clicking or activating the current tab again asks to hide the drawer, so only the rail is left.
 // In a narrow window the drawer floats over the playlist next to the rail, so the playlist keeps its width.
 // It has the functions MainWindow used with the sidebar with tabs it replaced, and the same settings for the order of the tabs.
 class SidebarWidget : public QWidget {
@@ -93,7 +93,7 @@ class SidebarWidget : public QWidget {
 
  Q_SIGNALS:
   void CurrentTabChanged(const int index);
-  // The current tab was clicked, or another tab while the drawer is hidden, so the drawer should be hidden or shown.
+  // A tab was activated, so the drawer should be hidden or shown.
   // A floating drawer also asks to be hidden on a click next to it.
   void DrawerToggleRequested(const bool visible);
   // The drawer started or stopped floating over the playlist, it's hidden then.
@@ -106,7 +106,7 @@ class SidebarWidget : public QWidget {
 
  private Q_SLOTS:
   void RailCurrentChanged(const int index);
-  void RailTabClicked(const int index);
+  void RailTabActivated(const int index);
 
  private:
   int InsertTab(const int preferred_index, FancyTabData *tab);

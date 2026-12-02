@@ -24,6 +24,7 @@
 #include "gtest_include.h"
 
 #include <QWidget>
+#include <QCoreApplication>
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QLineEdit>
@@ -36,6 +37,7 @@
 #include <QPoint>
 #include <QStackedWidget>
 #include <QSignalSpy>
+#include <QKeyEvent>
 
 #include "core/settings.h"
 #include "core/iconloader.h"
@@ -180,6 +182,55 @@ TEST_F(SidebarWidgetTest, ClickingTabsTogglesTheDrawer) {
 
 }
 
+TEST_F(SidebarWidgetTest, KeyboardActivationTogglesTheDrawer) {
+
+  QObject::connect(sidebar_.get(), &SidebarWidget::DrawerToggleRequested, sidebar_.get(), &SidebarWidget::SetDrawerVisible);
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  NavigationRail *rail = sidebar_->rail();
+
+  for (const Qt::Key key : { Qt::Key_Return, Qt::Key_Enter, Qt::Key_Space }) {
+    sidebar_->SetDrawerVisible(false);
+    QTest::keyClick(rail, key);
+    EXPECT_TRUE(sidebar_->drawer_visible());
+    EXPECT_EQ(views_.files->parentWidget(), Stack()->currentWidget());
+
+    // Holding the key must not repeatedly open and close the drawer.
+    QKeyEvent repeat(QEvent::KeyPress, key, Qt::NoModifier, QString(), true);
+    QCoreApplication::sendEvent(rail, &repeat);
+    EXPECT_TRUE(sidebar_->drawer_visible());
+
+    QTest::keyClick(rail, key);
+    EXPECT_FALSE(sidebar_->drawer_visible());
+  }
+
+}
+
+TEST_F(SidebarWidgetTest, VerticalKeysSkipUnavailableTabs) {
+
+  NavigationRail *rail = sidebar_->rail();
+  sidebar_->SetTabVisible(views_.queue, false);
+  rail->setTabEnabled(sidebar_->IndexOfTab(views_.files), false);
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.collection));
+
+  QTest::keyClick(rail, Qt::Key_Down);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  EXPECT_EQ(views_.tidal->parentWidget(), Stack()->currentWidget());
+  QTest::keyClick(rail, Qt::Key_Down);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+
+  QTest::keyClick(rail, Qt::Key_Up);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+  QTest::keyClick(rail, Qt::Key_Up);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+
+  // The horizontal arrow keys keep QTabBar's existing behavior.
+  QTest::keyClick(rail, Qt::Key_Right);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  QTest::keyClick(rail, Qt::Key_Left);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+
+}
+
 // Without the drawer, the sidebar is as narrow as the rail, so the playlist gets the room.
 TEST_F(SidebarWidgetTest, HiddenDrawerLeavesTheRail) {
 
@@ -267,6 +318,52 @@ TEST_F(SidebarWidgetTest, HidingTheCurrentTabShowsAnother) {
 
 }
 
+// Like restoring Devices after the device has been unplugged between sessions.
+TEST_F(SidebarWidgetTest, RestoringAnUnavailableTabSelectsAnAvailablePage) {
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+  sidebar_->SetTabVisible(views_.files, false);
+
+  // The fallback must also skip unavailable tabs at the beginning of the rail.
+  sidebar_->SetTabVisible(views_.collection, false);
+  sidebar_->rail()->setTabEnabled(sidebar_->IndexOfTab(views_.queue), false);
+  Settings settings;
+  settings.beginGroup(QLatin1String(kSettingsGroup));
+  sidebar_->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab).toInt());
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  EXPECT_EQ(views_.tidal->parentWidget(), Stack()->currentWidget());
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.queue));
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+  sidebar_->setCurrentIndex(42);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.tidal), sidebar_->currentIndex());
+
+}
+
+TEST_F(SidebarWidgetTest, RestoringATabWithNoneAvailableDoesNothing) {
+
+  for (QWidget *view : { views_.collection, views_.queue, views_.files, views_.tidal }) {
+    sidebar_->SetTabVisible(view, false);
+  }
+  const int previous_index = sidebar_->currentIndex();
+  QSignalSpy changed_spy(sidebar_.get(), &SidebarWidget::CurrentTabChanged);
+  QSignalSpy toggle_spy(sidebar_.get(), &SidebarWidget::DrawerToggleRequested);
+  sidebar_->setCurrentIndex(2);
+  sidebar_->setCurrentIndex(42);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Up);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Down);
+  QTest::keyClick(sidebar_->rail(), Qt::Key_Return);
+  EXPECT_EQ(previous_index, sidebar_->currentIndex());
+  EXPECT_TRUE(changed_spy.isEmpty());
+  EXPECT_TRUE(toggle_spy.isEmpty());
+
+  SidebarWidget empty_sidebar;
+  empty_sidebar.setCurrentIndex(0);
+  EXPECT_EQ(-1, empty_sidebar.currentIndex());
+
+}
+
 // A hidden tab doesn't count for the groups: when the first streaming service is hidden, the next one has the line above it.
 TEST_F(SidebarWidgetTest, HiddenTabsDontCountForTheGroups) {
 
@@ -318,7 +415,8 @@ TEST_F(SidebarWidgetTest, DrawerFloatsInNarrowWindows) {
   // The layout gives the playlist the room of the drawer.
   ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return sidebar->width() == NavigationRail::kWidth; }, 5000)) << sidebar->width();
 
-  sidebar->SetDrawerVisible(true);
+  // A keyboard user can open the drawer even though narrow windows start with it closed.
+  QTest::keyClick(sidebar->rail(), Qt::Key_Return);
   EXPECT_TRUE(drawer->isVisible());
   EXPECT_EQ(sidebar->mapTo(&window, QPoint(NavigationRail::kWidth, 0)), drawer->geometry().topLeft());
   EXPECT_EQ(sidebar->height(), drawer->height());
