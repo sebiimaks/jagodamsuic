@@ -60,6 +60,14 @@ constexpr char kOverwriteRating[] = "overwrite_rating";
 constexpr char kDeleteFiles[] = "delete_files";
 constexpr char kLastPath[] = "last_path";
 
+// The collections, an array with the id, the name and the folders of each collection.
+constexpr char kCollections[] = "collections";
+constexpr char kCollectionId[] = "id";
+constexpr char kCollectionName[] = "name";
+constexpr char kCollectionPaths[] = "paths";
+// The id of the collection shown in the collection view.
+constexpr char kCurrentCollection[] = "current_collection";
+
 constexpr bool kDefaultStartupScan = true;
 constexpr bool kDefaultMonitor = true;
 constexpr bool kDefaultSongTracking = false;
