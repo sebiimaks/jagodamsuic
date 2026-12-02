@@ -113,6 +113,8 @@ CollectionSettingsPage::CollectionSettingsPage(SettingsDialog *dialog,
   QObject::connect(ui_->button_new_collection, &QPushButton::clicked, this, &CollectionSettingsPage::NewCollection);
   QObject::connect(ui_->button_rename_collection, &QPushButton::clicked, this, &CollectionSettingsPage::RenameCollection);
   QObject::connect(ui_->button_remove_collection, &QPushButton::clicked, this, &CollectionSettingsPage::RemoveCollection);
+  QObject::connect(collection_directory_model_, &QAbstractItemModel::rowsInserted, this, &CollectionSettingsPage::UpdatePendingDirectories);
+  QObject::connect(collection_directory_model_, &QAbstractItemModel::rowsRemoved, this, &CollectionSettingsPage::UpdatePendingDirectories);
 
 #ifdef HAVE_SONGTRACKING
   QObject::connect(ui_->song_tracking, &QCheckBox::toggled, this, &CollectionSettingsPage::SongTrackingToggled);
@@ -162,11 +164,13 @@ void CollectionSettingsPage::Load() {
   for (CollectionList::Item &item : collections_) {
     QStringList item_paths;
     for (const QString &path : std::as_const(item.paths)) {
-      if (database_paths.contains(path)) item_paths << path;
+      // A saved folder can still be waiting for its database update when the dialog is reopened.
+      if (database_paths.contains(path) || pending_directory_additions_.contains(path) || pending_directory_removals_.contains(path)) item_paths << path;
     }
     item.paths = item_paths;
   }
   for (const QString &path : database_paths) {
+    if (pending_directory_removals_.contains(path)) continue;
     if (std::none_of(collections_.begin(), collections_.end(), [&path](const CollectionList::Item &item) { return item.paths.contains(path); })) {
       collections_.first().paths << path;
     }
@@ -271,15 +275,18 @@ void CollectionSettingsPage::Save() {
   for (const CollectionList::Item &item : std::as_const(collections_)) {
     collection_paths << item.paths;
   }
+  saved_directory_paths_ = collection_paths;
 
   for (const CollectionDirectory &dir : collection_directory_model_->directories()) {
-    if (!collection_paths.contains(dir.path)) {
+    if (!collection_paths.contains(dir.path) && !pending_directory_removals_.contains(dir.path)) {
+      pending_directory_removals_.insert(dir.path);
       collection_backend_->RemoveDirectoryAsync(dir);
     }
   }
 
   for (const QString &path : std::as_const(collection_paths)) {
-    if (!collection_directory_model_->paths().contains(path)) {
+    if (!collection_directory_model_->paths().contains(path) && !pending_directory_additions_.contains(path) && !pending_directory_removals_.contains(path)) {
+      pending_directory_additions_.insert(path);
       collection_backend_->AddDirectoryAsync(path);
     }
   }
@@ -296,6 +303,39 @@ void CollectionSettingsPage::Save() {
   }
   CollectionList::SaveCurrentId(current_id);
   new_collection_id_ = -1;
+
+}
+
+void CollectionSettingsPage::UpdatePendingDirectories() {
+
+  const QStringList database_paths = collection_directory_model_->paths();
+  const QSet<QString> additions = pending_directory_additions_;
+  for (const QString &path : additions) {
+    if (!database_paths.contains(path)) continue;
+    pending_directory_additions_.remove(path);
+
+    // A later Apply may have removed this folder while its addition was queued.
+    if (!saved_directory_paths_.contains(path) && !pending_directory_removals_.contains(path)) {
+      for (const CollectionDirectory &dir : collection_directory_model_->directories()) {
+        if (dir.path != path) continue;
+        pending_directory_removals_.insert(path);
+        collection_backend_->RemoveDirectoryAsync(dir);
+        break;
+      }
+    }
+  }
+
+  const QSet<QString> removals = pending_directory_removals_;
+  for (const QString &path : removals) {
+    if (database_paths.contains(path)) continue;
+    pending_directory_removals_.remove(path);
+
+    // Likewise, an explicitly re-added folder must wait for its queued removal to finish.
+    if (saved_directory_paths_.contains(path) && !pending_directory_additions_.contains(path)) {
+      pending_directory_additions_.insert(path);
+      collection_backend_->AddDirectoryAsync(path);
+    }
+  }
 
 }
 

@@ -25,6 +25,7 @@
 #include "config.h"
 
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -102,6 +103,8 @@ class CollectionSettingsPage : public SettingsPage {
   // Asks for the name of a new collection, then for its first folder, returns the id of the collection or -1.
   int AskForNewCollection();
   QString CollectionName(const int id) const;
+  // Finishes queued folder changes, using the last saved folders rather than unsaved edits.
+  void UpdatePendingDirectories();
 
  private:
   Ui_CollectionSettingsPage *ui_;
@@ -121,6 +124,9 @@ class CollectionSettingsPage : public SettingsPage {
   // The ids of removed collections are not used again before the settings are saved.
   int next_collection_id_;
   QMenu *menu_move_directory_;
+  QStringList saved_directory_paths_;
+  QSet<QString> pending_directory_additions_;
+  QSet<QString> pending_directory_removals_;
 };
 
 #endif  // COLLECTIONSETTINGSPAGE_H

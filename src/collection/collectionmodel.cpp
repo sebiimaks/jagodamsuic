@@ -731,8 +731,8 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
     const Song &old_song = item->metadata;
     const bool song_title_data_changed = IsSongTitleDataChanged(old_song, new_song);
     const bool art_changed = !old_song.IsArtEqual(new_song);
-    // The filter decides again if the song is shown when it's informed of the change.
-    const bool filter_data_changed = old_song.rating() != new_song.rating() || old_song.ctime() != new_song.ctime() || old_song.artist() != new_song.artist() || old_song.album() != new_song.album() || old_song.title() != new_song.title() || old_song.unavailable() != new_song.unavailable();
+    // Directory changes also affect the cached duplicates and dividers of the shown collection.
+    const bool filter_data_changed = old_song.directory_id() != new_song.directory_id() || old_song.rating() != new_song.rating() || old_song.ctime() != new_song.ctime() || old_song.artist() != new_song.artist() || old_song.album() != new_song.album() || old_song.title() != new_song.title() || old_song.unavailable() != new_song.unavailable();
     if (filter_data_changed) filter_update_pending_ = true;
     SetSongItemData(item, new_song);
     if (art_changed) {

@@ -1442,6 +1442,64 @@ TEST_F(CollectionModelTest, DuplicatesFilterOnlyComparesSongsOfTheShownDirectori
 
 }
 
+// Moving a file between collection roots keeps its song ID and tags, but changes which songs can be duplicates.
+TEST_F(CollectionModelTest, DuplicatesFilterFollowsSongsMovingBetweenDirectories) {
+
+  Song first = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song second = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  first.set_directory_id(1);
+  second.set_directory_id(1);
+  model_->AddReAddOrUpdate(SongList() << first << second);
+  Drain();
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 1);
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  ASSERT_EQ(2, VisibleSongs().count());
+
+  // Like Organize files: moving one duplicate out leaves no duplicates in this collection.
+  second.set_directory_id(2);
+  second.set_url(QUrl(u"file:///books/song2"_s));
+  model_->AddReAddOrUpdate(SongList() << second);
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+
+  // Moving it back makes both songs duplicates again without changing the filter.
+  second.set_directory_id(1);
+  second.set_url(QUrl(u"file:///tmp/song2"_s));
+  model_->AddReAddOrUpdate(SongList() << second);
+  Drain();
+  EXPECT_EQ(2, VisibleSongs().count());
+
+}
+
+TEST_F(CollectionModelTest, DirectoryFilterUpdatesDividersWhenSongsMove) {
+
+  Song song = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  song.set_directory_id(1);
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 1);
+  ASSERT_EQ(1, VisibleSongs().count());
+  ASSERT_EQ(2, collection_filter_->rowCount(QModelIndex()));
+  ASSERT_EQ(u"A"_s, collection_filter_->index(0, 0).data().toString());
+
+  // The divider disappears too when its last song moves to another collection.
+  song.set_directory_id(2);
+  song.set_url(QUrl(u"file:///books/song1"_s));
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  EXPECT_EQ(0, VisibleSongs().count());
+  EXPECT_EQ(0, collection_filter_->rowCount(QModelIndex()));
+
+  song.set_directory_id(1);
+  song.set_url(QUrl(u"file:///tmp/song1"_s));
+  model_->AddReAddOrUpdate(SongList() << song);
+  Drain();
+  EXPECT_EQ(1, VisibleSongs().count());
+  ASSERT_EQ(2, collection_filter_->rowCount(QModelIndex()));
+  EXPECT_EQ(u"A"_s, collection_filter_->index(0, 0).data().toString());
+
+}
+
 // A reset last in the queue is reused, but updates queued after a reset contain older songs than it loads.
 TEST_F(CollectionModelTest, OnlyQueuedResetsLastInQueueAreCoalesced) {
 

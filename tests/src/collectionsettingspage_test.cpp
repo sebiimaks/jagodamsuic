@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QSignalSpy>
 
 #include "includes/shared_ptr.h"
 #include "core/settings.h"
@@ -181,6 +182,150 @@ TEST_F(CollectionSettingsPageTest, MovedFolderStaysInTheDatabase) {
   QCoreApplication::processEvents();
   EXPECT_TRUE(WaitForDirectories(QStringList() << u"/music/a"_s << u"/music/b"_s));
   EXPECT_EQ(QStringList() << u"/music/b"_s, CollectionList::Load()[1].paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, ReopeningKeepsPendingFolderInItsCollection) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddCollection(u"Books"_s));
+  const int books_id = page_->current_collection_id();
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/books"_s));
+  page_->Save();
+
+  // Reopen before the queued addition reaches the directory model.
+  page_->Load();
+  ASSERT_EQ(2, page_->collections().count());
+  EXPECT_EQ(QStringList({u"/books"_s}), page_->collections()[1].paths);
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s, u"/books"_s})));
+
+  QSignalSpy removed(backend_.get(), &CollectionBackend::DirectoryDeleted);
+  page_->SetCurrentCollection(books_id);
+  ASSERT_EQ(QString(), page_->RenameCurrentCollection(u"Audiobooks"_s));
+  page_->Save();
+  QCoreApplication::processEvents();
+  EXPECT_EQ(0, removed.count());
+  EXPECT_EQ(QStringList({u"/music"_s, u"/books"_s}), directory_model_->paths());
+  EXPECT_EQ(QStringList({u"/books"_s}), CollectionList::Load()[1].paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, ReopeningDoesNotRestorePendingRemoval) {
+
+  backend_->AddDirectory(u"/music"_s);
+  backend_->AddDirectory(u"/books"_s);
+  page_->Load();
+  page_->RemoveDirectoryPath(u"/books"_s);
+  page_->Save();
+
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+  // Applying again before removal finishes must not bring the folder back.
+  page_->Save();
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s})));
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+  EXPECT_EQ(QStringList({u"/music"_s}), CollectionList::Load().first().paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, RemovingPendingFolderFinishesAfterItsAddition) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/books"_s));
+  page_->Save();
+  page_->RemoveDirectoryPath(u"/books"_s);
+  page_->Save();
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+
+  // Deliver the addition before waiting for its compensating removal.
+  QCoreApplication::processEvents();
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s})));
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, CancellingUnsavedRemovalKeepsPendingAddition) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddCollection(u"Books"_s));
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/books"_s));
+  page_->Save();
+  page_->RemoveDirectoryPath(u"/books"_s);
+
+  // The saved addition completes while an unsaved removal is being edited.
+  QSignalSpy removed(backend_.get(), &CollectionBackend::DirectoryDeleted);
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s, u"/books"_s})));
+  page_->Reject();
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/books"_s}), page_->collections()[1].paths);
+  QCoreApplication::processEvents();
+  EXPECT_EQ(0, removed.count());
+  EXPECT_EQ(QStringList({u"/music"_s, u"/books"_s}), directory_model_->paths());
+
+}
+
+TEST_F(CollectionSettingsPageTest, MovingPendingFolderKeepsItsSavedOwner) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddCollection(u"Books"_s));
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/books"_s));
+  page_->Save();
+  const int music_id = page_->collections().first().id;
+  page_->MoveDirectoryPath(u"/books"_s, music_id);
+  page_->Save();
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s, u"/books"_s}), page_->collections().first().paths);
+  EXPECT_TRUE(page_->collections()[1].paths.isEmpty());
+
+  QSignalSpy removed(backend_.get(), &CollectionBackend::DirectoryDeleted);
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s, u"/books"_s})));
+  page_->Save();
+  QCoreApplication::processEvents();
+  EXPECT_EQ(0, removed.count());
+  EXPECT_EQ(QStringList({u"/music"_s, u"/books"_s}), CollectionList::Load().first().paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, ReaddingFolderWaitsForPendingRemoval) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  page_->RemoveDirectoryPath(u"/music"_s);
+  page_->Save();
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/music"_s));
+  page_->Save();
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+
+  QCoreApplication::processEvents();
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s})));
+  page_->Load();
+  EXPECT_EQ(QStringList({u"/music"_s}), page_->collections().first().paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, CompletedAdditionDoesNotPreserveAnExternallyRemovedFolder) {
+
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddDirectoryPath(u"/music"_s));
+  page_->Save();
+  ASSERT_TRUE(WaitForDirectories(QStringList({u"/music"_s})));
+  ASSERT_EQ(1, directory_model_->directories().count());
+  const CollectionDirectory directory = directory_model_->directories().first();
+  backend_->RemoveDirectory(directory);
+
+  page_->Load();
+  EXPECT_TRUE(page_->collections().first().paths.isEmpty());
+  page_->Save();
+  QCoreApplication::processEvents();
+  EXPECT_TRUE(directory_model_->paths().isEmpty());
 
 }
 
