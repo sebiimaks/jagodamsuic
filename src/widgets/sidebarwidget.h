@@ -56,6 +56,8 @@ class SidebarWidget : public QWidget {
   void AddTab(QWidget *widget_view, const QString &name, const QIcon &icon, const QString &label, const TabGroup group = TabGroup::Library);
   bool EnableTab(QWidget *widget_view);
   bool DisableTab(QWidget *widget_view);
+  // Hides a tab without removing it, so it keeps its place in the rail and in the saved order.
+  void SetTabVisible(QWidget *widget_view, const bool visible);
   int IndexOfTab(QWidget *widget_view) const;
 
   int count() const;

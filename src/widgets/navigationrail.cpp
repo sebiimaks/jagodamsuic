@@ -98,8 +98,16 @@ void NavigationRail::SetSecondGroup(FancyTabData *tab, const bool second_group) 
 
 bool NavigationRail::StartsSecondGroup(const int index) const {
 
-  if (index <= 0) return false;
-  return second_group_.value(tab_data(index), false) && !second_group_.value(tab_data(index - 1), false);
+  if (!second_group_.value(tab_data(index), false)) return false;
+
+  // The tab before it which is shown decides, hidden tabs don't count.
+  for (int previous_index = index - 1; previous_index >= 0; --previous_index) {
+    if (isTabVisible(previous_index)) {
+      return !second_group_.value(tab_data(previous_index), false);
+    }
+  }
+
+  return false;
 
 }
 
@@ -120,7 +128,7 @@ void NavigationRail::UpdateTabSizes() {
   tab_sizes_outdated_ = false;
 
   for (int index = 0; index < count(); ++index) {
-    if (tabRect(index).height() != tabSizeHint(index).height()) {
+    if (isTabVisible(index) && tabRect(index).height() != tabSizeHint(index).height()) {
       // QTabBar lays out the tabs again after the icon size is set, it has no other function for it.
       setIconSize(iconSize());
       update();
@@ -146,7 +154,9 @@ QSize NavigationRail::sizeHint() const {
 
   int total_height = 0;
   for (int i = 0; i < count(); ++i) {
-    total_height += tabSizeHint(i).height();
+    if (isTabVisible(i)) {
+      total_height += tabSizeHint(i).height();
+    }
   }
   return QSize(kWidth, total_height);
 

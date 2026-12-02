@@ -530,6 +530,13 @@ MainWindow::MainWindow(Application *app,
 
   ui_->tabs->LoadSettings(QLatin1String(MainWindowSettings::kSettingsGroup));
 
+  // The rail only has the devices while there are any, connected or remembered.
+  const auto update_devices_tab = [this]() { ui_->tabs->SetTabVisible(device_view_, app_->device_manager()->rowCount(QModelIndex()) > 0); };
+  QObject::connect(&*app_->device_manager(), &DeviceManager::rowsInserted, this, update_devices_tab);
+  QObject::connect(&*app_->device_manager(), &DeviceManager::rowsRemoved, this, update_devices_tab);
+  QObject::connect(&*app_->device_manager(), &DeviceManager::modelReset, this, update_devices_tab);
+  update_devices_tab();
+
   // The rail shows the number of queued tracks on the queue tab.
   QObject::connect(queue_view_, &QueueView::QueueCountChanged, this, [this](const int queue_count) { ui_->tabs->SetBadge(queue_view_, queue_count); });
 

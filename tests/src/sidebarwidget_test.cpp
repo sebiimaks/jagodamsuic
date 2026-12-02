@@ -229,6 +229,58 @@ TEST_F(SidebarWidgetTest, MovedTabsKeepTheirButtonsInside) {
 
 }
 
+// A hidden tab keeps its place, so the saved order of the tabs stays the same, and it comes back where it was.
+TEST_F(SidebarWidgetTest, HiddenTabKeepsItsPlace) {
+
+  NavigationRail *rail = sidebar_->rail();
+  const int files_index = sidebar_->IndexOfTab(views_.files);
+
+  sidebar_->SetTabVisible(views_.files, false);
+  EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
+  EXPECT_FALSE(rail->isTabVisible(files_index));
+  // It's disabled too, so the keys and the mouse wheel don't select it.
+  EXPECT_FALSE(rail->isTabEnabled(files_index));
+  EXPECT_TRUE(rail->tabRect(files_index).isEmpty());
+  EXPECT_EQ(-1, rail->tabAt(rail->tabRect(files_index).center()));
+
+  sidebar_->SetTabVisible(views_.files, true);
+  EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
+  EXPECT_TRUE(rail->isTabVisible(files_index));
+  EXPECT_TRUE(rail->isTabEnabled(files_index));
+
+}
+
+TEST_F(SidebarWidgetTest, HidingTheCurrentTabShowsAnother) {
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  sidebar_->SetTabVisible(views_.files, false);
+
+  EXPECT_NE(sidebar_->IndexOfTab(views_.files), sidebar_->currentIndex());
+  EXPECT_FALSE(views_.files->isVisibleTo(Stack()));
+
+}
+
+// A hidden tab doesn't count for the groups: when the first streaming service is hidden, the next one has the line above it.
+TEST_F(SidebarWidgetTest, HiddenTabsDontCountForTheGroups) {
+
+  SidebarWidget sidebar;
+  QLabel *collection = new QLabel(u"Collection"_s);
+  QLabel *tidal = new QLabel(u"Tidal"_s);
+  QLabel *qobuz = new QLabel(u"Qobuz"_s);
+  sidebar.AddTab(collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar.AddTab(tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.AddTab(qobuz, u"qobuz"_s, QIcon(), u"Qobuz"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar.LoadSettings(QLatin1String(kSettingsGroup));
+
+  NavigationRail *rail = sidebar.rail();
+  ASSERT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar.IndexOfTab(qobuz)).height());
+
+  sidebar.SetTabVisible(tidal, false);
+  EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar.IndexOfTab(qobuz)).height());
+  EXPECT_EQ(2 * NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->sizeHint().height());
+
+}
+
 // The first tab of the streaming services has room for the line separating them from the collection.
 TEST_F(SidebarWidgetTest, StreamingTabsStartASecondGroup) {
 

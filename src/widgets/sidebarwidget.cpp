@@ -178,6 +178,24 @@ bool SidebarWidget::DisableTab(QWidget *widget_view) {
 
 }
 
+void SidebarWidget::SetTabVisible(QWidget *widget_view, const bool visible) {
+
+  const int index = IndexOfTab(widget_view);
+  if (index < 0 || rail_->isTabVisible(index) == visible) return;
+
+  // A hidden tab is disabled too, since QTabBar before Qt 6.8 selects hidden tabs with the keys and the mouse wheel.
+  if (visible) {
+    rail_->setTabVisible(index, true);
+    rail_->setTabEnabled(index, true);
+  }
+  else {
+    rail_->setTabEnabled(index, false);
+    rail_->setTabVisible(index, false);
+  }
+  rail_->updateGeometry();
+
+}
+
 int SidebarWidget::IndexOfTab(QWidget *widget_view) const {
 
   FancyTabData *tab = tabs_.value(widget_view, nullptr);
