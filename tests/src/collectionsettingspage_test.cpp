@@ -26,6 +26,10 @@
 #include <QComboBox>
 #include <QSpinBox>
 #include <QString>
+#include <QStringList>
+#include <QElapsedTimer>
+#include <QCoreApplication>
+#include <QEventLoop>
 
 #include "includes/shared_ptr.h"
 #include "core/settings.h"
@@ -37,6 +41,7 @@
 #include "collection/collectiondirectorymodel.h"
 #include "constants/collectionsettings.h"
 #include "settings/collectionsettingspage.h"
+#include "collection/collectionlist.h"
 
 using std::make_shared;
 using std::make_unique;
@@ -70,6 +75,24 @@ class CollectionSettingsPageTest : public ::testing::Test {
     s.setValue(QLatin1String(kSettingsDiskCacheSize), disk_cache_size);
     s.setValue(QLatin1String(kSettingsDiskCacheSizeUnit), static_cast<int>(disk_cache_size_unit));
     s.endGroup();
+  }
+
+  // Waits for the folders of the collection database, they're added and removed in a queued call.
+  bool WaitForDirectories(const QStringList &paths) const {
+    QElapsedTimer timer;
+    timer.start();
+    while (directory_model_->paths() != paths && timer.elapsed() < 10000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    }
+    return directory_model_->paths() == paths;
+  }
+
+  static CollectionList::Item MakeItem(const int id, const QString &name, const QStringList &paths) {
+    CollectionList::Item item;
+    item.id = id;
+    item.name = name;
+    item.paths = paths;
+    return item;
   }
 
   QSpinBox *SpinBox(const QString &name) const { return page_->findChild<QSpinBox*>(name); }
@@ -115,6 +138,104 @@ TEST_F(CollectionSettingsPageTest, LoadingLargeSizeInKBKeepsSize) {
   ASSERT_NE(nullptr, spinbox_disk_cache_size);
   EXPECT_EQ(2000000, spinbox_cache_size->value());
   EXPECT_EQ(3000000, spinbox_disk_cache_size->value());
+
+}
+
+
+TEST_F(CollectionSettingsPageTest, NewCollectionWithAFolderIsSaved) {
+
+  backend_->AddDirectory(u"/music"_s);
+  page_->Load();
+  ASSERT_EQ(1, page_->collections().count());
+  EXPECT_EQ(QStringList() << u"/music"_s, page_->collections().first().paths);
+
+  EXPECT_EQ(QString(), page_->AddCollection(u"Audiobooks"_s));
+  const int books_id = page_->current_collection_id();
+  EXPECT_NE(page_->collections().first().id, books_id);
+  EXPECT_EQ(QString(), page_->AddDirectoryPath(u"/books"_s));
+  page_->Save();
+
+  EXPECT_TRUE(WaitForDirectories(QStringList() << u"/music"_s << u"/books"_s));
+  const CollectionList::ItemList collections = CollectionList::Load();
+  ASSERT_EQ(2, collections.count());
+  EXPECT_EQ(QStringList() << u"/music"_s, collections[0].paths);
+  EXPECT_EQ(MakeItem(books_id, u"Audiobooks"_s, QStringList() << u"/books"_s), collections[1]);
+
+}
+
+TEST_F(CollectionSettingsPageTest, MovedFolderStaysInTheDatabase) {
+
+  backend_->AddDirectory(u"/music/a"_s);
+  backend_->AddDirectory(u"/music/b"_s);
+  page_->Load();
+  ASSERT_EQ(QString(), page_->AddCollection(u"Other"_s));
+  const int other_id = page_->current_collection_id();
+
+  page_->SetCurrentCollection(page_->collections().first().id);
+  page_->MoveDirectoryPath(u"/music/b"_s, other_id);
+  EXPECT_EQ(QStringList() << u"/music/a"_s, page_->collections()[0].paths);
+  EXPECT_EQ(QStringList() << u"/music/b"_s, page_->collections()[1].paths);
+  page_->Save();
+
+  // Nothing is removed, so the songs and their play counts stay.
+  QCoreApplication::processEvents();
+  EXPECT_TRUE(WaitForDirectories(QStringList() << u"/music/a"_s << u"/music/b"_s));
+  EXPECT_EQ(QStringList() << u"/music/b"_s, CollectionList::Load()[1].paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, RemovedCollectionTakesItsFolders) {
+
+  backend_->AddDirectory(u"/music"_s);
+  backend_->AddDirectory(u"/books"_s);
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"Music"_s, QStringList() << u"/music"_s) << MakeItem(2, u"Audiobooks"_s, QStringList() << u"/books"_s));
+  CollectionList::SaveCurrentId(2);
+
+  // The page shows the collection shown in the collection view.
+  page_->Load();
+  EXPECT_EQ(2, page_->current_collection_id());
+
+  EXPECT_EQ(QString(), page_->RemoveCurrentCollection());
+  EXPECT_EQ(1, page_->current_collection_id());
+  EXPECT_FALSE(page_->RemoveCurrentCollection().isEmpty());
+  page_->Save();
+
+  EXPECT_TRUE(WaitForDirectories(QStringList() << u"/music"_s));
+  ASSERT_EQ(1, CollectionList::Load().count());
+  // The removed collection is not shown anymore.
+  EXPECT_EQ(1, CollectionList::LoadCurrentId());
+
+}
+
+TEST_F(CollectionSettingsPageTest, FoldersCantBeInsideOneAnother) {
+
+  page_->Load();
+  EXPECT_EQ(QString(), page_->AddDirectoryPath(u"/music"_s));
+  ASSERT_EQ(QString(), page_->AddCollection(u"Other"_s));
+
+  EXPECT_FALSE(page_->AddDirectoryPath(u"/music"_s).isEmpty());
+  EXPECT_FALSE(page_->AddDirectoryPath(u"/music/jazz"_s).isEmpty());
+  EXPECT_FALSE(page_->AddDirectoryPath(u"/"_s).isEmpty());
+  EXPECT_TRUE(page_->collections()[1].paths.isEmpty());
+
+  EXPECT_EQ(QString(), page_->AddDirectoryPath(u"/music2"_s));
+  EXPECT_EQ(QStringList() << u"/music2"_s, page_->collections()[1].paths);
+
+}
+
+TEST_F(CollectionSettingsPageTest, CollectionsNeedDifferentNames) {
+
+  page_->Load();
+  const QString default_name = page_->collections().first().name;
+
+  EXPECT_FALSE(page_->AddCollection(u"  "_s).isEmpty());
+  EXPECT_FALSE(page_->AddCollection(default_name.toUpper()).isEmpty());
+  EXPECT_EQ(QString(), page_->AddCollection(u"Books"_s));
+  EXPECT_FALSE(page_->RenameCurrentCollection(default_name).isEmpty());
+  EXPECT_EQ(QString(), page_->RenameCurrentCollection(u"Audiobooks"_s));
+  EXPECT_EQ(QString(), page_->RenameCurrentCollection(u"audiobooks"_s));
+  EXPECT_EQ(2, page_->collections().count());
+  EXPECT_EQ(u"audiobooks"_s, page_->collections()[1].name);
 
 }
 

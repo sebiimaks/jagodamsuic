@@ -37,6 +37,8 @@ class CollectionSettingsDirectoryModel : public QStandardItemModel {
   void AddDirectory(const QString &path);
   void AddDirectories(const QStringList &paths);
   void RemoveDirectory(const QModelIndex &idx);
+  // Shows the folders of another collection.
+  void SetDirectories(const QStringList &paths);
 
   const QStringList &paths() const { return paths_; }
 

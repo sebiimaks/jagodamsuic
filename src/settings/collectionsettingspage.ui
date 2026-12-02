@@ -15,9 +15,54 @@
   </property>
   <layout class="QVBoxLayout" name="layout_collectionsettingspage">
    <item>
+    <layout class="QHBoxLayout" name="layout_collections">
+     <item>
+      <widget class="QLabel" name="label_collection">
+       <property name="text">
+        <string>Collection</string>
+       </property>
+       <property name="buddy">
+        <cstring>combobox_collection</cstring>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="combobox_collection">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+         <horstretch>1</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="button_new_collection">
+       <property name="text">
+        <string>New...</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="button_rename_collection">
+       <property name="text">
+        <string>Rename...</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="button_remove_collection">
+       <property name="text">
+        <string>Remove</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
     <widget class="QLabel" name="label_collection_folders">
      <property name="text">
-      <string>These folders will be scanned for music to make up your collection</string>
+      <string>These folders will be scanned for music to make up this collection</string>
      </property>
     </widget>
    </item>
@@ -55,6 +100,13 @@
         <widget class="QPushButton" name="remove_directory">
          <property name="text">
           <string>Remove folder</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QPushButton" name="move_directory">
+         <property name="text">
+          <string>Move to collection</string>
          </property>
         </widget>
        </item>
@@ -535,9 +587,14 @@ If there are no matches then it will use the largest image in the directory.</st
   </layout>
  </widget>
  <tabstops>
+  <tabstop>combobox_collection</tabstop>
+  <tabstop>button_new_collection</tabstop>
+  <tabstop>button_rename_collection</tabstop>
+  <tabstop>button_remove_collection</tabstop>
   <tabstop>list</tabstop>
   <tabstop>add_directory</tabstop>
   <tabstop>remove_directory</tabstop>
+  <tabstop>move_directory</tabstop>
   <tabstop>startup_scan</tabstop>
   <tabstop>monitor</tabstop>
   <tabstop>song_tracking</tabstop>

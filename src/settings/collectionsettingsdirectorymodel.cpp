@@ -50,6 +50,14 @@ void CollectionSettingsDirectoryModel::AddDirectories(const QStringList &paths) 
 
 }
 
+void CollectionSettingsDirectoryModel::SetDirectories(const QStringList &paths) {
+
+  removeRows(0, rowCount());
+  paths_.clear();
+  AddDirectories(paths);
+
+}
+
 void CollectionSettingsDirectoryModel::RemoveDirectory(const QModelIndex &idx) {
 
   if (!idx.isValid()) return;
