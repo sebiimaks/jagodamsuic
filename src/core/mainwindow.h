@@ -105,6 +105,7 @@ class RadioViewContainer;
 #if QT_CONFIG(sessionmanager)
 class QSessionManager;
 #endif
+class QToolButton;
 
 #ifdef HAVE_DISCORD_RPC
 class DiscordRichPresence;
@@ -253,6 +254,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void OpenSettingsDialogAtPage(const SettingsDialog::Page page);
 
   void ShowNowPlaying();
+  void SetMenuBarVisible(const bool visible);
+  void ShowAppMenu();
   void ToggleSidebar(const bool checked);
   void ToggleSearchCoverAuto(const bool checked);
   void SaveGeometry();
@@ -301,6 +304,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
  private:
   void SaveSettings();
+  void SetupAppMenu(const bool show_menu_bar);
 
   static void ApplyAddBehaviour(const BehaviourSettings::AddBehaviour b, MimeData *mimedata);
   void ApplyPlayBehaviour(const BehaviourSettings::PlayBehaviour b, MimeData *mimedata) const;
@@ -449,6 +453,11 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   bool playlists_loaded_;
   bool delete_files_;
   QList<CommandlineOptions> pending_options_;
+
+  // The menu at the bottom of the rail, it has the menus of the menu bar, which is hidden unless the desktop shows it itself.
+  QMenu *app_menu_;
+  QToolButton *app_menu_button_;
+  QAction *action_show_menu_bar_;
 
   class MetadataQueueEntry {
    public:

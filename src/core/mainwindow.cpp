@@ -465,7 +465,10 @@ MainWindow::MainWindow(Application *app,
       exit_count_(0),
       exit_started_(false),
       playlists_loaded_(false),
-      delete_files_(false) {
+      delete_files_(false),
+      app_menu_(nullptr),
+      app_menu_button_(nullptr),
+      action_show_menu_bar_(nullptr) {
 
   qLog(Debug) << "Starting";
 
@@ -1201,6 +1204,8 @@ MainWindow::MainWindow(Application *app,
     ToggleSidebar(false);
   }
 
+  SetupAppMenu(settings.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool());
+
   QShortcut *close_window_shortcut = new QShortcut(this);
   close_window_shortcut->setKey(Qt::CTRL | Qt::SHIFT | Qt::Key_W);
   QObject::connect(close_window_shortcut, &QShortcut::activated, this, &MainWindow::ToggleHide);
@@ -1780,6 +1785,76 @@ void MainWindow::TrackSkipped(PlaylistItemPtr item) {
     if (((0.05 * static_cast<double>(seconds_total) > 60.0 && percentage < 0.98) || percentage < 0.95) && seconds_left > 5) {  // Never count the skip if under 5 seconds left
       app_->collection_backend()->IncrementSkipCountAsync(song.id(), percentage);
     }
+  }
+
+}
+
+void MainWindow::SetupAppMenu(const bool show_menu_bar) {
+
+  const QList<QMenu*> menus = { ui_->menu_music, ui_->menu_playlist, ui_->menu_tools, ui_->menu_help };
+
+  // Shortcuts of actions in a hidden menu bar don't work, so the actions are added to the window too.
+  for (QMenu *menu : menus) {
+    const QList<QAction*> menu_actions = menu->actions();
+    for (QAction *action : menu_actions) {
+      if (!action->isSeparator() && !action->menu()) {
+        addAction(action);
+      }
+    }
+  }
+
+  // The menu bar stays when the desktop shows it itself, like the macOS menu bar or a global menu on Linux.
+  if (ui_->menuBar->isNativeMenuBar()) return;
+
+  app_menu_ = new QMenu(this);
+  for (QMenu *menu : menus) {
+    app_menu_->addMenu(menu);
+  }
+  app_menu_->addSeparator();
+  action_show_menu_bar_ = app_menu_->addAction(tr("Show menu bar"));
+  action_show_menu_bar_->setCheckable(true);
+  action_show_menu_bar_->setChecked(show_menu_bar);
+  QObject::connect(action_show_menu_bar_, &QAction::toggled, this, &MainWindow::SetMenuBarVisible);
+
+  app_menu_button_ = ui_->tabs->AddRailButton(IconLoader::Load(u"symbolic-menu"_s), tr("Menu (F10)"));
+  app_menu_button_->setAccessibleName(tr("Menu"));
+  app_menu_button_->setMenu(app_menu_);
+  app_menu_button_->setPopupMode(QToolButton::InstantPopup);
+
+  QShortcut *app_menu_shortcut = new QShortcut(QKeySequence(Qt::Key_F10), this);
+  QObject::connect(app_menu_shortcut, &QShortcut::activated, this, &MainWindow::ShowAppMenu);
+
+  ui_->menuBar->setVisible(show_menu_bar);
+
+}
+
+void MainWindow::SetMenuBarVisible(const bool visible) {
+
+  if (ui_->menuBar->isNativeMenuBar()) return;
+
+  ui_->menuBar->setVisible(visible);
+  if (action_show_menu_bar_ && action_show_menu_bar_->isChecked() != visible) {
+    action_show_menu_bar_->setChecked(visible);
+  }
+
+  Settings s;
+  s.beginGroup(MainWindowSettings::kSettingsGroup);
+  s.setValue(MainWindowSettings::kShowMenuBar, visible);
+  s.endGroup();
+
+}
+
+void MainWindow::ShowAppMenu() {
+
+  if (ui_->menuBar->isVisible()) {
+    // Like in other applications, F10 opens the first menu of the menu bar while it's shown.
+    const QList<QAction*> menu_bar_actions = ui_->menuBar->actions();
+    if (!menu_bar_actions.isEmpty()) {
+      ui_->menuBar->setActiveAction(menu_bar_actions.constFirst());
+    }
+  }
+  else if (app_menu_button_) {
+    app_menu_button_->showMenu();
   }
 
 }
