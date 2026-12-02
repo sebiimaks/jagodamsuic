@@ -44,6 +44,10 @@
 #include "collectionwatcher.h"
 #include "collectionbackend.h"
 #include "collectionmodel.h"
+#include "collectionfilter.h"
+#include "collectionlist.h"
+#include "collectiondirectory.h"
+#include "collectiondirectorymodel.h"
 #include "constants/collectionsettings.h"
 
 using std::make_shared;
@@ -62,6 +66,7 @@ CollectionManager::CollectionManager(const SharedPtr<Database> database,
       tagreader_client_(tagreader_client),
       backend_(nullptr),
       model_(nullptr),
+      collection_list_(nullptr),
       watcher_(nullptr),
       watcher_thread_(nullptr),
       original_thread_(thread()),
@@ -84,6 +89,13 @@ CollectionManager::CollectionManager(const SharedPtr<Database> database,
   backend_->Init(database, task_manager, Song::Source::Collection, QLatin1String(kSongsTable), QLatin1String(kDirsTable), QLatin1String(kSubdirsTable));
 
   model_ = new CollectionModel(backend_, albumcover_loader, this);
+
+  collection_list_ = new CollectionList(this);
+  QObject::connect(collection_list_, &CollectionList::Changed, this, &CollectionManager::UpdateCollectionFilter);
+  QObject::connect(collection_list_, &CollectionList::CurrentChanged, this, &CollectionManager::UpdateCollectionFilter);
+  QObject::connect(model_->directory_model(), &QAbstractItemModel::rowsInserted, this, &CollectionManager::UpdateCollectionFilter);
+  QObject::connect(model_->directory_model(), &QAbstractItemModel::rowsRemoved, this, &CollectionManager::UpdateCollectionFilter);
+  UpdateCollectionFilter();
 
   full_rescan_revisions_[21] = tr("Support for sort tags artist, album, album artist, title, composer and performer");
   full_rescan_revisions_[26] = tr("Support for synchronized lyrics");
@@ -257,6 +269,28 @@ void CollectionManager::Rescan(const SongList &songs) {
 
 }
 
+void CollectionManager::UpdateCollectionFilter() {
+
+  if (!collection_list_->ShowsOneOfSeveral()) {
+    model_->filter()->ClearFilterDirectoryIds();
+    return;
+  }
+
+  model_->filter()->SetFilterDirectoryIds(CollectionList::DirectoryIds(collection_list_->items(), collection_list_->current_id(), model_->directory_model()->directories()));
+
+}
+
+void CollectionManager::SelectCollectionOfDirectory(const int directory_id) {
+
+  if (!collection_list_->ShowsOneOfSeveral()) return;
+
+  const QMap<int, CollectionDirectory> &directories = model_->directory_model()->directories();
+  if (!directories.contains(directory_id)) return;
+
+  collection_list_->SetCurrent(CollectionList::IdForPath(collection_list_->items(), directories.value(directory_id).path));
+
+}
+
 void CollectionManager::UpdateWatcherPaused() {
 
   // The pause and resume signals from the task manager can be received in another order than they were emitted from different threads, so the current state is used, not the signal, otherwise the collection watcher could be resumed while another delete or organize is still running.
@@ -271,6 +305,7 @@ void CollectionManager::ReloadSettings() {
   }
 
   model_->ReloadSettings();
+  collection_list_->ReloadSettings();
 
   Settings s;
   s.beginGroup(CollectionSettings::kSettingsGroup);
