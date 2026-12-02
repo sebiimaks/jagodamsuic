@@ -24,6 +24,7 @@
 
 #include <QWidget>
 #include <QString>
+#include <QFont>
 #include <QImage>
 #include <QPixmap>
 #include <QSize>
@@ -88,6 +89,9 @@ class NowPlayingStrip : public QWidget {
 
  private:
   QRect CoverRect() const;
+  QFont TitleFont() const;
+  // The height of the title and the line below it.
+  int TextHeight() const;
   void UpdateCoverPixmap();
   void UpdateBadge();
 

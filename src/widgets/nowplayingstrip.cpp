@@ -19,6 +19,8 @@
 
 #include "config.h"
 
+#include <algorithm>
+
 #include <QWidget>
 #include <QString>
 #include <QStringList>
@@ -109,13 +111,28 @@ void NowPlayingStrip::Init(AlbumCoverChoiceController *album_cover_choice_contro
 
 QSize NowPlayingStrip::sizeHint() const {
 
-  return QSize(kPreferredWidth, kCoverSize);
+  // As high as the cover, or as the text when it needs more room, like with a large font.
+  return QSize(kPreferredWidth, std::max(kCoverSize, TextHeight()));
 
 }
 
 QSize NowPlayingStrip::minimumSizeHint() const {
 
-  return QSize(kCoverSize + kTextSpacing + kMinimumTextWidth, kCoverSize);
+  return QSize(kCoverSize + kTextSpacing + kMinimumTextWidth, std::max(kCoverSize, TextHeight()));
+
+}
+
+QFont NowPlayingStrip::TitleFont() const {
+
+  QFont title_font = font();
+  title_font.setWeight(QFont::DemiBold);
+  return title_font;
+
+}
+
+int NowPlayingStrip::TextHeight() const {
+
+  return QFontMetrics(TitleFont()).height() + fontMetrics().height();
 
 }
 
@@ -210,7 +227,9 @@ void NowPlayingStrip::UpdateCoverPixmap() {
 
   const qreal device_pixel_ratio = devicePixelRatioF();
   const int pixel_size = qRound(kCoverSize * device_pixel_ratio);
-  cover_pixmap_ = QPixmap::fromImage(cover_image_.scaled(pixel_size, pixel_size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+  // The cover is square, the middle of a cover which isn't is used, so it isn't squeezed.
+  const QImage scaled_image = cover_image_.scaled(pixel_size, pixel_size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+  cover_pixmap_ = QPixmap::fromImage(scaled_image.copy((scaled_image.width() - pixel_size) / 2, (scaled_image.height() - pixel_size) / 2, pixel_size, pixel_size));
   cover_pixmap_.setDevicePixelRatio(device_pixel_ratio);
 
 }
@@ -254,8 +273,7 @@ void NowPlayingStrip::paintEvent(QPaintEvent *e) {
   const int text_width = text_right - text_left;
   if (text_width <= 0 || title_text_.isEmpty()) return;
 
-  QFont title_font = font();
-  title_font.setWeight(QFont::DemiBold);
+  const QFont title_font = TitleFont();
   const QFontMetrics title_metrics(title_font);
   const QFontMetrics subtitle_metrics(font());
   const int text_height = title_metrics.height() + (subtitle_text_.isEmpty() ? 0 : subtitle_metrics.height());

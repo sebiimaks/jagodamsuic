@@ -24,6 +24,10 @@
 #include <QString>
 #include <QUrl>
 #include <QImage>
+#include <QColor>
+#include <QFont>
+#include <QFontMetrics>
+#include <QPainter>
 #include <QToolButton>
 #include <QSignalSpy>
 
@@ -135,6 +139,53 @@ TEST(NowPlayingStripTest, ClickingTheBadgeAsksForTheDetails) {
   QSignalSpy spy(&strip, &NowPlayingStrip::FormatBadgeClicked);
   strip.format_badge()->click();
   EXPECT_EQ(1, spy.count());
+
+}
+
+// Regression test: the strip was as high as the cover, so with a large font the title and the line below it were cut off.
+TEST(NowPlayingStripTest, HeightFitsTheText) {
+
+  NowPlayingStrip strip;
+  QFont font = strip.font();
+  font.setPixelSize(30);
+  strip.setFont(font);
+
+  QFont title_font = font;
+  title_font.setWeight(QFont::DemiBold);
+  const int text_height = QFontMetrics(title_font).height() + QFontMetrics(font).height();
+  EXPECT_GE(strip.sizeHint().height(), text_height);
+  EXPECT_GE(strip.minimumSizeHint().height(), text_height);
+
+  // With a small font the cover sets the height.
+  font.setPixelSize(8);
+  strip.setFont(font);
+  EXPECT_EQ(NowPlayingStrip::kCoverSize, strip.sizeHint().height());
+
+}
+
+// Regression test: a cover which isn't square was squeezed into the square, now the middle of it is shown.
+TEST(NowPlayingStripTest, WideCoverIsCroppedNotSqueezed) {
+
+  NowPlayingStrip strip;
+  strip.resize(400, NowPlayingStrip::kCoverSize);
+  strip.SongChanged(MakeSong());
+
+  // Blue at the sides, red in the square in the middle.
+  QImage image(200, 100, QImage::Format_ARGB32);
+  image.fill(Qt::blue);
+  {
+    QPainter painter(&image);
+    painter.fillRect(50, 0, 100, 100, Qt::red);
+  }
+  strip.AlbumCoverLoaded(MakeSong(), image);
+  ASSERT_TRUE(strip.has_cover());
+
+  const QImage strip_image = strip.grab().toImage();
+  const int y = NowPlayingStrip::kCoverSize / 2;
+  for (const int x : { 2, NowPlayingStrip::kCoverSize - 3 }) {
+    const QColor color = strip_image.pixelColor(x, y);
+    EXPECT_GT(color.red(), color.blue() + 100) << x << " " << color.name().toStdString();
+  }
 
 }
 
