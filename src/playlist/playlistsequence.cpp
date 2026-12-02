@@ -62,6 +62,9 @@ PlaylistSequence::PlaylistSequence(QWidget *parent, SettingsProvider *settings)
   // Icons
   ui_->repeat->setIcon(SymbolicIconEngine::Icon(u"symbolic-repeat"_s, SymbolicIconEngine::Style::Toggle));
   ui_->shuffle->setIcon(SymbolicIconEngine::Icon(u"symbolic-shuffle"_s, SymbolicIconEngine::Style::Toggle));
+  // The buttons only have icons.
+  ui_->repeat->setAccessibleName(tr("Repeat"));
+  ui_->shuffle->setAccessibleName(tr("Shuffle"));
   const int base_icon_size = static_cast<int>(fontMetrics().height() * 1.2);
   ui_->repeat->setIconSize(QSize(base_icon_size, base_icon_size));
   ui_->shuffle->setIconSize(QSize(base_icon_size, base_icon_size));

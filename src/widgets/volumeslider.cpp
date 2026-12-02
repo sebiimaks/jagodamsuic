@@ -62,6 +62,7 @@ VolumeSlider::VolumeSlider(QWidget *parent, const uint max)
 
   setFocusPolicy(Qt::NoFocus);
   setMinimumSize(kMinimumWidth, kMinimumHeight);
+  setAccessibleName(tr("Volume"));
 
   QObject::connect(timer_anim_, &QTimer::timeout, this, &VolumeSlider::slotAnimTimer);
   QObject::connect(this, &QSlider::valueChanged, this, [this]() { UpdateToolTip(); });
