@@ -30,6 +30,7 @@
 #include <QPen>
 #include <QRectF>
 #include <QSize>
+#include <QSizePolicy>
 #include <QPaintEvent>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
@@ -42,7 +43,8 @@
 
 PlayPauseButton::PlayPauseButton(QWidget *parent) : QToolButton(parent) {
 
-  setFixedSize(kSize, kSize);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  setIconSize(QSize(kDefaultIconSize, kDefaultIconSize));
   setAutoRaise(true);
   setPopupMode(QToolButton::DelayedPopup);
 
@@ -50,7 +52,8 @@ PlayPauseButton::PlayPauseButton(QWidget *parent) : QToolButton(parent) {
 
 QSize PlayPauseButton::sizeHint() const {
 
-  return QSize(kSize, kSize);
+  const int size = std::max(iconSize().width(), iconSize().height()) * 2;
+  return QSize(size, size);
 
 }
 
@@ -90,7 +93,7 @@ void PlayPauseButton::paintEvent(QPaintEvent *e) {
     p.drawEllipse(circle.adjusted(0.75, 0.75, -0.75, -0.75));
   }
 
-  const qreal icon_size = diameter / 2.0;
+  const qreal icon_size = std::min(static_cast<qreal>(std::max(iconSize().width(), iconSize().height())), diameter * 0.6);
   const QRectF icon_rect(circle.center().x() - icon_size / 2.0, circle.center().y() - icon_size / 2.0, icon_size, icon_size);
   const QColor icon_color = isEnabled() ? tokens.on_accent : tokens.text_muted;
   const QString icon_name = icon().name();

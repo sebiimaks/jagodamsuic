@@ -33,13 +33,14 @@ class QEvent;
 // The play and pause button of the playing bar: a circle in the accent color with the icon of its action in a color readable on the accent.
 // The icon of the action can't have that color itself, since the action is in the menus too.
 // The menu of the button, stop and stop after this track, opens on a right click or a long press.
+// The circle is twice as large as the icon, so it follows the size of the play control buttons from the settings.
 class PlayPauseButton : public QToolButton {
   Q_OBJECT
 
  public:
   explicit PlayPauseButton(QWidget *parent = nullptr);
 
-  static constexpr int kSize = 36;
+  static constexpr int kDefaultIconSize = 18;
 
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
