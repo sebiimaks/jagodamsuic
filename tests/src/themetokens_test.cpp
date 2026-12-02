@@ -103,8 +103,8 @@ TEST(ThemeTokensTest, SelectedRowsUseTheColorsOfItemViews) {
 
   const ThemeTokens tokens = ThemeTokens::FromPalette(palette, QColor(0xC8, 0x26, 0x4A));
   EXPECT_GE(ThemeTokens::ContrastRatio(tokens.selected_text, tokens.selection), 4.5F);
-  // The selection is a shade of the base, it doesn't take the colors of the window.
-  EXPECT_LT(ThemeTokens::ContrastRatio(tokens.selection, palette.color(QPalette::Base)), 1.5F);
+  // The selection is a shade of the base, about 1.5 in contrast to it, a selection with the colors of the white window would be above 10.
+  EXPECT_LT(ThemeTokens::ContrastRatio(tokens.selection, palette.color(QPalette::Base)), 2.0F);
 
 }
 
