@@ -472,6 +472,67 @@ TEST_F(SidebarWidgetTest, FocusGoesFromTheRailToTheDrawer) {
 
 }
 
+// A tab can show a widget in the header of the drawer instead of its title, like the collection to show for the collection view.
+TEST_F(SidebarWidgetTest, HeaderWidgetReplacesTheTitleOfItsTab) {
+
+  QLabel *title = sidebar_->findChild<QLabel*>(u"sidebar_title"_s);
+  QToolButton *hide_button = sidebar_->findChild<QToolButton*>(u"sidebar_hide_button"_s);
+  ASSERT_NE(nullptr, title);
+  ASSERT_NE(nullptr, hide_button);
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.queue));
+  QToolButton *header_widget = new QToolButton;
+  header_widget->setText(u"Music"_s);
+  sidebar_->SetHeaderWidget(views_.collection, header_widget);
+  EXPECT_EQ(hide_button->parentWidget(), header_widget->parentWidget());
+  EXPECT_TRUE(header_widget->isHidden());
+  EXPECT_FALSE(title->isHidden());
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.collection));
+  EXPECT_FALSE(header_widget->isHidden());
+  EXPECT_TRUE(title->isHidden());
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  EXPECT_TRUE(header_widget->isHidden());
+  EXPECT_FALSE(title->isHidden());
+  EXPECT_EQ(u"Files"_s, title->text());
+
+}
+
+// The header widget comes after the rail and before the button hiding the drawer.
+TEST_F(SidebarWidgetTest, FocusGoesFromTheRailToTheHeaderWidget) {
+
+  QWidget window;
+  QLineEdit *view = new QLineEdit(&window);
+  // Like the collection switcher, made by the view before it's put in the header.
+  QToolButton *header_widget = new QToolButton(&window);
+  QHBoxLayout *layout = new QHBoxLayout(&window);
+  SidebarWidget *sidebar = new SidebarWidget(&window);
+  QLineEdit *playlist = new QLineEdit(&window);
+  layout->addWidget(sidebar);
+  layout->addWidget(playlist, 1);
+  sidebar->AddTab(view, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  // Like the main window, which adds the menu button after the header widget.
+  QToolButton *settings_button = sidebar->AddRailButton(QIcon(), u"Settings"_s);
+  sidebar->SetHeaderWidget(view, header_widget);
+  QToolButton *menu_button = sidebar->AddRailButton(QIcon(), u"Menu"_s);
+  QToolButton *hide_button = window.findChild<QToolButton*>(u"sidebar_hide_button"_s);
+  ASSERT_NE(nullptr, hide_button);
+
+  QList<QWidget*> focus_order;
+  QWidget *widget = sidebar->rail();
+  do {
+    if ((widget->focusPolicy() & Qt::TabFocus) && !widget->isHidden()) {
+      focus_order << widget;
+    }
+    widget = widget->nextInFocusChain();
+  } while (widget != sidebar->rail());
+
+  EXPECT_EQ(QList<QWidget*>() << sidebar->rail() << settings_button << menu_button << header_widget << hide_button << view << playlist, focus_order);
+
+}
+
 // The first tab of the streaming services has room for the line separating them from the collection.
 TEST_F(SidebarWidgetTest, StreamingTabsStartASecondGroup) {
 

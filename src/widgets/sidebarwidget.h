@@ -75,6 +75,9 @@ class SidebarWidget : public QWidget {
   // A small count on the icon of the tab, like the number of queued tracks, 0 hides it.
   void SetBadge(QWidget *widget_view, const int badge_count);
 
+  // Shows the widget in the header of the drawer instead of the title while the tab of the view is the current tab, like the collection to show for the collection view.
+  void SetHeaderWidget(QWidget *widget_view, QWidget *header_widget);
+
   // A button at the bottom of the rail, like the one for the settings.
   QToolButton *AddRailButton(const QIcon &icon, const QString &text);
 
@@ -113,6 +116,8 @@ class SidebarWidget : public QWidget {
   // The views of the pages can be created before the sidebar, like in the main window, then they come first in the focus chain of the window.
   // They're moved after the header of the drawer, so the keyboard focus goes from the rail to the drawer, then to the rest of the window.
   void MovePageInFocusChain(QWidget *page);
+  // Shows the header widget of the view, or the title when it has none.
+  void UpdateHeader(QWidget *widget_view);
   void UpdateDrawerFloating();
   void SetDrawerFloating(const bool floating);
   void UpdateFloatingDrawerGeometry();
@@ -123,6 +128,7 @@ class SidebarWidget : public QWidget {
   QVBoxLayout *rail_buttons_layout_;
   QWidget *drawer_;
   QVBoxLayout *drawer_layout_;
+  QHBoxLayout *header_layout_;
   QLabel *title_;
   QToolButton *button_hide_;
   QStackedWidget *stack_;
@@ -134,6 +140,7 @@ class SidebarWidget : public QWidget {
 
   QHash<QWidget*, FancyTabData*> tabs_;
   QHash<QWidget*, TabGroup> groups_;
+  QHash<QWidget*, QWidget*> header_widgets_;
 };
 
 #endif  // SIDEBARWIDGET_H
