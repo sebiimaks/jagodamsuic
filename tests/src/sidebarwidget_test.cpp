@@ -354,6 +354,12 @@ TEST_F(SidebarWidgetTest, FocusGoesFromTheRailToTheDrawer) {
   QToolButton *hide_button = window.findChild<QToolButton*>(u"sidebar_hide_button"_s);
   ASSERT_NE(nullptr, hide_button);
 
+  // The scroll buttons of the rail, shown when its tabs don't fit, don't take the focus, the keys scroll to the tabs.
+  const QList<QToolButton*> scroll_buttons = sidebar->rail()->findChildren<QToolButton*>();
+  for (const QToolButton *scroll_button : scroll_buttons) {
+    EXPECT_EQ(Qt::NoFocus, scroll_button->focusPolicy());
+  }
+
   // The widgets taking the focus with the tab key, in the order of the focus chain, starting at the rail.
   QList<QWidget*> focus_order;
   QWidget *widget = sidebar->rail();

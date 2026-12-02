@@ -32,6 +32,8 @@
 #include <QRect>
 #include <QRectF>
 #include <QSize>
+#include <QList>
+#include <QToolButton>
 #include <QVariant>
 #include <QPaintEvent>
 #include <QMouseEvent>
@@ -68,6 +70,12 @@ NavigationRail::NavigationRail(QWidget *parent)
   setFocusPolicy(Qt::TabFocus);
   setFixedWidth(kWidth);
   setAccessibleName(tr("Sources"));
+
+  // The scroll buttons of the tab bar are for the mouse, the keys select the tabs and scroll to them, so they don't take the focus.
+  const QList<QToolButton*> scroll_buttons = findChildren<QToolButton*>(Qt::FindDirectChildrenOnly);
+  for (QToolButton *scroll_button : scroll_buttons) {
+    scroll_button->setFocusPolicy(Qt::NoFocus);
+  }
 
   QObject::connect(this, &QTabBar::tabMoved, this, &NavigationRail::TabMoved);
 
