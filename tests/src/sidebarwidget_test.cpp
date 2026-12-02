@@ -1,0 +1,209 @@
+/*
+ * Strawberry Music Player
+ * Copyright 2026, jagodamsuic contributors
+ *
+ * Strawberry is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Strawberry is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Strawberry.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#include "config.h"
+
+#include <memory>
+
+#include "gtest_include.h"
+
+#include <QWidget>
+#include <QLabel>
+#include <QString>
+#include <QIcon>
+#include <QStackedWidget>
+#include <QSignalSpy>
+
+#include "core/settings.h"
+#include "core/iconloader.h"
+#include "widgets/fancytabdata.h"
+#include "widgets/navigationrail.h"
+#include "widgets/sidebarwidget.h"
+
+using namespace Qt::Literals::StringLiterals;
+
+namespace {
+
+constexpr char kSettingsGroup[] = "SidebarWidgetTest";
+
+// A sidebar like the one of the main window: three tabs of the collection and one of a streaming service.
+class SidebarWidgetTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    Settings().remove(QLatin1String(kSettingsGroup));
+    sidebar_ = CreateSidebar(&views_);
+  }
+
+  void TearDown() override {
+    sidebar_.reset();
+    Settings().remove(QLatin1String(kSettingsGroup));
+  }
+
+  struct Views {
+    QLabel *collection = nullptr;
+    QLabel *queue = nullptr;
+    QLabel *files = nullptr;
+    QLabel *tidal = nullptr;
+  };
+
+  static std::unique_ptr<SidebarWidget> CreateSidebar(Views *views) {
+    std::unique_ptr<SidebarWidget> sidebar = std::make_unique<SidebarWidget>();
+    views->collection = new QLabel(u"Collection"_s);
+    views->queue = new QLabel(u"Queue"_s);
+    views->files = new QLabel(u"Files"_s);
+    views->tidal = new QLabel(u"Tidal"_s);
+    sidebar->AddTab(views->collection, u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+    sidebar->AddTab(views->queue, u"queue"_s, IconLoader::Load(u"symbolic-queue"_s), u"Queue"_s);
+    sidebar->AddTab(views->files, u"files"_s, IconLoader::Load(u"symbolic-files"_s), u"Files"_s);
+    sidebar->AddTab(views->tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+    sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+    return sidebar;
+  }
+
+  QStackedWidget *Stack() const { return sidebar_->findChild<QStackedWidget*>(); }
+
+  std::unique_ptr<SidebarWidget> sidebar_;
+  Views views_;
+};
+
+}  // namespace
+
+TEST_F(SidebarWidgetTest, TabsAreAddedInOrder) {
+
+  ASSERT_EQ(4, sidebar_->count());
+  EXPECT_EQ(0, sidebar_->IndexOfTab(views_.collection));
+  EXPECT_EQ(1, sidebar_->IndexOfTab(views_.queue));
+  EXPECT_EQ(2, sidebar_->IndexOfTab(views_.files));
+  EXPECT_EQ(3, sidebar_->IndexOfTab(views_.tidal));
+  EXPECT_EQ(-1, sidebar_->IndexOfTab(nullptr));
+
+}
+
+TEST_F(SidebarWidgetTest, CurrentTabShowsItsPage) {
+
+  QSignalSpy spy(sidebar_.get(), &SidebarWidget::CurrentTabChanged);
+
+  sidebar_->setCurrentIndex(2);
+  EXPECT_EQ(2, sidebar_->currentIndex());
+  ASSERT_NE(nullptr, Stack());
+  EXPECT_EQ(views_.files->parentWidget(), Stack()->currentWidget());
+  ASSERT_GE(spy.count(), 1);
+  EXPECT_EQ(2, spy.last().at(0).toInt());
+
+  // An index that's out of range selects the first tab.
+  sidebar_->setCurrentIndex(42);
+  EXPECT_EQ(0, sidebar_->currentIndex());
+  EXPECT_EQ(views_.collection->parentWidget(), Stack()->currentWidget());
+
+}
+
+// The tabs of the streaming services are removed and added again when they're disabled and enabled in the settings.
+TEST_F(SidebarWidgetTest, DisableAndEnableTab) {
+
+  ASSERT_TRUE(sidebar_->DisableTab(views_.queue));
+  EXPECT_EQ(3, sidebar_->count());
+  EXPECT_EQ(-1, sidebar_->IndexOfTab(views_.queue));
+  EXPECT_FALSE(sidebar_->DisableTab(views_.queue));
+
+  ASSERT_TRUE(sidebar_->EnableTab(views_.queue));
+  EXPECT_EQ(4, sidebar_->count());
+  EXPECT_EQ(3, sidebar_->IndexOfTab(views_.queue));
+  // Enabling a tab which is already there changes nothing.
+  ASSERT_TRUE(sidebar_->EnableTab(views_.queue));
+  EXPECT_EQ(4, sidebar_->count());
+
+}
+
+// The order of the tabs is kept when the user moves them, with the same settings as the old sidebar.
+TEST_F(SidebarWidgetTest, OrderIsSaved) {
+
+  sidebar_->rail()->moveTab(2, 0);
+  ASSERT_EQ(0, sidebar_->IndexOfTab(views_.files));
+  sidebar_->setCurrentIndex(1);
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+
+  Views views;
+  std::unique_ptr<SidebarWidget> sidebar = CreateSidebar(&views);
+  EXPECT_EQ(0, sidebar->IndexOfTab(views.files));
+  EXPECT_EQ(1, sidebar->IndexOfTab(views.collection));
+  EXPECT_EQ(2, sidebar->IndexOfTab(views.queue));
+  EXPECT_EQ(3, sidebar->IndexOfTab(views.tidal));
+
+  Settings s;
+  s.beginGroup(QLatin1String(kSettingsGroup));
+  EXPECT_EQ(1, s.value(SidebarWidget::kCurrentTab).toInt());
+  s.endGroup();
+
+}
+
+// Clicking the current tab asks to hide the drawer, and clicking another tab asks to show it again.
+TEST_F(SidebarWidgetTest, ClickingTabsTogglesTheDrawer) {
+
+  QSignalSpy spy(sidebar_.get(), &SidebarWidget::DrawerToggleRequested);
+
+  Q_EMIT sidebar_->rail()->tabBarClicked(sidebar_->currentIndex());
+  ASSERT_EQ(1, spy.count());
+  EXPECT_FALSE(spy.last().at(0).toBool());
+
+  sidebar_->SetDrawerVisible(false);
+  Q_EMIT sidebar_->rail()->tabBarClicked(1);
+  ASSERT_EQ(2, spy.count());
+  EXPECT_TRUE(spy.last().at(0).toBool());
+
+  // Another tab while the drawer is shown only switches the page.
+  sidebar_->SetDrawerVisible(true);
+  Q_EMIT sidebar_->rail()->tabBarClicked(2);
+  EXPECT_EQ(2, spy.count());
+
+}
+
+// Without the drawer, the sidebar is as narrow as the rail, so the playlist gets the room.
+TEST_F(SidebarWidgetTest, HiddenDrawerLeavesTheRail) {
+
+  sidebar_->SetDrawerVisible(false);
+  EXPECT_FALSE(sidebar_->drawer_visible());
+  EXPECT_EQ(NavigationRail::kWidth, sidebar_->maximumWidth());
+
+  sidebar_->SetDrawerVisible(true);
+  EXPECT_TRUE(sidebar_->drawer_visible());
+  EXPECT_EQ(QWIDGETSIZE_MAX, sidebar_->maximumWidth());
+
+}
+
+TEST_F(SidebarWidgetTest, BadgeOnTab) {
+
+  sidebar_->SetBadge(views_.queue, 3);
+  NavigationRail *rail = sidebar_->rail();
+  EXPECT_EQ(3, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.queue))));
+  EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.files))));
+
+  sidebar_->SetBadge(views_.queue, 0);
+  EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.queue))));
+
+}
+
+// The first tab of the streaming services has room for the line separating them from the collection.
+TEST_F(SidebarWidgetTest, StreamingTabsStartASecondGroup) {
+
+  NavigationRail *rail = sidebar_->rail();
+  EXPECT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar_->IndexOfTab(views_.files)).height());
+  EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar_->IndexOfTab(views_.tidal)).height());
+  EXPECT_EQ(NavigationRail::kWidth, rail->sizeHint().width());
+
+}
