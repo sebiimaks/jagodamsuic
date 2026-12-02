@@ -25,12 +25,14 @@
 
 #include "collectionfilterwidget.h"
 #include "collectionview.h"
+#include "collectionswitcher.h"
 #include "collectionviewcontainer.h"
 #include "ui_collectionviewcontainer.h"
 
-CollectionViewContainer::CollectionViewContainer(QWidget *parent) : QWidget(parent), ui_(new Ui_CollectionViewContainer) {
+CollectionViewContainer::CollectionViewContainer(QWidget *parent) : QWidget(parent), ui_(new Ui_CollectionViewContainer), collection_switcher_(new CollectionSwitcher(this)) {
 
   ui_->setupUi(this);
+  collection_switcher_->hide();
   view()->SetFilterWidget(filter_widget());
 
   QObject::connect(filter_widget(), &CollectionFilterWidget::UpPressed, view(), &CollectionView::UpAndFocus);

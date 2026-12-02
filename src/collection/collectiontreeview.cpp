@@ -131,7 +131,7 @@ bool CollectionTreeView::IsLoading() const {
 
 void CollectionTreeView::paintEvent(QPaintEvent *event) {
 
-  if (total_song_count_ == 0) {
+  if (ShowsEmptyText()) {
     QPainter p(viewport());
     const QRect rect(viewport()->rect());
 
@@ -165,7 +165,7 @@ void CollectionTreeView::mouseReleaseEvent(QMouseEvent *e) {
 
   QTreeView::mouseReleaseEvent(e);
 
-  if (total_song_count_ == 0) {
+  if (ShowsEmptyText()) {
     EmptyClicked();
   }
 
@@ -258,15 +258,28 @@ void CollectionTreeView::TotalSongCountUpdated(const int count) {
     update();
   }
 
+  UpdateEmptyCursor();
+
+  Q_EMIT TotalSongCountUpdated_();
+
+}
+
+void CollectionTreeView::UpdateEmptyText() {
+
+  UpdateEmptyCursor();
+  viewport()->update();
+
+}
+
+void CollectionTreeView::UpdateEmptyCursor() {
+
   // An empty collection shows a text to click on.
-  if (total_song_count_ == 0) {
+  if (ShowsEmptyText()) {
     setCursor(Qt::PointingHandCursor);
   }
   else {
     unsetCursor();
   }
-
-  Q_EMIT TotalSongCountUpdated_();
 
 }
 

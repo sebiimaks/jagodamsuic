@@ -48,6 +48,7 @@
 #include "collectionbackend.h"
 #include "collectiondirectorymodel.h"
 #include "collectionmodel.h"
+#include "collectionlist.h"
 #include "collectionview.h"
 #include "device/devicemanager.h"
 #include "device/devicestatefiltermodel.h"
@@ -75,7 +76,8 @@ CollectionView::CollectionView(QWidget *parent)
       action_show_in_various_(nullptr),
       action_no_show_in_various_(nullptr),
       action_delete_files_(nullptr),
-      delete_files_(false) {
+      delete_files_(false),
+      collection_without_folders_(false) {
 
   setObjectName(QLatin1String(QObject::metaObject()->className()));
 
@@ -107,6 +109,12 @@ void CollectionView::Init(const SharedPtr<TaskManager> task_manager,
   backend_ = collection_->backend();
   SetCollectionModel(collection_->model());
 
+  QObject::connect(collection_->collection_list(), &CollectionList::Changed, this, &CollectionView::UpdateCollectionWithoutFolders);
+  QObject::connect(collection_->collection_list(), &CollectionList::CurrentChanged, this, &CollectionView::UpdateCollectionWithoutFolders);
+  QObject::connect(collection_->model()->directory_model(), &QAbstractItemModel::rowsInserted, this, &CollectionView::UpdateCollectionWithoutFolders);
+  QObject::connect(collection_->model()->directory_model(), &QAbstractItemModel::rowsRemoved, this, &CollectionView::UpdateCollectionWithoutFolders);
+  UpdateCollectionWithoutFolders();
+
   ReloadSettings();
 
 }
@@ -136,11 +144,31 @@ void CollectionView::TotalAlbumCountUpdated(const int count) {
 }
 
 QString CollectionView::EmptyTitleText() const {
-  return tr("Your collection is empty!");
+  return collection_without_folders_ ? tr("This collection has no folders") : tr("Your collection is empty!");
 }
 
 QString CollectionView::EmptyText() const {
-  return tr("Click here to add some music");
+  return collection_without_folders_ ? tr("Click here to add a folder") : tr("Click here to add some music");
+}
+
+bool CollectionView::ShowsEmptyText() const {
+  return collection_without_folders_ || CollectionTreeView::ShowsEmptyText();
+}
+
+void CollectionView::UpdateCollectionWithoutFolders() {
+
+  bool collection_without_folders = false;
+  const CollectionList *collection_list = collection_ ? collection_->collection_list() : nullptr;
+  if (collection_list && collection_list->ShowsOneOfSeveral()) {
+    const int index = CollectionList::IndexOfId(collection_list->items(), collection_list->current_id());
+    collection_without_folders = index != -1 && collection_list->items()[index].paths.isEmpty() && CollectionList::DirectoryIds(collection_list->items(), collection_list->current_id(), collection_->model()->directory_model()->directories()).isEmpty();
+  }
+
+  if (collection_without_folders != collection_without_folders_) {
+    collection_without_folders_ = collection_without_folders;
+    UpdateEmptyText();
+  }
+
 }
 
 void CollectionView::EmptyClicked() {

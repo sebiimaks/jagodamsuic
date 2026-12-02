@@ -142,6 +142,7 @@
 #include "collection/collectionfilter.h"
 #include "collection/collectionmodel.h"
 #include "collection/collectionview.h"
+#include "collection/collectionswitcher.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
@@ -171,6 +172,7 @@
 #include "device/deviceviewcontainer.h"
 #include "transcoder/transcodedialog.h"
 #include "settings/settingsdialog.h"
+#include "settings/collectionsettingspage.h"
 #include "constants/behavioursettings.h"
 #include "constants/appearancesettings.h"
 #include "constants/backendsettings.h"
@@ -583,6 +585,12 @@ MainWindow::MainWindow(Application *app,
 
   collection_view_->view()->setModel(app_->collection()->model()->filter());
   collection_view_->view()->Init(app->task_manager(), app->tagreader_client(), app->network(), app->albumcover_loader(), app->current_albumcover_loader(), app->cover_providers(), app->lyrics_providers(), app->collection(), app->device_manager(), app->streaming_services());
+
+  // The collection to show is chosen in the header of the drawer, in place of the title of the collection view.
+  collection_view_->collection_switcher()->SetCollectionList(app_->collection()->collection_list());
+  ui_->tabs->SetHeaderWidget(collection_view_, collection_view_->collection_switcher());
+  QObject::connect(collection_view_->collection_switcher(), &CollectionSwitcher::NewCollectionRequested, this, &MainWindow::NewCollection);
+  QObject::connect(collection_view_->collection_switcher(), &CollectionSwitcher::ManageCollectionsRequested, this, &MainWindow::OpenCollectionSettingsDialog);
   device_view_->view()->Init(app->task_manager(), app->tagreader_client(), app->device_manager(), app->collection_model()->directory_model());
   playlist_list_->Init(app_->task_manager(), app->tagreader_client(), app_->playlist_manager(), app_->playlist_backend(), app_->device_manager(), app->collection_model()->directory_model());
 
@@ -2993,6 +3001,8 @@ void MainWindow::ShowInCollection() {
   QString search;
   if (!songs.isEmpty()) {
     search = "artist:"_L1 + songs.first().artist() + " album:"_L1 + songs.first().album();
+    // The song is shown in its collection, when one of several collections is shown.
+    app_->collection()->SelectCollectionOfDirectory(songs.first().directory_id());
   }
   collection_view_->filter_widget()->ShowInCollection(search);
 
@@ -3256,6 +3266,15 @@ void MainWindow::AddFilesToTranscoder() {
 
 void MainWindow::OpenCollectionSettingsDialog() {
   settings_dialog_->OpenAtPage(SettingsDialog::Page::Collection);
+}
+
+void MainWindow::NewCollection() {
+
+  settings_dialog_->OpenAtPage(SettingsDialog::Page::Collection);
+  if (CollectionSettingsPage *collection_settings_page = qobject_cast<CollectionSettingsPage*>(settings_dialog_->settings_page(SettingsDialog::Page::Collection))) {
+    collection_settings_page->StartNewCollection();
+  }
+
 }
 
 void MainWindow::OpenServiceSettingsDialog(const Song::Source source) {

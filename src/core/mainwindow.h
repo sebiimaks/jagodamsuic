@@ -225,6 +225,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void TaskCountChanged(const int count);
 
   void OpenCollectionSettingsDialog();
+  // Opens the collection settings and asks for the name and the first folder of a new collection.
+  void NewCollection();
   void OpenServiceSettingsDialog(const Song::Source source);
 
   void ReloadSettings();
