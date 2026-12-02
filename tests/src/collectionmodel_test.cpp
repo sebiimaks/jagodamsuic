@@ -46,6 +46,7 @@
 #include <QElapsedTimer>
 #include <QCoreApplication>
 #include <QPersistentModelIndex>
+#include <QMimeData>
 #include <QItemSelectionModel>
 #include <QScrollBar>
 #include <QTreeView>
@@ -59,6 +60,7 @@
 #include "core/logging.h"
 #include "core/database.h"
 #include "core/memorydatabase.h"
+#include "core/songmimedata.h"
 #include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmodel.h"
@@ -1326,6 +1328,117 @@ TEST_F(CollectionModelTest, SelectedSongsExcludeSongsHiddenBySongFilter) {
   const SongList songs = view.GetSelectedSongs();
   ASSERT_EQ(1, songs.count());
   EXPECT_EQ(1, songs.first().id());
+
+}
+
+// Shows the songs of one collection, which are the songs of the directories of the collection.
+TEST_F(CollectionModelTest, DirectoryFilterShowsTheSongsOfTheDirectories) {
+
+  Song music = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song book = MakeSongWithId(2, u"Reader"_s, u"Book"_s);
+  music.set_directory_id(1);
+  book.set_directory_id(2);
+  model_->AddReAddOrUpdate(SongList() << music << book);
+  Drain();
+
+  const auto top_level_rows = [this]() {
+    QStringList rows;
+    for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+      rows << collection_filter_->index(row, 0, QModelIndex()).data().toString();
+    }
+    return rows;
+  };
+  ASSERT_EQ(QStringList() << u"A"_s << u"Artist"_s << u"R"_s << u"Reader"_s, top_level_rows());
+
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 2);
+  EXPECT_EQ(QStringList() << u"R"_s << u"Reader"_s, top_level_rows());
+
+  // Songs added later follow the filter.
+  Song music_added = MakeSongWithId(3, u"Band"_s, u"Album"_s);
+  Song book_added = MakeSongWithId(4, u"Narrator"_s, u"Book 2"_s);
+  music_added.set_directory_id(1);
+  book_added.set_directory_id(2);
+  model_->AddReAddOrUpdate(SongList() << music_added << book_added);
+  Drain();
+  EXPECT_EQ(QStringList() << u"N"_s << u"Narrator"_s << u"R"_s << u"Reader"_s, top_level_rows());
+
+  // The search only finds songs of the shown directories.
+  collection_filter_->SetFilterString(u"band"_s);
+  EXPECT_EQ(0, collection_filter_->rowCount(QModelIndex()));
+  collection_filter_->SetFilterString(u"narrator"_s);
+  EXPECT_EQ(QStringList() << u"Narrator"_s, top_level_rows());
+  collection_filter_->SetFilterString(QString());
+
+  // A collection without directories shows nothing.
+  collection_filter_->SetFilterDirectoryIds(QSet<int>());
+  EXPECT_EQ(0, collection_filter_->rowCount(QModelIndex()));
+
+  collection_filter_->ClearFilterDirectoryIds();
+  EXPECT_FALSE(collection_filter_->filters_directories());
+  EXPECT_EQ(4, VisibleSongs().count());
+
+}
+
+TEST_F(CollectionModelTest, SelectedSongsExcludeSongsOfOtherDirectories) {
+
+  Song shown = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  Song hidden = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  shown.set_directory_id(1);
+  hidden.set_directory_id(2);
+  model_->AddReAddOrUpdate(SongList() << shown << hidden);
+  Drain();
+
+  TestCollectionTreeView view(&*model_);
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 1);
+
+  QModelIndex artist_index;
+  for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+    const QModelIndex idx = collection_filter_->index(row, 0, QModelIndex());
+    if (idx.data().toString() == u"Artist"_s) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  view.selectionModel()->select(artist_index, QItemSelectionModel::ClearAndSelect);
+
+  const SongList songs = view.GetSelectedSongs();
+  ASSERT_EQ(1, songs.count());
+  EXPECT_EQ(1, songs.first().id());
+
+  // Dragging the artist also only takes the song of the shown directory.
+  const QAbstractItemModel *filter_model = collection_filter_;
+  ScopedPtr<QMimeData> mime_data(filter_model->mimeData(QModelIndexList() << artist_index));
+  const SongMimeData *song_mime_data = qobject_cast<const SongMimeData*>(&*mime_data);
+  ASSERT_TRUE(song_mime_data);
+  ASSERT_EQ(1, song_mime_data->songs.count());
+  EXPECT_EQ(1, song_mime_data->songs.first().id());
+
+}
+
+TEST_F(CollectionModelTest, DuplicatesFilterOnlyComparesSongsOfTheShownDirectories) {
+
+  const auto make_song = [](const int id, const QString &title, const int directory_id) {
+    Song song;
+    song.Init(title, u"Artist"_s, u"Album"_s, 123);
+    song.set_id(id);
+    song.set_url(QUrl(u"file:///tmp/song"_s + QString::number(id)));
+    song.set_directory_id(directory_id);
+    return song;
+  };
+  // Title 1 is in both directories, title 2 twice in the first.
+  model_->AddReAddOrUpdate(SongList() << make_song(1, u"Title 1"_s, 1) << make_song(2, u"Title 1"_s, 2) << make_song(3, u"Title 2"_s, 1) << make_song(4, u"Title 2"_s, 1));
+  Drain();
+
+  collection_filter_->SetFilterMode(CollectionFilterOptions::FilterMode::Duplicates);
+  EXPECT_EQ(4, VisibleSongs().count());
+
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 1);
+  const SongList songs = VisibleSongs();
+  ASSERT_EQ(2, songs.count());
+  for (const Song &song : songs) {
+    EXPECT_EQ(u"Title 2"_s, song.title());
+  }
+
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 2);
+  EXPECT_EQ(0, VisibleSongs().count());
 
 }
 

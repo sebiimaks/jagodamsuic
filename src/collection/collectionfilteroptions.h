@@ -21,6 +21,7 @@
 #define COLLECTIONFILTEROPTIONS_H
 
 #include <QtGlobal>
+#include <QSet>
 #include <QString>
 
 #include "core/song.h"
@@ -59,6 +60,19 @@ class CollectionFilterOptions {
     filter_text_ = filter_text;
   }
 
+  // Only the songs of these collection directories are shown, like the directories of one of several collections, the songs of all directories when not set.
+  bool filter_directories() const { return filter_directories_; }
+  const QSet<int> &directory_ids() const { return directory_ids_; }
+  void set_directory_ids(const QSet<int> &directory_ids) {
+    filter_directories_ = true;
+    directory_ids_ = directory_ids;
+  }
+  void clear_directory_ids() {
+    filter_directories_ = false;
+    directory_ids_.clear();
+  }
+  bool MatchesDirectory(const Song &song) const { return !filter_directories_ || directory_ids_.contains(song.directory_id()); }
+
   bool Matches(const Song &song) const;
 
  private:
@@ -67,6 +81,8 @@ class CollectionFilterOptions {
   qint64 max_age_cutoff_;
   float min_rating_;
   QString filter_text_;
+  bool filter_directories_;
+  QSet<int> directory_ids_;
 };
 
 #endif  // COLLECTIONFILTEROPTIONS_H

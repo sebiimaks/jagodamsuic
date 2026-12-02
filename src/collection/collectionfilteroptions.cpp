@@ -24,7 +24,7 @@
 
 #include "collectionfilteroptions.h"
 
-CollectionFilterOptions::CollectionFilterOptions() : filter_mode_(FilterMode::All), max_age_(-1), max_age_cutoff_(0), min_rating_(-1.0F) {}
+CollectionFilterOptions::CollectionFilterOptions() : filter_mode_(FilterMode::All), max_age_(-1), max_age_cutoff_(0), min_rating_(-1.0F), filter_directories_(false) {}
 
 void CollectionFilterOptions::set_max_age(const int max_age) {
 
@@ -34,6 +34,8 @@ void CollectionFilterOptions::set_max_age(const int max_age) {
 }
 
 bool CollectionFilterOptions::Matches(const Song &song) const {
+
+  if (!MatchesDirectory(song)) return false;
 
   if (filter_mode_ == FilterMode::Untagged && !song.artist().isEmpty() && !song.album().isEmpty() && !song.title().isEmpty()) return false;
 

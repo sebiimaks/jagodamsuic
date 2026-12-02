@@ -50,6 +50,11 @@ class CollectionFilter : public QSortFilterProxyModel {
   void SetFilterMode(const CollectionFilterOptions::FilterMode filter_mode);
   void SetFilterMaxAge(const int filter_max_age);
   void SetFilterMinRating(const float filter_min_rating);
+  // Shows only the songs of these directories, like the directories of the shown collection, until cleared.
+  void SetFilterDirectoryIds(const QSet<int> &directory_ids);
+  void ClearFilterDirectoryIds();
+  bool filters_directories() const { return filter_options_.filter_directories(); }
+  const QSet<int> &filter_directory_ids() const { return filter_options_.directory_ids(); }
 
   // Updates what depends on all the songs, like which songs are duplicates, when songs were added or removed, or data used by the filters was changed.
   void SongsChanged();
