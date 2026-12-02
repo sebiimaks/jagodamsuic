@@ -699,7 +699,7 @@ void PlaylistManager::UpdateSummaryText() {
   summary += tr("%n track(s)", "", tracks);
 
   if (nanoseconds > 0) {
-    summary += " - [ "_L1 + Utilities::WordyTimeNanosec(nanoseconds) + " ]"_L1;
+    summary += u" · "_s + Utilities::WordyTimeNanosec(nanoseconds);
   }
 
   Q_EMIT SummaryTextChanged(summary);

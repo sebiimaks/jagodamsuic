@@ -30,8 +30,8 @@
 #include <QIcon>
 
 class QTimer;
-class QTimeLine;
 class QLabel;
+class QMenu;
 class QAction;
 class QEvent;
 class QKeyEvent;
@@ -63,9 +63,14 @@ class PlaylistContainer : public QWidget {
     QAction *active_playlist = nullptr;
     QAction *close_playlist = nullptr;
     QAction *save_all_playlists = nullptr;
+    QAction *shuffle_playlist = nullptr;
+    QAction *remove_duplicates = nullptr;
+    QAction *remove_unavailable = nullptr;
   };
 
   void SetActions(const Actions &actions);
+  // Adds a widget to the header, between the playlist tabs and the filter field, like the summary of the playlist.
+  void AddHeaderWidget(QWidget *widget);
   void SetManager(SharedPtr<PlaylistManager> manager);
   void ReloadSettings();
 
@@ -105,8 +110,7 @@ class PlaylistContainer : public QWidget {
 
   void Save();
 
-  void SetTabBarVisible(const bool visible);
-  void SetTabBarHeight(const int height);
+  void UpdateMenu();
 
   void SelectionChanged();
   void MaybeUpdateFilter();
@@ -134,8 +138,9 @@ class PlaylistContainer : public QWidget {
 
   bool starting_up_;
 
-  bool tab_bar_visible_;
-  QTimeLine *tab_bar_animation_;
+  Actions actions_;
+  QMenu *menu_;
+  bool show_clear_;
 
   QLabel *no_matches_label_;
 

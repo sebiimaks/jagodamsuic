@@ -342,44 +342,42 @@
          </property>
         </widget>
        </item>
-       <item>
-        <widget class="QStackedWidget" name="status_bar_stack">
-         <property name="currentIndex">
-          <number>1</number>
-         </property>
-         <widget class="MultiLoadingIndicator" name="multi_loading_indicator"/>
-         <widget class="QWidget" name="playlist_summary_page">
-          <layout class="QVBoxLayout" name="layout_playlist_summary">
-           <property name="spacing">
-            <number>0</number>
-           </property>
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-           <item>
-            <widget class="QLabel" name="playlist_summary">
-             <property name="alignment">
-              <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
-             </property>
-            </widget>
-           </item>
-          </layout>
-         </widget>
-        </widget>
-       </item>
       </layout>
      </widget>
     </item>
    </layout>
+   <widget class="QStackedWidget" name="status_bar_stack">
+    <property name="currentIndex">
+     <number>1</number>
+    </property>
+    <widget class="MultiLoadingIndicator" name="multi_loading_indicator"/>
+    <widget class="QWidget" name="playlist_summary_page">
+     <layout class="QVBoxLayout" name="layout_playlist_summary">
+      <property name="spacing">
+       <number>0</number>
+      </property>
+      <property name="leftMargin">
+       <number>0</number>
+      </property>
+      <property name="topMargin">
+       <number>0</number>
+      </property>
+      <property name="rightMargin">
+       <number>0</number>
+      </property>
+      <property name="bottomMargin">
+       <number>0</number>
+      </property>
+      <item>
+       <widget class="QLabel" name="playlist_summary">
+        <property name="alignment">
+         <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </widget>
   </widget>
   <widget class="QMenuBar" name="menuBar">
    <property name="geometry">

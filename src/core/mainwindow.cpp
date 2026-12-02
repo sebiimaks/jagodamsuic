@@ -609,7 +609,7 @@ MainWindow::MainWindow(Application *app,
   ui_->action_add_stream->setIcon(IconLoader::Load(u"document-open-remote"_s));
   ui_->action_shuffle_mode->setIcon(IconLoader::Load(u"media-playlist-shuffle"_s));
   ui_->action_repeat_mode->setIcon(IconLoader::Load(u"media-playlist-repeat"_s));
-  ui_->action_new_playlist->setIcon(IconLoader::Load(u"document-new"_s));
+  ui_->action_new_playlist->setIcon(IconLoader::Load(u"symbolic-add"_s));
   ui_->action_save_playlist->setIcon(IconLoader::Load(u"document-save"_s));
   ui_->action_load_playlist->setIcon(IconLoader::Load(u"document-open"_s));
   ui_->action_jump->setIcon(IconLoader::Load(u"go-jump"_s));
@@ -728,6 +728,9 @@ MainWindow::MainWindow(Application *app,
   playlist_actions.active_playlist = ui_->action_active_playlist;
   playlist_actions.close_playlist = ui_->action_close_playlist;
   playlist_actions.save_all_playlists = ui_->action_save_all_playlists;
+  playlist_actions.shuffle_playlist = ui_->action_shuffle;
+  playlist_actions.remove_duplicates = ui_->action_remove_duplicates;
+  playlist_actions.remove_unavailable = ui_->action_remove_unavailable;
   ui_->playlist->SetActions(playlist_actions);
   // Add the shuffle and repeat action groups to the menu
   ui_->action_shuffle_mode->setMenu(ui_->playlist_sequence->shuffle_menu());
@@ -1049,8 +1052,8 @@ MainWindow::MainWindow(Application *app,
   // Analyzer
   QObject::connect(ui_->analyzer, &AnalyzerContainer::WheelEvent, this, &MainWindow::VolumeWheelEvent);
 
-  // Statusbar widgets
-  ui_->playlist_summary->setMinimumWidth(QFontMetrics(font()).horizontalAdvance(u"WW selected of WW tracks - [ WW:WW ]"_s));
+  // The summary of the playlist and the progress of running tasks are in the header of the playlist, next to the filter field.
+  ui_->playlist->AddHeaderWidget(ui_->status_bar_stack);
   ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::TaskCountChange, this, &MainWindow::TaskCountChanged);
 

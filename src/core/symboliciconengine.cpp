@@ -357,8 +357,9 @@ QColor IconColor(const QIcon::Mode mode, const QIcon::State state, const Symboli
       break;
   }
 
-  if (style == SymbolicIconEngine::Style::Toggle) {
+  if (style != SymbolicIconEngine::Style::Normal) {
     const ThemeTokens tokens = ThemeTokens::FromPalette(palette, Appearance::AccentColor());
+    if (style == SymbolicIconEngine::Style::Accent) return tokens.accent_text;
     return state == QIcon::On ? tokens.accent_text : tokens.text_muted;
   }
 

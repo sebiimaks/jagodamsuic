@@ -39,9 +39,11 @@ class QColor;
 class SymbolicIconEngine : public QIconEngine {
  public:
   // Toggle icons are for checkable buttons like shuffle and repeat: muted while off, in the accent color while on.
+  // Accent icons are always in the accent color, like the icon of the playing playlist on its tab.
   enum class Style {
     Normal,
-    Toggle
+    Toggle,
+    Accent
   };
 
   explicit SymbolicIconEngine(const QString &name, const Style style = Style::Normal);

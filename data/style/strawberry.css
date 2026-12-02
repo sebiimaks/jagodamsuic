@@ -130,3 +130,55 @@ QAbstractItemView {
   background-color: %token-hover;
   color: %token-primary-text;
 }
+
+/* The header of the playlist: the playlist tabs, the summary, the filter field and the menu. */
+#playlist_header {
+  background-color: %palette-base;
+  border-bottom: 1px solid %token-line;
+}
+
+#playlist_header QTabBar::tab {
+  min-height: 26px;
+  padding: 0px 10px;
+  margin: 0px 1px;
+  border: none;
+  border-radius: 7px;
+  background-color: transparent;
+  color: %token-secondary-text;
+}
+
+#playlist_header QTabBar::tab:hover {
+  background-color: %token-hover;
+  color: %token-primary-text;
+}
+
+#playlist_header QTabBar::tab:selected {
+  background-color: %token-press;
+  color: %token-primary-text;
+}
+
+#playlist_header QToolButton {
+  border: none;
+  border-radius: 8px;
+  padding: 5px;
+  background-color: transparent;
+}
+
+#playlist_header QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#playlist_header QToolButton::menu-indicator {
+  image: none;
+}
+
+#playlist_header QLineEdit {
+  min-height: 24px;
+  border: none;
+  border-radius: 8px;
+  background-color: %token-field;
+}
+
+#playlist_summary {
+  color: %token-muted-text;
+}
