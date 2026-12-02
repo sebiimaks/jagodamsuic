@@ -545,6 +545,7 @@ MainWindow::MainWindow(Application *app,
     ui_->action_toggle_show_sidebar->setChecked(visible);
     ToggleSidebar(visible);
   });
+  QObject::connect(ui_->tabs, &SidebarWidget::DrawerFloatingChanged, this, &MainWindow::DrawerFloatingChanged);
 
   QToolButton *rail_settings_button = ui_->tabs->AddRailButton(IconLoader::Load(u"symbolic-settings"_s), tr("Settings"));
   QObject::connect(rail_settings_button, &QToolButton::clicked, ui_->action_settings, &QAction::trigger);
@@ -1556,7 +1557,10 @@ void MainWindow::SaveSettings() {
 
   Settings s;
   s.beginGroup(MainWindowSettings::kSettingsGroup);
-  s.setValue(MainWindowSettings::kShowSidebar, ui_->action_toggle_show_sidebar->isChecked());
+  // The action is for the floating drawer in a narrow window, the setting is for the drawer next to the rail.
+  if (!ui_->tabs->drawer_floating()) {
+    s.setValue(MainWindowSettings::kShowSidebar, ui_->action_toggle_show_sidebar->isChecked());
+  }
   s.setValue(MainWindowSettings::kSearchForCoverAuto, album_cover_choice_controller_->search_cover_auto_action()->isChecked());
   s.endGroup();
 
@@ -1904,10 +1908,27 @@ void MainWindow::ShowNowPlaying() {
 
 void MainWindow::ToggleSidebar(const bool checked) {
 
+  // In a narrow window the drawer opens over the playlist, the splitter keeps only the rail, and the setting is for the drawer next to the rail.
+  if (ui_->tabs->drawer_floating()) {
+    ui_->tabs->SetDrawerVisible(checked);
+    return;
+  }
+
+  ShowDockedDrawer(checked);
+
+  Settings s;
+  s.beginGroup(MainWindowSettings::kSettingsGroup);
+  s.setValue(MainWindowSettings::kShowSidebar, checked);
+  s.endGroup();
+
+}
+
+void MainWindow::ShowDockedDrawer(const bool visible) {
+
   // The rail stays, only the drawer next to it is hidden, and the playlist gets its room.
   const QList<int> sizes = ui_->splitter->sizes();
   const int total_width = sizes.value(0) + sizes.value(1);
-  if (checked) {
+  if (visible) {
     ui_->sidebar_layout->setMaximumWidth(QWIDGETSIZE_MAX);
     ui_->tabs->SetDrawerVisible(true);
     const int expanded_width = ui_->tabs->expanded_width();
@@ -1924,13 +1945,27 @@ void MainWindow::ToggleSidebar(const bool checked) {
     }
   }
   if (ui_->splitter->count() > 1 && ui_->splitter->handle(1)) {
-    ui_->splitter->handle(1)->setEnabled(checked);
+    ui_->splitter->handle(1)->setEnabled(visible);
   }
 
-  Settings s;
-  s.beginGroup(MainWindowSettings::kSettingsGroup);
-  s.setValue(MainWindowSettings::kShowSidebar, checked);
-  s.endGroup();
+}
+
+void MainWindow::DrawerFloatingChanged(const bool floating) {
+
+  if (floating) {
+    // The drawer opens over the playlist now, so the splitter only keeps the rail.
+    ShowDockedDrawer(false);
+    ui_->action_toggle_show_sidebar->setChecked(false);
+  }
+  else {
+    // Back next to the rail, as the setting has it.
+    Settings s;
+    s.beginGroup(MainWindowSettings::kSettingsGroup);
+    const bool show_sidebar = s.value(MainWindowSettings::kShowSidebar, MainWindowSettings::kDefaultShowSidebar).toBool();
+    s.endGroup();
+    ui_->action_toggle_show_sidebar->setChecked(show_sidebar);
+    ToggleSidebar(show_sidebar);
+  }
 
 }
 
@@ -1953,8 +1988,12 @@ void MainWindow::SaveGeometry() {
   s.setValue(MainWindowSettings::kMinimized, isMinimized());
   s.setValue(MainWindowSettings::kHidden, isHidden());
   s.setValue(MainWindowSettings::kGeometry, saveGeometry());
-  s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
-  const int sidebar_width = ui_->action_toggle_show_sidebar->isChecked() ? ui_->splitter->sizes().value(0) : ui_->tabs->expanded_width();
+  // While the drawer floats over the playlist in a narrow window, the splitter only has the rail, so the state with the drawer next to the rail is kept.
+  const bool drawer_floating = ui_->tabs->drawer_floating();
+  if (!drawer_floating) {
+    s.setValue(MainWindowSettings::kSplitterState, ui_->splitter->saveState());
+  }
+  const int sidebar_width = ui_->action_toggle_show_sidebar->isChecked() && !drawer_floating ? ui_->splitter->sizes().value(0) : ui_->tabs->expanded_width();
   if (sidebar_width > NavigationRail::kWidth) {
     s.setValue(MainWindowSettings::kSidebarWidth, sidebar_width);
   }

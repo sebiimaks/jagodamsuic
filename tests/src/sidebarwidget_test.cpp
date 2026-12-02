@@ -25,6 +25,8 @@
 
 #include <QWidget>
 #include <QLabel>
+#include <QHBoxLayout>
+#include <QTest>
 #include <QString>
 #include <QIcon>
 #include <QRect>
@@ -278,6 +280,54 @@ TEST_F(SidebarWidgetTest, HiddenTabsDontCountForTheGroups) {
   sidebar.SetTabVisible(tidal, false);
   EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar.IndexOfTab(qobuz)).height());
   EXPECT_EQ(2 * NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->sizeHint().height());
+
+}
+
+// In a narrow window the drawer floats over the playlist next to the rail, so the playlist keeps its width, a click next to it asks to hide it, and in a wide window it's next to the rail again.
+TEST_F(SidebarWidgetTest, DrawerFloatsInNarrowWindows) {
+
+  QWidget window;
+  QHBoxLayout *layout = new QHBoxLayout(&window);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+  SidebarWidget *sidebar = new SidebarWidget(&window);
+  sidebar->AddTab(new QLabel(u"Collection"_s), u"collection"_s, IconLoader::Load(u"symbolic-collection"_s), u"Collection"_s);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  QWidget *playlist = new QWidget(&window);
+  layout->addWidget(sidebar);
+  layout->addWidget(playlist, 1);
+  // Like the main window, which hides and shows the drawer when it's asked.
+  QObject::connect(sidebar, &SidebarWidget::DrawerToggleRequested, sidebar, &SidebarWidget::SetDrawerVisible);
+  QSignalSpy floating_spy(sidebar, &SidebarWidget::DrawerFloatingChanged);
+
+  window.resize(SidebarWidget::kFloatingDrawerWindowWidth - 200, 600);
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+
+  ASSERT_TRUE(sidebar->drawer_floating());
+  EXPECT_EQ(1, floating_spy.count());
+  QWidget *drawer = window.findChild<QWidget*>(u"sidebar_drawer"_s);
+  ASSERT_NE(nullptr, drawer);
+  EXPECT_EQ(&window, drawer->parentWidget());
+  EXPECT_FALSE(drawer->isVisible());
+  // The layout gives the playlist the room of the drawer.
+  ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return sidebar->width() == NavigationRail::kWidth; }, 5000)) << sidebar->width();
+
+  sidebar->SetDrawerVisible(true);
+  EXPECT_TRUE(drawer->isVisible());
+  EXPECT_EQ(sidebar->mapTo(&window, QPoint(NavigationRail::kWidth, 0)), drawer->geometry().topLeft());
+  EXPECT_EQ(sidebar->height(), drawer->height());
+  EXPECT_LT(drawer->geometry().right(), window.width() - 1);
+
+  QSignalSpy toggle_spy(sidebar, &SidebarWidget::DrawerToggleRequested);
+  QTest::mouseClick(playlist, Qt::LeftButton, Qt::NoModifier, QPoint(playlist->width() - 10, playlist->height() / 2));
+  EXPECT_EQ(1, toggle_spy.count());
+  EXPECT_FALSE(drawer->isVisible());
+
+  window.resize(SidebarWidget::kFloatingDrawerWindowWidth + 200, 600);
+  ASSERT_TRUE(QTest::qWaitFor([sidebar]() { return !sidebar->drawer_floating(); }, 5000));
+  EXPECT_EQ(2, floating_spy.count());
+  EXPECT_EQ(sidebar, drawer->parentWidget());
 
 }
 

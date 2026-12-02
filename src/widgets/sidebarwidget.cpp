@@ -21,8 +21,10 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <utility>
 
+#include <QApplication>
 #include <QWidget>
 #include <QMultiMap>
 #include <QString>
@@ -36,6 +38,11 @@
 #include <QStackedWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <QPoint>
+#include <QStyle>
+#include <QEvent>
+#include <QShowEvent>
+#include <QResizeEvent>
 
 #include "core/settings.h"
 #include "core/iconloader.h"
@@ -51,6 +58,10 @@ namespace {
 constexpr int kHeaderHeight = 44;
 constexpr int kHeaderIconSize = 16;
 constexpr int kRailButtonSize = 40;
+constexpr int kDefaultDrawerWidth = 288;
+constexpr int kMinimumFloatingDrawerWidth = 220;
+// The part of the playlist a floating drawer leaves free, to click next to it.
+constexpr int kFloatingDrawerPlaylistMargin = 96;
 }  // namespace
 
 SidebarWidget::SidebarWidget(QWidget *parent)
@@ -63,7 +74,9 @@ SidebarWidget::SidebarWidget(QWidget *parent)
       title_(new QLabel(this)),
       button_hide_(new QToolButton(this)),
       stack_(new QStackedWidget(this)),
+      main_layout_(new QHBoxLayout(this)),
       drawer_visible_(true),
+      drawer_floating_(false),
       expanded_width_(0) {
 
   // The rail, with the buttons at the bottom.
@@ -106,11 +119,10 @@ SidebarWidget::SidebarWidget(QWidget *parent)
   drawer_layout_->addWidget(header);
   drawer_layout_->addWidget(stack_, 1);
 
-  QHBoxLayout *main_layout = new QHBoxLayout(this);
-  main_layout->setContentsMargins(0, 0, 0, 0);
-  main_layout->setSpacing(0);
-  main_layout->addWidget(rail_column_);
-  main_layout->addWidget(drawer_, 1);
+  main_layout_->setContentsMargins(0, 0, 0, 0);
+  main_layout_->setSpacing(0);
+  main_layout_->addWidget(rail_column_);
+  main_layout_->addWidget(drawer_, 1);
 
   QObject::connect(rail_, &QTabBar::currentChanged, this, &SidebarWidget::RailCurrentChanged);
   QObject::connect(rail_, &QTabBar::tabBarClicked, this, &SidebarWidget::RailTabClicked);
@@ -307,6 +319,22 @@ void SidebarWidget::ReloadSettings() {
 
 void SidebarWidget::SetDrawerVisible(const bool visible) {
 
+  if (drawer_floating_) {
+    drawer_visible_ = visible;
+    if (visible) {
+      UpdateFloatingDrawerGeometry();
+      drawer_->raise();
+      drawer_->show();
+      // A click next to the drawer hides it.
+      qApp->installEventFilter(this);
+    }
+    else {
+      qApp->removeEventFilter(this);
+      drawer_->hide();
+    }
+    return;
+  }
+
   if (!visible && drawer_visible_ && drawer_->isVisible()) {
     expanded_width_ = width();
   }
@@ -316,6 +344,105 @@ void SidebarWidget::SetDrawerVisible(const bool visible) {
 
   // Without the drawer the sidebar is only as wide as the rail.
   setMaximumWidth(visible ? QWIDGETSIZE_MAX : NavigationRail::kWidth);
+
+}
+
+void SidebarWidget::showEvent(QShowEvent *e) {
+
+  QWidget::showEvent(e);
+
+  // The width of the window decides whether the drawer floats.
+  QWidget *top_window = window();
+  if (top_window != this && top_window != filtered_window_.data()) {
+    if (filtered_window_) filtered_window_->removeEventFilter(this);
+    filtered_window_ = top_window;
+    filtered_window_->installEventFilter(this);
+  }
+  UpdateDrawerFloating();
+
+}
+
+void SidebarWidget::resizeEvent(QResizeEvent *e) {
+
+  QWidget::resizeEvent(e);
+  UpdateFloatingDrawerGeometry();
+
+}
+
+bool SidebarWidget::eventFilter(QObject *object, QEvent *event) {
+
+  if (object == filtered_window_.data() && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest)) {
+    UpdateDrawerFloating();
+    UpdateFloatingDrawerGeometry();
+  }
+  else if (drawer_floating_ && drawer_visible_ && event->type() == QEvent::MouseButtonPress) {
+    // A click in the window next to the floating drawer hides it, clicks in the drawer, in the rail and in other windows, like menus, don't.
+    const QWidget *widget = qobject_cast<QWidget*>(object);
+    if (widget && widget->window() == filtered_window_.data() && !IsInDrawerOrRail(widget)) {
+      Q_EMIT DrawerToggleRequested(false);
+    }
+  }
+
+  return QWidget::eventFilter(object, event);
+
+}
+
+void SidebarWidget::UpdateDrawerFloating() {
+
+  if (!filtered_window_ || !isVisible()) return;
+  SetDrawerFloating(filtered_window_->width() < kFloatingDrawerWindowWidth);
+
+}
+
+void SidebarWidget::SetDrawerFloating(const bool floating) {
+
+  if (floating == drawer_floating_) return;
+
+  if (floating) {
+    if (drawer_visible_ && drawer_->isVisible()) {
+      expanded_width_ = width();
+    }
+    // The drawer is a child of the window now, so it can be over the playlist.
+    main_layout_->removeWidget(drawer_);
+    drawer_->setParent(filtered_window_.data());
+  }
+  else {
+    qApp->removeEventFilter(this);
+    drawer_->hide();
+    drawer_->setParent(this);
+    main_layout_->addWidget(drawer_, 1);
+  }
+
+  drawer_floating_ = floating;
+  drawer_visible_ = false;
+  drawer_->hide();
+  setMaximumWidth(NavigationRail::kWidth);
+
+  // The floating drawer has a line at its edge, it's over the playlist.
+  drawer_->setProperty("floating", floating);
+  drawer_->style()->unpolish(drawer_);
+  drawer_->style()->polish(drawer_);
+
+  Q_EMIT DrawerFloatingChanged(floating);
+
+}
+
+void SidebarWidget::UpdateFloatingDrawerGeometry() {
+
+  if (!drawer_floating_ || !filtered_window_) return;
+
+  // Next to the rail, as high as the sidebar, as wide as the drawer was next to the rail, while it leaves some of the playlist.
+  const QPoint top_left = mapTo(filtered_window_.data(), QPoint(NavigationRail::kWidth, 0));
+  const int preferred_width = expanded_width_ > NavigationRail::kWidth ? expanded_width_ - NavigationRail::kWidth : kDefaultDrawerWidth;
+  const int available_width = filtered_window_->width() - top_left.x() - kFloatingDrawerPlaylistMargin;
+  const int drawer_width = std::max(kMinimumFloatingDrawerWidth, std::min(preferred_width, available_width));
+  drawer_->setGeometry(top_left.x(), top_left.y(), drawer_width, height());
+
+}
+
+bool SidebarWidget::IsInDrawerOrRail(const QWidget *widget) const {
+
+  return widget == drawer_ || drawer_->isAncestorOf(widget) || widget == rail_column_ || rail_column_->isAncestorOf(widget);
 
 }
 

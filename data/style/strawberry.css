@@ -91,6 +91,11 @@ QAbstractItemView {
   background-color: %token-side;
 }
 
+/* In a narrow window the drawer floats over the playlist. */
+#sidebar_drawer[floating="true"] {
+  border-right: 1px solid %token-line;
+}
+
 #sidebar_hide_button {
   border: none;
   border-radius: 7px;

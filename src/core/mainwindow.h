@@ -259,6 +259,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void SetMenuBarVisible(const bool visible);
   void ShowAppMenu();
   void ToggleSidebar(const bool checked);
+  void DrawerFloatingChanged(const bool floating);
   void ToggleSearchCoverAuto(const bool checked);
   void SaveGeometry();
 
@@ -306,6 +307,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
 
  private:
   void SaveSettings();
+  // Shows or hides the drawer next to the rail, the splitter gets the width of the sidebar.
+  void ShowDockedDrawer(const bool visible);
   void SetupAppMenu(const bool show_menu_bar);
 
   static void ApplyAddBehaviour(const BehaviourSettings::AddBehaviour b, MimeData *mimedata);

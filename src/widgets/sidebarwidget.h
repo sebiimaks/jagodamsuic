@@ -26,18 +26,24 @@
 
 #include <QWidget>
 #include <QHash>
+#include <QPointer>
 #include <QString>
 #include <QIcon>
 
 class QLabel;
 class QToolButton;
 class QStackedWidget;
+class QHBoxLayout;
 class QVBoxLayout;
+class QEvent;
+class QShowEvent;
+class QResizeEvent;
 class FancyTabData;
 class NavigationRail;
 
 // The sidebar of the main window: a navigation rail of icons, and a drawer next to it with the page of the current tab.
 // Clicking the current tab again asks to hide the drawer, so only the rail is left.
+// In a narrow window the drawer floats over the playlist next to the rail, so the playlist keeps its width.
 // It has the functions MainWindow used with the sidebar with tabs it replaced, and the same settings for the order of the tabs.
 class SidebarWidget : public QWidget {
   Q_OBJECT
@@ -52,6 +58,8 @@ class SidebarWidget : public QWidget {
   };
 
   static const char *kCurrentTab;
+  // The drawer floats in windows narrower than this.
+  static constexpr int kFloatingDrawerWindowWidth = 980;
 
   void AddTab(QWidget *widget_view, const QString &name, const QIcon &icon, const QString &label, const TabGroup group = TabGroup::Library);
   bool EnableTab(QWidget *widget_view);
@@ -76,6 +84,7 @@ class SidebarWidget : public QWidget {
 
   void SetDrawerVisible(const bool visible);
   bool drawer_visible() const { return drawer_visible_; }
+  bool drawer_floating() const { return drawer_floating_; }
   // The width with the drawer from before it was hidden, to open it again at that width.
   int expanded_width() const { return expanded_width_; }
   void set_expanded_width(const int width) { expanded_width_ = width; }
@@ -85,7 +94,15 @@ class SidebarWidget : public QWidget {
  Q_SIGNALS:
   void CurrentTabChanged(const int index);
   // The current tab was clicked, or another tab while the drawer is hidden, so the drawer should be hidden or shown.
+  // A floating drawer also asks to be hidden on a click next to it.
   void DrawerToggleRequested(const bool visible);
+  // The drawer started or stopped floating over the playlist, it's hidden then.
+  void DrawerFloatingChanged(const bool floating);
+
+ protected:
+  void showEvent(QShowEvent *e) override;
+  void resizeEvent(QResizeEvent *e) override;
+  bool eventFilter(QObject *object, QEvent *event) override;
 
  private Q_SLOTS:
   void RailCurrentChanged(const int index);
@@ -93,6 +110,10 @@ class SidebarWidget : public QWidget {
 
  private:
   int InsertTab(const int preferred_index, FancyTabData *tab);
+  void UpdateDrawerFloating();
+  void SetDrawerFloating(const bool floating);
+  void UpdateFloatingDrawerGeometry();
+  bool IsInDrawerOrRail(const QWidget *widget) const;
 
   NavigationRail *rail_;
   QWidget *rail_column_;
@@ -102,7 +123,10 @@ class SidebarWidget : public QWidget {
   QLabel *title_;
   QToolButton *button_hide_;
   QStackedWidget *stack_;
+  QHBoxLayout *main_layout_;
+  QPointer<QWidget> filtered_window_;
   bool drawer_visible_;
+  bool drawer_floating_;
   int expanded_width_;
 
   QHash<QWidget*, FancyTabData*> tabs_;
