@@ -62,7 +62,6 @@ constexpr char kShowTrayIcon[] = "show_tray_icon";
 constexpr char kTrayIconProgress[] = "trayicon_progress";
 constexpr char kTaskbarProgress[] = "taskbar_progress";
 constexpr char kResumePlayback[] = "resume_playback";
-constexpr char kPlayingWidget[] = "playing_widget";
 constexpr char kStartupBehaviour[] = "startup_behaviour";
 constexpr char kLanguage[] = "language";
 constexpr char kMenuPlayMode[] = "menu_playmode";
