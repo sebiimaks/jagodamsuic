@@ -126,7 +126,8 @@
 #include "organize/organizedialog.h"
 #include "widgets/sidebarwidget.h"
 #include "widgets/navigationrail.h"
-#include "widgets/playingwidget.h"
+#include "widgets/nowplayingstrip.h"
+#include "widgets/playpausebutton.h"
 #include "widgets/volumeslider.h"
 #include "widgets/multiloadingindicator.h"
 #include "widgets/trackslider.h"
@@ -450,7 +451,6 @@ MainWindow::MainWindow(Application *app,
       track_slider_timer_(new QTimer(this)),
       metadata_queue_timer_(new QTimer(this)),
       keep_running_(false),
-      playing_widget_(true),
 #ifdef HAVE_DBUS
       taskbar_progress_(false),
 #endif
@@ -491,7 +491,7 @@ MainWindow::MainWindow(Application *app,
 
   ui_->multi_loading_indicator->SetTaskManager(app_->task_manager());
   context_view_->Init(collection_view_->view(), album_cover_choice_controller_, app_->player(), app_->lyrics_providers());
-  ui_->widget_playing->Init(album_cover_choice_controller_);
+  ui_->now_playing->Init(album_cover_choice_controller_);
 
   // Initialize the search widget
   StyleHelper::setBaseColor(palette().color(QPalette::Highlight).darker());
@@ -524,8 +524,6 @@ MainWindow::MainWindow(Application *app,
   ui_->tabs->AddTab(jellyfin_view_, u"jellyfin"_s, IconLoader::Load(u"jellyfin"_s, true, 0, 32), tr("Jellyfin"), SidebarWidget::TabGroup::Streaming);
 #endif
 
-  // Add the playing widget below the page in the drawer
-  ui_->tabs->AddBottomWidget(ui_->widget_playing);
   ui_->tabs->LoadSettings(QLatin1String(MainWindowSettings::kSettingsGroup));
 
   // The rail shows the number of queued tracks on the queue tab.
@@ -597,11 +595,11 @@ MainWindow::MainWindow(Application *app,
 
   ui_->action_open_file->setIcon(IconLoader::Load(u"document-open"_s));
   ui_->action_open_cd->setIcon(IconLoader::Load(u"media-optical"_s));
-  ui_->action_previous_track->setIcon(IconLoader::Load(u"media-skip-backward"_s));
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
-  ui_->action_stop->setIcon(IconLoader::Load(u"media-playback-stop"_s));
-  ui_->action_stop_after_this_track->setIcon(IconLoader::Load(u"media-playback-stop"_s));
-  ui_->action_next_track->setIcon(IconLoader::Load(u"media-skip-forward"_s));
+  ui_->action_previous_track->setIcon(IconLoader::Load(u"symbolic-previous"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
+  ui_->action_stop->setIcon(IconLoader::Load(u"symbolic-stop"_s));
+  ui_->action_stop_after_this_track->setIcon(IconLoader::Load(u"symbolic-stop"_s));
+  ui_->action_next_track->setIcon(IconLoader::Load(u"symbolic-next"_s));
   ui_->action_quit->setIcon(IconLoader::Load(u"application-exit"_s));
 
   // Playlist
@@ -635,13 +633,13 @@ MainWindow::MainWindow(Application *app,
   ui_->action_stop_collection_scan->setIcon(IconLoader::Load(u"dialog-error"_s));
   ui_->action_settings->setIcon(IconLoader::Load(u"configure"_s));
   ui_->action_console->setIcon(IconLoader::Load(u"keyboard"_s));
-  ui_->action_toggle_show_sidebar->setIcon(IconLoader::Load(u"view-choose"_s));
+  ui_->action_toggle_show_sidebar->setIcon(IconLoader::Load(u"symbolic-panel"_s));
   ui_->action_auto_complete_tags->setIcon(IconLoader::Load(u"musicbrainz"_s));
 
   // Scrobble
 
   ui_->action_toggle_scrobbling->setIcon(IconLoader::Load(u"scrobble-disabled"_s));
-  ui_->action_love->setIcon(IconLoader::Load(u"love"_s));
+  ui_->action_love->setIcon(IconLoader::Load(u"symbolic-love"_s));
 
   // File view connections
   QObject::connect(file_view_, &FileView::AddToPlaylist, this, &MainWindow::AddToPlaylist);
@@ -740,6 +738,8 @@ MainWindow::MainWindow(Application *app,
   stop_menu->addAction(ui_->action_stop);
   stop_menu->addAction(ui_->action_stop_after_this_track);
   ui_->stop_button->setMenu(stop_menu);
+  ui_->pause_play_button->setMenu(stop_menu);
+  ui_->stop_button->hide();
 
   // Player connections
   QObject::connect(ui_->volume, &VolumeSlider::valueChanged, &*app_->player(), &Player::SetVolumeFromSlider);
@@ -1032,9 +1032,6 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(globalshortcuts_manager_, &GlobalShortcutsManager::Love, &*app_->scrobbler(), &AudioScrobbler::Love);
 #endif
 
-  // Fancy tabs
-  QObject::connect(ui_->tabs, &SidebarWidget::CurrentTabChanged, this, &MainWindow::TabSwitched);
-
   // Context
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, context_view_, &ContextView::SongChanged);
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongMetadataChanged, context_view_, &ContextView::SongChanged);
@@ -1046,7 +1043,6 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(&*app_->player(), &Player::Error, context_view_, &ContextView::Error);
   QObject::connect(this, &MainWindow::AlbumCoverReady, context_view_, &ContextView::AlbumCoverLoaded);
   QObject::connect(this, &MainWindow::SearchCoverInProgress, context_view_->album_widget(), &ContextAlbum::SearchCoverInProgress);
-  QObject::connect(context_view_, &ContextView::AlbumEnabledChanged, this, &MainWindow::TabSwitched);
   QObject::connect(context_view_, &ContextView::SaveLyrics, &*app_->collection(), &CollectionManager::SaveLyrics);
   QObject::connect(context_view_, &ContextView::EditLyrics, this, &MainWindow::EditSongLyrics);
 
@@ -1075,20 +1071,16 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(ui_->track_slider->waveform_proxy_style(), &WaveformProxyStyle::WaveformShow, &*app_->waveform_controller(), &WaveformController::SetEnabled);
 #endif
 
-  // Playing widget
-  qLog(Debug) << "Creating playing widget";
-  ui_->widget_playing->set_ideal_height(ui_->status_bar->sizeHint().height() + ui_->player_controls->sizeHint().height());
-  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, ui_->widget_playing, &PlayingWidget::SongChanged);
-  QObject::connect(&*app_->player(), &Player::PlaylistFinished, ui_->widget_playing, &PlayingWidget::Stopped);
-  QObject::connect(&*app_->player(), &Player::Playing, ui_->widget_playing, &PlayingWidget::Playing);
-  QObject::connect(&*app_->player(), &Player::Stopped, ui_->widget_playing, &PlayingWidget::Stopped);
-  QObject::connect(&*app_->player(), &Player::Error, ui_->widget_playing, &PlayingWidget::Error);
-  QObject::connect(ui_->widget_playing, &PlayingWidget::ShowAboveStatusBarChanged, this, &MainWindow::PlayingWidgetPositionChanged);
-  QObject::connect(this, &MainWindow::AlbumCoverReady, ui_->widget_playing, &PlayingWidget::AlbumCoverLoaded);
-  QObject::connect(this, &MainWindow::SearchCoverInProgress, ui_->widget_playing, &PlayingWidget::SearchCoverInProgress);
+  // The song in the playing bar, with its cover and the format of the file.
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, ui_->now_playing, &NowPlayingStrip::SongChanged);
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongMetadataChanged, ui_->now_playing, &NowPlayingStrip::SongChanged);
+  QObject::connect(&*app_->player(), &Player::PlaylistFinished, ui_->now_playing, &NowPlayingStrip::Stopped);
+  QObject::connect(&*app_->player(), &Player::Stopped, ui_->now_playing, &NowPlayingStrip::Stopped);
+  QObject::connect(this, &MainWindow::AlbumCoverReady, ui_->now_playing, &NowPlayingStrip::AlbumCoverLoaded);
+  QObject::connect(this, &MainWindow::SearchCoverInProgress, ui_->now_playing, &NowPlayingStrip::SearchCoverInProgress);
+  QObject::connect(ui_->now_playing, &NowPlayingStrip::FormatBadgeClicked, this, &MainWindow::ShowNowPlaying);
 
   QObject::connect(ui_->action_console, &QAction::triggered, this, &MainWindow::ShowConsole);
-  PlayingWidgetPositionChanged(ui_->widget_playing->show_above_status_bar());
 
   // Load theme
   // We need to save the default/system palette now, before loading user preferred theme (which will override it), to be able to restore it later
@@ -1142,8 +1134,6 @@ MainWindow::MainWindow(Application *app,
   }
 
   ui_->tabs->setCurrentIndex(settings.value(SidebarWidget::kCurrentTab, 1).toInt());
-
-  TabSwitched();
 
   file_view_->SetPath(settings.value(MainWindowSettings::kFilePath, QDir::homePath()).toString());
 
@@ -1207,7 +1197,6 @@ MainWindow::MainWindow(Application *app,
   if (!show_sidebar) {
     ToggleSidebar(false);
   }
-  TabSwitched();
 
   QShortcut *close_window_shortcut = new QShortcut(this);
   close_window_shortcut->setKey(Qt::CTRL | Qt::SHIFT | Qt::Key_W);
@@ -1313,12 +1302,10 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(BehaviourSettings::kSettingsGroup);
   keep_running_ = keeprunning_available && s.value(BehaviourSettings::kKeepRunning, BehaviourSettings::kDefaultKeepRunning).toBool();
-  playing_widget_ = s.value(BehaviourSettings::kPlayingWidget, BehaviourSettings::kDefaultPlayingWidget).toBool();
   bool trayicon_progress = s.value(BehaviourSettings::kTrayIconProgress, BehaviourSettings::kDefaultTrayIconProgress).toBool();
 #ifdef HAVE_DBUS
   const bool taskbar_progress = s.value(BehaviourSettings::kTaskbarProgress, BehaviourSettings::kDefaultTaskbarProgress).toBool();
 #endif
-  if (playing_widget_ != ui_->widget_playing->IsEnabled()) TabSwitched();
   doubleclick_addmode_ = static_cast<BehaviourSettings::AddBehaviour>(s.value(BehaviourSettings::kDoubleClickAddMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickAddMode)).toInt());
   doubleclick_playmode_ = static_cast<BehaviourSettings::PlayBehaviour>(s.value(BehaviourSettings::kDoubleClickPlayMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickPlayMode)).toInt());
   doubleclick_playlist_addmode_ = static_cast<BehaviourSettings::PlaylistAddBehaviour>(s.value(BehaviourSettings::kDoubleClickPlaylistAddMode, static_cast<int>(BehaviourSettings::kDefaultDoubleClickPlaylistAddMode)).toInt());
@@ -1637,7 +1624,7 @@ void MainWindow::MediaStopped() {
 
   ui_->action_stop->setEnabled(false);
   ui_->action_stop_after_this_track->setEnabled(false);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
   ui_->action_play_pause->setText(tr("Play"));
 
   ui_->action_play_pause->setEnabled(true);
@@ -1674,7 +1661,7 @@ void MainWindow::MediaPaused() {
 
   ui_->action_stop->setEnabled(true);
   ui_->action_stop_after_this_track->setEnabled(true);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-start"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-play"_s));
   ui_->action_play_pause->setText(tr("Play"));
 
   ui_->action_play_pause->setEnabled(true);
@@ -1694,7 +1681,7 @@ void MainWindow::MediaPlaying() {
 
   ui_->action_stop->setEnabled(true);
   ui_->action_stop_after_this_track->setEnabled(true);
-  ui_->action_play_pause->setIcon(IconLoader::Load(u"media-playback-pause"_s));
+  ui_->action_play_pause->setIcon(IconLoader::Load(u"symbolic-pause"_s));
   ui_->action_play_pause->setText(tr("Pause"));
 
   bool enable_play_pause(false);
@@ -1794,13 +1781,13 @@ void MainWindow::TrackSkipped(PlaylistItemPtr item) {
 
 }
 
-void MainWindow::TabSwitched() {
+void MainWindow::ShowNowPlaying() {
 
-  if (playing_widget_ && ui_->action_toggle_show_sidebar->isChecked() && (ui_->tabs->currentIndex() != ui_->tabs->IndexOfTab(context_view_) || !context_view_->album_enabled())) {
-    ui_->widget_playing->SetEnabled();
-  }
-  else {
-    ui_->widget_playing->SetDisabled();
+  // The badge in the playing bar opens the "Now playing" page, which has the details of the song.
+  ui_->tabs->setCurrentIndex(ui_->tabs->IndexOfTab(context_view_));
+  if (!ui_->action_toggle_show_sidebar->isChecked()) {
+    ui_->action_toggle_show_sidebar->setChecked(true);
+    ToggleSidebar(true);
   }
 
 }
@@ -1828,8 +1815,6 @@ void MainWindow::ToggleSidebar(const bool checked) {
   if (ui_->splitter->count() > 1 && ui_->splitter->handle(1)) {
     ui_->splitter->handle(1)->setEnabled(checked);
   }
-
-  TabSwitched();
 
   Settings s;
   s.beginGroup(MainWindowSettings::kSettingsGroup);
@@ -3157,16 +3142,6 @@ void MainWindow::TaskCountChanged(const int count) {
   else {
     ui_->status_bar_stack->setCurrentWidget(ui_->multi_loading_indicator);
   }
-
-}
-
-void MainWindow::PlayingWidgetPositionChanged(const bool above_status_bar) {
-
-  if (above_status_bar) ui_->status_bar->setParent(ui_->centralWidget);
-  else ui_->status_bar->setParent(ui_->player_controls_container);
-
-  ui_->status_bar->parentWidget()->layout()->addWidget(ui_->status_bar);
-  ui_->status_bar->show();
 
 }
 

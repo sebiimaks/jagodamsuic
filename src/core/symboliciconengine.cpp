@@ -39,6 +39,8 @@
 #include <QSize>
 #include <QSizeF>
 
+#include "core/appearance.h"
+#include "core/themetokens.h"
 #include "symboliciconengine.h"
 
 using namespace Qt::Literals::StringLiterals;
@@ -342,7 +344,7 @@ const QHash<QString, IconPaths> &Icons() {
 
 }
 
-QColor ColorForMode(const QIcon::Mode mode) {
+QColor IconColor(const QIcon::Mode mode, const QIcon::State state, const SymbolicIconEngine::Style style) {
 
   const QPalette palette = QGuiApplication::palette();
   switch (mode) {
@@ -355,13 +357,24 @@ QColor ColorForMode(const QIcon::Mode mode) {
       break;
   }
 
+  if (style == SymbolicIconEngine::Style::Toggle) {
+    const ThemeTokens tokens = ThemeTokens::FromPalette(palette, Appearance::AccentColor());
+    return state == QIcon::On ? tokens.accent_text : tokens.text_muted;
+  }
+
   return palette.color(QPalette::Active, QPalette::WindowText);
 
 }
 
 }  // namespace
 
-SymbolicIconEngine::SymbolicIconEngine(const QString &name) : name_(name) {}
+SymbolicIconEngine::SymbolicIconEngine(const QString &name, const Style style) : name_(name), style_(style) {}
+
+QIcon SymbolicIconEngine::Icon(const QString &name, const Style style) {
+
+  return QIcon(new SymbolicIconEngine(name, style));
+
+}
 
 QStringList SymbolicIconEngine::IconNames() {
 
@@ -401,9 +414,7 @@ void SymbolicIconEngine::Draw(QPainter *painter, const QString &name, const QRec
 
 void SymbolicIconEngine::paint(QPainter *painter, const QRect &rect, const QIcon::Mode mode, const QIcon::State state) {
 
-  Q_UNUSED(state)
-
-  Draw(painter, name_, QRectF(rect), ColorForMode(mode));
+  Draw(painter, name_, QRectF(rect), IconColor(mode, state, style_));
 
 }
 
@@ -425,8 +436,6 @@ QPixmap SymbolicIconEngine::pixmap(const QSize &size, const QIcon::Mode mode, co
 
 QPixmap SymbolicIconEngine::scaledPixmap(const QSize &size, const QIcon::Mode mode, const QIcon::State state, const qreal scale) {
 
-  Q_UNUSED(state)
-
   const QSize pixel_size = (QSizeF(size) * scale).toSize();
   if (pixel_size.isEmpty()) return QPixmap();
 
@@ -435,7 +444,7 @@ QPixmap SymbolicIconEngine::scaledPixmap(const QSize &size, const QIcon::Mode mo
   icon_pixmap.setDevicePixelRatio(scale);
 
   QPainter painter(&icon_pixmap);
-  Draw(&painter, name_, QRectF(QPointF(0.0, 0.0), QSizeF(size)), ColorForMode(mode));
+  Draw(&painter, name_, QRectF(QPointF(0.0, 0.0), QSizeF(size)), IconColor(mode, state, style_));
   painter.end();
 
   return icon_pixmap;
@@ -450,7 +459,7 @@ QString SymbolicIconEngine::key() const {
 
 QIconEngine *SymbolicIconEngine::clone() const {
 
-  return new SymbolicIconEngine(name_);
+  return new SymbolicIconEngine(name_, style_);
 
 }
 

@@ -577,6 +577,7 @@ set(SOURCES
   src/utilities/xmlutils.cpp
   src/utilities/filemanagerutils.cpp
   src/utilities/coverutils.cpp
+  src/utilities/audioformatutils.cpp
   src/utilities/screenutils.cpp
   src/utilities/textencodingutils.cpp
   src/utilities/styleutils.cpp
@@ -845,7 +846,8 @@ set(SOURCES
   src/widgets/lineedit.cpp
   src/widgets/linetextedit.cpp
   src/widgets/multiloadingindicator.cpp
-  src/widgets/playingwidget.cpp
+  src/widgets/nowplayingstrip.cpp
+  src/widgets/playpausebutton.cpp
   src/widgets/renametablineedit.cpp
   src/widgets/sliderslider.cpp
   src/widgets/prettyslider.cpp
@@ -1156,7 +1158,8 @@ set(HEADERS
   src/widgets/lineedit.h
   src/widgets/linetextedit.h
   src/widgets/multiloadingindicator.h
-  src/widgets/playingwidget.h
+  src/widgets/nowplayingstrip.h
+  src/widgets/playpausebutton.h
   src/widgets/renametablineedit.h
   src/widgets/sliderslider.h
   src/widgets/prettyslider.h

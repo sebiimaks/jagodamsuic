@@ -111,7 +111,7 @@ constexpr int kDefaultBackgroundImageOpacityLevel = 40;
 
 constexpr int kDefaultIconSizeTabbarSmallMode = 32;
 constexpr int kDefaultIconSizeTabbarLargeMode = 40;
-constexpr int kDefaultIconSizePlayControlButtons = 32;
+constexpr int kDefaultIconSizePlayControlButtons = 18;
 constexpr int kDefaultIconSizePlaylistButtons = 20;
 constexpr int kDefaultIconSizeLeftPanelButtons = 22;
 constexpr int kDefaultIconSizeConfigureButtons = 20;

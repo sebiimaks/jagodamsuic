@@ -97,3 +97,36 @@ QAbstractItemView {
 #sidebar_hide_button:hover {
   background-color: %token-hover;
 }
+
+/* The playing bar along the bottom of the window. */
+#player_controls {
+  background-color: %token-rail;
+  border-top: 1px solid %token-line;
+}
+
+#player_controls QToolButton {
+  border: none;
+  border-radius: 8px;
+  padding: 4px;
+  background-color: transparent;
+}
+
+#player_controls QToolButton:hover {
+  background-color: %token-hover;
+}
+
+#player_controls QToolButton:pressed {
+  background-color: %token-press;
+}
+
+#player_controls QToolButton#format_badge {
+  border: 1px solid %token-track;
+  border-radius: 6px;
+  padding: 1px 6px;
+  color: %token-secondary-text;
+}
+
+#player_controls QToolButton#format_badge:hover {
+  background-color: %token-hover;
+  color: %token-primary-text;
+}

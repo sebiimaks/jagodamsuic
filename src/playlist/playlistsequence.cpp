@@ -26,15 +26,13 @@
 #include <QWidget>
 #include <QVariant>
 #include <QIcon>
-#include <QPixmap>
-#include <QPainter>
 #include <QMenu>
 #include <QSize>
 #include <QAction>
 #include <QActionGroup>
 #include <QToolButton>
 
-#include "core/iconloader.h"
+#include "core/symboliciconengine.h"
 #include "core/settings.h"
 #include "core/settingsprovider.h"
 #include "constants/playlistsettings.h"
@@ -62,8 +60,8 @@ PlaylistSequence::PlaylistSequence(QWidget *parent, SettingsProvider *settings)
   ui_->setupUi(this);
 
   // Icons
-  ui_->repeat->setIcon(AddDesaturatedIcon(IconLoader::Load(u"media-playlist-repeat"_s)));
-  ui_->shuffle->setIcon(AddDesaturatedIcon(IconLoader::Load(u"media-playlist-shuffle"_s)));
+  ui_->repeat->setIcon(SymbolicIconEngine::Icon(u"symbolic-repeat"_s, SymbolicIconEngine::Style::Toggle));
+  ui_->shuffle->setIcon(SymbolicIconEngine::Icon(u"symbolic-shuffle"_s, SymbolicIconEngine::Style::Toggle));
   const int base_icon_size = static_cast<int>(fontMetrics().height() * 1.2);
   ui_->repeat->setIconSize(QSize(base_icon_size, base_icon_size));
   ui_->shuffle->setIconSize(QSize(base_icon_size, base_icon_size));
@@ -131,40 +129,6 @@ void PlaylistSequence::ReloadSettings() {
   half_playing_time_s_ = s.value(PlaylistSettings::kScanHalfPlayingTimeS, PlaylistSettings::kDefaultScanHalfPlayingTimeS).toInt();
   percent_interest_song_ = s.value(PlaylistSettings::kScanPercentInterestSong, PlaylistSettings::kDefaultScanPercentInterestSong).toInt();
   s.endGroup();
-
-}
-
-QIcon PlaylistSequence::AddDesaturatedIcon(const QIcon &icon) {
-
-  const QList<QSize> icon_sizes = icon.availableSizes();
-  if (icon_sizes.isEmpty()) {
-    return icon;
-  }
-
-  QIcon new_icon;
-  for (const QSize &icon_size : icon_sizes) {
-    QPixmap on_pixmap(icon.pixmap(icon_size));
-    QPixmap off_pixmap(DesaturatedPixmap(on_pixmap));
-    new_icon.addPixmap(off_pixmap, QIcon::Normal, QIcon::Off);
-    new_icon.addPixmap(on_pixmap, QIcon::Normal, QIcon::On);
-  }
-
-  return new_icon;
-
-}
-
-QPixmap PlaylistSequence::DesaturatedPixmap(const QPixmap &pixmap) {
-
-  QPixmap ret(pixmap.size());
-  ret.setDevicePixelRatio(pixmap.devicePixelRatio());
-  ret.fill(Qt::transparent);
-
-  QPainter p(&ret);
-  p.setOpacity(0.5);
-  p.drawPixmap(0, 0, pixmap);
-  p.end();
-
-  return ret;
 
 }
 

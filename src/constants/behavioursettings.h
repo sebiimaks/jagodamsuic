@@ -79,7 +79,6 @@ constexpr bool kDefaultShowTrayIcon = true;
 constexpr bool kDefaultTrayIconProgress = false;
 constexpr bool kDefaultTaskbarProgress = true;
 constexpr bool kDefaultResumePlayback = false;
-constexpr bool kDefaultPlayingWidget = true;
 constexpr StartupBehaviour kDefaultStartupBehaviour = StartupBehaviour::Remember;
 constexpr PlayBehaviour kDefaultMenuPlayMode = PlayBehaviour::Never;
 constexpr PreviousBehaviour kDefaultMenuPreviousMode = PreviousBehaviour::DontRestart;

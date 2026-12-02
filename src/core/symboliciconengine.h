@@ -38,7 +38,15 @@ class QColor;
 // They're drawn in code, so they don't need Qt SVG, which isn't a dependency of the Debian package.
 class SymbolicIconEngine : public QIconEngine {
  public:
-  explicit SymbolicIconEngine(const QString &name);
+  // Toggle icons are for checkable buttons like shuffle and repeat: muted while off, in the accent color while on.
+  enum class Style {
+    Normal,
+    Toggle
+  };
+
+  explicit SymbolicIconEngine(const QString &name, const Style style = Style::Normal);
+
+  static QIcon Icon(const QString &name, const Style style = Style::Normal);
 
   // The icons drawn by this engine, their names start with "symbolic-".
   static QStringList IconNames();
@@ -58,6 +66,7 @@ class SymbolicIconEngine : public QIconEngine {
 
  private:
   QString name_;
+  Style style_;
 };
 
 #endif  // SYMBOLICICONENGINE_H

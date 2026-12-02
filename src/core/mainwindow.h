@@ -235,9 +235,6 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void AddStream();
   void AddStreamAccepted();
 
-  void PlayingWidgetPositionChanged(const bool above_status_bar);
-
-
   void ShowCoverManager();
   void ShowEqualizer();
 
@@ -255,7 +252,7 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   void OpenSettingsDialog();
   void OpenSettingsDialogAtPage(const SettingsDialog::Page page);
 
-  void TabSwitched();
+  void ShowNowPlaying();
   void ToggleSidebar(const bool checked);
   void ToggleSearchCoverAuto(const bool checked);
   void SaveGeometry();
@@ -431,7 +428,6 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QTimer *metadata_queue_timer_;
 
   bool keep_running_;
-  bool playing_widget_;
 #ifdef HAVE_DBUS
   bool taskbar_progress_;
 #endif
