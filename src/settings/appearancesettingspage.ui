@@ -147,55 +147,121 @@
     </widget>
    </item>
    <item>
-    <widget class="QGroupBox" name="groupbox_tabbar_colors">
+    <widget class="QGroupBox" name="groupbox_layout">
      <property name="title">
-      <string>Tabbar colors</string>
+      <string>Layout</string>
      </property>
-     <layout class="QVBoxLayout" name="layout_tabbar_colors">
+     <layout class="QVBoxLayout" name="layout_layout">
       <item>
-       <widget class="QRadioButton" name="tabbar_system_color">
-        <property name="text">
-         <string>&amp;Use the system default color</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QRadioButton" name="tabbar_custom_color">
-        <property name="text">
-         <string>Use custom color</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QCheckBox" name="tabbar_gradient">
-        <property name="text">
-         <string>Use gradient background</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <layout class="QHBoxLayout" name="layout_tabbar_color">
+       <layout class="QHBoxLayout" name="layout_accent_color">
         <item>
-         <widget class="QLabel" name="label_tabbar_color">
-          <property name="enabled">
-           <bool>true</bool>
-          </property>
+         <widget class="QLabel" name="label_accent_color">
           <property name="text">
-           <string>Select tabbar color:</string>
+           <string>Accent color:</string>
           </property>
          </widget>
         </item>
         <item>
-         <widget class="QPushButton" name="select_tabbar_color">
-          <property name="enabled">
-           <bool>false</bool>
+         <widget class="QPushButton" name="select_accent_color">
+          <property name="toolTip">
+           <string>The color of the play button, of the selected item in the navigation rail, and of shuffle and repeat when they are on</string>
           </property>
           <property name="text">
            <string notr="true"/>
           </property>
          </widget>
         </item>
+        <item>
+         <widget class="QPushButton" name="button_reset_accent_color">
+          <property name="text">
+           <string>Reset to default</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_accent_color">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
        </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="layout_row_density">
+        <item>
+         <widget class="QLabel" name="label_row_density">
+          <property name="text">
+           <string>Playlist rows:</string>
+          </property>
+          <property name="buddy">
+           <cstring>combobox_row_density</cstring>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="combobox_row_density">
+          <item>
+           <property name="text">
+            <string>Compact</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Regular</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>Comfortable</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item>
+         <spacer name="spacer_row_density">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="checkbox_show_menu_bar">
+        <property name="toolTip">
+         <string>Without the menu bar, the menu is in the navigation rail, and F10 opens it</string>
+        </property>
+        <property name="text">
+         <string>Show the menu bar</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="checkbox_show_format_badge">
+        <property name="text">
+         <string>Show the file format in the playing bar, like FLAC 24/96</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="checkbox_show_analyzer">
+        <property name="text">
+         <string>Show the analyzer in the playing bar</string>
+        </property>
+       </widget>
       </item>
      </layout>
     </widget>
@@ -550,28 +616,21 @@
      <layout class="QHBoxLayout" name="layout_groupbox_icon_sizes">
       <item>
        <layout class="QGridLayout" name="layout_icon_sizes">
-        <item row="3" column="0">
+        <item row="1" column="0">
          <widget class="QLabel" name="label_icon_size_playlist_buttons">
           <property name="text">
            <string>Playlist buttons</string>
           </property>
          </widget>
         </item>
-        <item row="1" column="0">
-         <widget class="QLabel" name="label_icon_size_tabbar_large_mode">
-          <property name="text">
-           <string>Tabbar large mode</string>
-          </property>
-         </widget>
-        </item>
-        <item row="2" column="0">
+        <item row="0" column="0">
          <widget class="QLabel" name="label_icon_size_play_control_buttons">
           <property name="text">
            <string>Play control buttons</string>
           </property>
          </widget>
         </item>
-        <item row="2" column="1">
+        <item row="0" column="1">
          <widget class="QSpinBox" name="spinbox_icon_size_play_control_buttons">
           <property name="minimum">
            <number>16</number>
@@ -581,7 +640,7 @@
           </property>
          </widget>
         </item>
-        <item row="4" column="1">
+        <item row="2" column="1">
          <widget class="QSpinBox" name="spinbox_icon_size_left_panel_buttons">
           <property name="minimum">
            <number>16</number>
@@ -591,14 +650,14 @@
           </property>
          </widget>
         </item>
-        <item row="5" column="0">
+        <item row="3" column="0">
          <widget class="QLabel" name="label_icon_size_configure_buttons">
           <property name="text">
            <string>Configure buttons</string>
           </property>
          </widget>
         </item>
-        <item row="3" column="1">
+        <item row="1" column="1">
          <widget class="QSpinBox" name="spinbox_icon_size_playlist_buttons">
           <property name="minimum">
            <number>16</number>
@@ -608,7 +667,7 @@
           </property>
          </widget>
         </item>
-        <item row="5" column="1">
+        <item row="3" column="1">
          <widget class="QSpinBox" name="spinbox_icon_size_configure_buttons">
           <property name="minimum">
            <number>16</number>
@@ -618,41 +677,13 @@
           </property>
          </widget>
         </item>
-        <item row="4" column="0">
+        <item row="2" column="0">
          <widget class="QLabel" name="label_icon_size_left_panel_buttons">
           <property name="text">
            <string>Files, playlists and queue buttons</string>
           </property>
          </widget>
-        </item>
-        <item row="1" column="1">
-         <widget class="QSpinBox" name="spinbox_icon_size_tabbar_large_mode">
-          <property name="minimum">
-           <number>16</number>
-          </property>
-          <property name="maximum">
-           <number>64</number>
-          </property>
-         </widget>
-        </item>
-        <item row="0" column="0">
-         <widget class="QLabel" name="label_icon_size_tabbar_small_mode">
-          <property name="text">
-           <string>Tabbar small mode</string>
-          </property>
-         </widget>
-        </item>
-        <item row="0" column="1">
-         <widget class="QSpinBox" name="spinbox_icon_size_tabbar_small_mode">
-          <property name="minimum">
-           <number>16</number>
-          </property>
-          <property name="maximum">
-           <number>64</number>
-          </property>
-         </widget>
-        </item>
-       </layout>
+        </item>       </layout>
       </item>
       <item>
        <spacer name="spacer_icon_sizes">
@@ -689,14 +720,17 @@
   <tabstop>combobox_style</tabstop>
   <tabstop>checkbox_dark_mode</tabstop>
   <tabstop>checkbox_system_icons</tabstop>
+  <tabstop>use_warm_color_set</tabstop>
   <tabstop>use_system_color_set</tabstop>
   <tabstop>use_custom_color_set</tabstop>
   <tabstop>button_dark_colors</tabstop>
   <tabstop>button_reset_colors</tabstop>
-  <tabstop>tabbar_system_color</tabstop>
-  <tabstop>tabbar_custom_color</tabstop>
-  <tabstop>tabbar_gradient</tabstop>
-  <tabstop>select_tabbar_color</tabstop>
+  <tabstop>select_accent_color</tabstop>
+  <tabstop>button_reset_accent_color</tabstop>
+  <tabstop>combobox_row_density</tabstop>
+  <tabstop>checkbox_show_menu_bar</tabstop>
+  <tabstop>checkbox_show_format_badge</tabstop>
+  <tabstop>checkbox_show_analyzer</tabstop>
   <tabstop>playlist_playing_song_color_system</tabstop>
   <tabstop>playlist_playing_song_color_custom</tabstop>
   <tabstop>select_playlist_playing_song_color</tabstop>
@@ -714,8 +748,6 @@
   <tabstop>checkbox_background_image_do_not_cut</tabstop>
   <tabstop>slider_background_image_blur</tabstop>
   <tabstop>slider_background_image_opacity</tabstop>
-  <tabstop>spinbox_icon_size_tabbar_small_mode</tabstop>
-  <tabstop>spinbox_icon_size_tabbar_large_mode</tabstop>
   <tabstop>spinbox_icon_size_play_control_buttons</tabstop>
   <tabstop>spinbox_icon_size_playlist_buttons</tabstop>
   <tabstop>spinbox_icon_size_left_panel_buttons</tabstop>

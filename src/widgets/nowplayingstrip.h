@@ -54,6 +54,9 @@ class NowPlayingStrip : public QWidget {
 
   void Init(AlbumCoverChoiceController *album_cover_choice_controller);
 
+  // The badge with the format of the file can be turned off in the settings.
+  void SetFormatBadgeEnabled(const bool enabled);
+
   QString title_text() const { return title_text_; }
   QString subtitle_text() const { return subtitle_text_; }
   QToolButton *format_badge() const { return badge_; }
@@ -94,6 +97,7 @@ class NowPlayingStrip : public QWidget {
   Song song_;
   bool playing_;
   bool searching_cover_;
+  bool format_badge_enabled_;
   QString title_text_;
   QString subtitle_text_;
   QImage cover_image_;

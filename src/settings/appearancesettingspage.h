@@ -63,8 +63,8 @@ class AppearanceSettingsPage : public SettingsPage {
   void SelectBackgroundImage();
   void BackgroundImageBlurLevelChanged(const int value);
   void BackgroundImageOpacityLevelChanged(const int percent);
-  void TabBarSystemColor(const bool checked);
-  void TabBarSelectBGColor();
+  void SelectAccentColor();
+  void ResetAccentColor();
   void PlaylistPlayingSongColorSystem(const bool checked);
   void PlaylistPlayingSongSelectColor();
 
@@ -93,6 +93,8 @@ class AppearanceSettingsPage : public SettingsPage {
   bool DarkModeAvailable(const QString &style_name) const;
   // Human-readable label for a palette color role.
   static QString ColorRoleLabel(const QPalette::ColorRole role);
+  // A native menu bar, like the one of macOS, is always shown.
+  bool MenuBarIsNative() const;
 
   ScopedPtr<Ui_AppearanceSettingsPage> ui_;
   const SharedPtr<Appearance> appearance_;
@@ -104,8 +106,7 @@ class AppearanceSettingsPage : public SettingsPage {
   QMap<QPalette::ColorRole, QColor> original_colors_;
   QMap<QPalette::ColorRole, QColor> current_colors_;
   QMap<QPalette::ColorRole, QPointer<QPushButton>> color_selectors_;
-  QColor current_tabbar_bg_color_;
-  QColor original_tabbar_bg_color_;
+  QColor current_accent_color_;
   AppearanceSettings::BackgroundImageType background_image_type_;
   QString background_image_filename_;
   QString original_background_image_filename_;

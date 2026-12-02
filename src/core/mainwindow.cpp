@@ -468,7 +468,8 @@ MainWindow::MainWindow(Application *app,
       delete_files_(false),
       app_menu_(nullptr),
       app_menu_button_(nullptr),
-      action_show_menu_bar_(nullptr) {
+      action_show_menu_bar_(nullptr),
+      css_loader_(nullptr) {
 
   qLog(Debug) << "Starting";
 
@@ -1093,8 +1094,8 @@ MainWindow::MainWindow(Application *app,
   appearance_->set_default_style(default_style);
   appearance_->set_system_palette(QApplication::palette());
   appearance_->LoadCustomPaletteColors();
-  StyleSheetLoader *css_loader = new StyleSheetLoader(this);
-  css_loader->SetStyleSheet(this, u":/style/strawberry.css"_s);
+  css_loader_ = new StyleSheetLoader(this);
+  css_loader_->SetStyleSheet(this, u":/style/strawberry.css"_s);
 
   // Load playlists
   app_->playlist_manager()->Init(ui_->playlist_sequence, ui_->playlist);
@@ -1322,6 +1323,8 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(AppearanceSettings::kSettingsGroup);
   int iconsize = s.value(AppearanceSettings::kIconSizePlayControlButtons, AppearanceSettings::kDefaultIconSizePlayControlButtons).toInt();
+  const bool show_format_badge = s.value(AppearanceSettings::kShowFormatBadge, AppearanceSettings::kDefaultShowFormatBadge).toBool();
+  const bool show_analyzer = s.value(AppearanceSettings::kShowAnalyzer, AppearanceSettings::kDefaultShowAnalyzer).toBool();
   s.endGroup();
 
   systemtrayicon_->SetTrayiconProgress(trayicon_progress);
@@ -1338,6 +1341,18 @@ void MainWindow::ReloadSettings() {
   ui_->stop_button->setIconSize(QSize(iconsize, iconsize));
   ui_->forward_button->setIconSize(QSize(iconsize, iconsize));
   ui_->button_love->setIconSize(QSize(iconsize, iconsize));
+
+  ui_->now_playing->SetFormatBadgeEnabled(show_format_badge);
+  // The analyzer stops drawing while it's hidden.
+  ui_->analyzer->setVisible(show_analyzer);
+
+  // The stylesheet and the widgets which paint themselves use the accent color.
+  const QColor accent_color = Appearance::AccentColor();
+  Appearance::ReloadAccentColor();
+  if (Appearance::AccentColor() != accent_color) {
+    if (css_loader_) css_loader_->UpdateStyleSheets();
+    update();
+  }
 
   s.beginGroup(BackendSettings::kSettingsGroup);
   bool volume_control = s.value(BackendSettings::kVolumeControl, BackendSettings::kDefaultVolumeControl).toBool();
@@ -1362,7 +1377,13 @@ void MainWindow::ReloadSettings() {
 
   s.beginGroup(MainWindowSettings::kSettingsGroup);
   album_cover_choice_controller_->search_cover_auto_action()->setChecked(s.value(MainWindowSettings::kSearchForCoverAuto, MainWindowSettings::kDefaultSearchForCoverAuto).toBool());
+  const bool show_menu_bar = s.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool();
   s.endGroup();
+
+  // The menu bar can be shown from the settings too, the action isn't there before the menu is set up, or with a native menu bar.
+  if (action_show_menu_bar_) {
+    action_show_menu_bar_->setChecked(show_menu_bar);
+  }
 
 #ifdef HAVE_SUBSONIC
   s.beginGroup(SubsonicSettings::kSettingsGroup);

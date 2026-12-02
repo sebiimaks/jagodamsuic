@@ -102,6 +102,7 @@ class WinSystemMediaTransportControls;
 #endif
 class AddStreamDialog;
 class RadioViewContainer;
+class StyleSheetLoader;
 #if QT_CONFIG(sessionmanager)
 class QSessionManager;
 #endif
@@ -458,6 +459,8 @@ class MainWindow : public QMainWindow, public PlatformInterface {
   QMenu *app_menu_;
   QToolButton *app_menu_button_;
   QAction *action_show_menu_bar_;
+
+  StyleSheetLoader *css_loader_;
 
   class MetadataQueueEntry {
    public:

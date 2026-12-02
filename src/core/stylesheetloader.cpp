@@ -135,6 +135,16 @@ void StyleSheetLoader::SetStyleSheet(QWidget *widget, const QString &filename) {
 
 }
 
+void StyleSheetLoader::UpdateStyleSheets() {
+
+  // Setting a stylesheet can send events to the event filter, so the hash isn't iterated while updating.
+  const QList<QWidget*> widgets = styledata_.keys();
+  for (QWidget *widget : widgets) {
+    UpdateStyleSheet(widget, styledata_.value(widget));
+  }
+
+}
+
 void StyleSheetLoader::UpdateStyleSheet(QWidget *widget, SharedPtr<StyleSheetData> styledata) {
 
   QString stylesheet = styledata->stylesheet_template_;

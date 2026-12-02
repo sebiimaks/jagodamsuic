@@ -41,6 +41,7 @@
 #include "playlist/playlist.h"
 #include "playlist/playlistfilter.h"
 #include "playlist/playlistview.h"
+#include "playlist/playlistdelegates.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -106,6 +107,13 @@ class PlaylistViewTest : public ::testing::Test {
     return image.pixelColor(image.width() / 2, image.height() / 2);
   }
 
+  static void SetRowDensity(const AppearanceSettings::RowDensity row_density) {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kRowDensity, static_cast<int>(row_density));
+    s.endGroup();
+  }
+
   static bool IsRed(const QColor &color) { return color.red() > color.green() + 100; }
   static bool IsGreen(const QColor &color) { return color.green() > color.red() + 100; }
 };
@@ -155,6 +163,31 @@ TEST_F(PlaylistViewTest, NewCoverFadesFromPreviousCover) {
 
   ASSERT_TRUE(WaitForFade(&view));
   EXPECT_TRUE(IsGreen(BackgroundColor(&view))) << BackgroundColor(&view).name().toStdString();
+
+}
+
+// The rows are at least as high as the row density from the settings, and get the new height when it's changed.
+TEST_F(PlaylistViewTest, RowDensitySetsTheRowHeight) {
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  playlist.InsertSongs(SongList() << MakeSong(u"Album"_s));
+
+  PlaylistView view;
+  // The delegates for the columns are created by Init(), which needs the application.
+  view.setItemDelegate(new PlaylistDelegateBase(&view));
+  SetRowDensity(AppearanceSettings::RowDensity::Compact);
+  ShowView(&playlist, &view);
+  if (::testing::Test::HasFatalFailure()) return;
+
+  const QModelIndex idx = playlist.filter()->index(0, 0);
+  const int compact_height = view.visualRect(idx).height();
+  EXPECT_GE(compact_height, AppearanceSettings::RowHeight(AppearanceSettings::RowDensity::Compact));
+
+  SetRowDensity(AppearanceSettings::RowDensity::Comfortable);
+  view.ReloadSettings();
+  constexpr int comfortable_height = AppearanceSettings::RowHeight(AppearanceSettings::RowDensity::Comfortable);
+  EXPECT_TRUE(QTest::qWaitFor([&view, &idx]() { return view.visualRect(idx).height() >= comfortable_height; }, 5000)) << view.visualRect(idx).height();
+  EXPECT_GE(view.visualRect(idx).height(), compact_height);
 
 }
 

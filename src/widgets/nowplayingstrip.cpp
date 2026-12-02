@@ -65,7 +65,8 @@ NowPlayingStrip::NowPlayingStrip(QWidget *parent)
       menu_(new QMenu(this)),
       badge_(new QToolButton(this)),
       playing_(false),
-      searching_cover_(false) {
+      searching_cover_(false),
+      format_badge_enabled_(true) {
 
   setAcceptDrops(true);
 
@@ -173,9 +174,19 @@ void NowPlayingStrip::AutomaticCoverSearchDone() {
 
 }
 
+void NowPlayingStrip::SetFormatBadgeEnabled(const bool enabled) {
+
+  if (enabled == format_badge_enabled_) return;
+
+  format_badge_enabled_ = enabled;
+  UpdateBadge();
+  update();
+
+}
+
 void NowPlayingStrip::UpdateBadge() {
 
-  const QString text = playing_ ? Utilities::AudioFormatShortText(song_) : QString();
+  const QString text = playing_ && format_badge_enabled_ ? Utilities::AudioFormatShortText(song_) : QString();
   badge_->setText(text);
   const QString details = Utilities::AudioFormatLongText(song_);
   badge_->setToolTip(details.isEmpty() ? QString() : tr("%1. Click for the details of the song.").arg(details));

@@ -191,6 +191,8 @@ class PlaylistView : public QTreeView {
   QList<QPixmap> LoadBarPixmap(const QString &filename, const bool keep_aspect_ratio);
   void LoadTinyPlayPausePixmaps(const int desired_size);
   void UpdateCachedCurrentRowPixmap(QStyleOptionViewItem option, const QModelIndex &idx);
+  // Sets the minimum row height from the row density on the delegates.
+  void ApplyRowMinimumHeight();
 
   void set_background_image_type(AppearanceSettings::BackgroundImageType bg) {
     background_image_type_ = bg;
@@ -272,6 +274,7 @@ class PlaylistView : public QTreeView {
   bool currently_autoscrolling_;
 
   int row_height_;  // Used to invalidate the currenttrack_bar pixmaps
+  int row_minimum_height_;
   QList<QPixmap> currenttrack_bar_left_;
   QList<QPixmap> currenttrack_bar_mid_;
   QList<QPixmap> currenttrack_bar_right_;

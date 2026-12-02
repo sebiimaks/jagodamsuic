@@ -218,14 +218,48 @@ AppearanceSettings::ColorPreset Appearance::CurrentColorPreset() {
 
 }
 
-QColor Appearance::AccentColor() {
+namespace {
+
+QColor &CachedAccentColor() {
+
+  static QColor accent_color;
+  return accent_color;
+
+}
+
+QColor AccentColorFromSettings() {
 
   Settings s;
   s.beginGroup(AppearanceSettings::kSettingsGroup);
   const QColor accent_color = s.value(AppearanceSettings::kAccentColor).value<QColor>();
   s.endGroup();
 
-  return accent_color.isValid() ? accent_color : QColor(static_cast<QRgb>(AppearanceSettings::kDefaultAccentColor));
+  return accent_color.isValid() ? accent_color : Appearance::DefaultAccentColor();
+
+}
+
+}  // namespace
+
+QColor Appearance::DefaultAccentColor() {
+
+  return QColor(static_cast<QRgb>(AppearanceSettings::kDefaultAccentColor));
+
+}
+
+QColor Appearance::AccentColor() {
+
+  QColor &accent_color = CachedAccentColor();
+  if (!accent_color.isValid()) {
+    accent_color = AccentColorFromSettings();
+  }
+
+  return accent_color;
+
+}
+
+void Appearance::ReloadAccentColor() {
+
+  CachedAccentColor() = AccentColorFromSettings();
 
 }
 

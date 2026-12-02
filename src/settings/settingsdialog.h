@@ -107,6 +107,8 @@ class SettingsDialog : public QDialog {
 
   bool is_loading_settings() const { return loading_settings_; }
 
+  QMainWindow *mainwindow() const { return mainwindow_; }
+
   void OpenAtPage(const Page page);
 
  protected:

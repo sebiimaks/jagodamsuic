@@ -63,7 +63,10 @@ class Appearance : public QObject {
   static AppearanceSettings::ColorPreset CurrentColorPreset();
 
   // The accent color for the play button, the slider fill and the active navigation item.
+  // Widgets need it whenever they paint, so it's read from the settings once, ReloadAccentColor() reads it again after the settings changed.
   static QColor AccentColor();
+  static void ReloadAccentColor();
+  static QColor DefaultAccentColor();
 
   // Whether the current style honours custom palette colors, which the warm and custom color sets need.
   static bool StyleSupportsCustomColors();

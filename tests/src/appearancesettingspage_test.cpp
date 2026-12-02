@@ -30,12 +30,15 @@
 #include <QStyle>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QCheckBox>
+#include <QComboBox>
 
 #include "includes/shared_ptr.h"
 #include "core/settings.h"
 #include "core/appearance.h"
 #include "settings/appearancesettingspage.h"
 #include "constants/appearancesettings.h"
+#include "constants/mainwindowsettings.h"
 
 using namespace Qt::Literals::StringLiterals;
 using std::make_shared;
@@ -46,6 +49,8 @@ class AppearanceSettingsPageTest : public ::testing::Test {
  protected:
   void SetUp() override {
     Settings().remove(QLatin1String(AppearanceSettings::kSettingsGroup));
+    RemoveShowMenuBar();
+    Appearance::ReloadAccentColor();
     // The tests of the custom color set start from the system colors, the warm color set is the default and has its own tests.
     {
       Settings s;
@@ -66,6 +71,8 @@ class AppearanceSettingsPageTest : public ::testing::Test {
 
   void TearDown() override {
     Settings().remove(QLatin1String(AppearanceSettings::kSettingsGroup));
+    RemoveShowMenuBar();
+    Appearance::ReloadAccentColor();
     if (!original_style_.isEmpty()) {
       QApplication::setStyle(original_style_);
     }
@@ -87,6 +94,14 @@ class AppearanceSettingsPageTest : public ::testing::Test {
   static bool UseWarmColorSetChecked(AppearanceSettingsPage *page) {
     QRadioButton *radiobutton_use_warm_color_set = page->findChild<QRadioButton*>(u"use_warm_color_set"_s);
     return radiobutton_use_warm_color_set && radiobutton_use_warm_color_set->isChecked();
+  }
+
+  // The page saves the setting for the menu bar with the settings of the main window.
+  static void RemoveShowMenuBar() {
+    Settings s;
+    s.beginGroup(QLatin1String(MainWindowSettings::kSettingsGroup));
+    s.remove(QLatin1String(MainWindowSettings::kShowMenuBar));
+    s.endGroup();
   }
 
   // Starts from the default settings, without the color preset the fixture sets for the tests of the custom color set.
@@ -173,6 +188,85 @@ TEST_F(AppearanceSettingsPageTest, CancelRestoresWarmColors) {
 
   page.Reject();
   EXPECT_EQ(Appearance::WarmLightColors().value(QPalette::Window), QApplication::palette().color(QPalette::Window));
+
+}
+
+// The options of the layout start with their defaults, and Apply saves them.
+TEST_F(AppearanceSettingsPageTest, ApplySavesLayoutOptions) {
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  QComboBox *combobox_row_density = page.findChild<QComboBox*>(u"combobox_row_density"_s);
+  QCheckBox *checkbox_show_menu_bar = page.findChild<QCheckBox*>(u"checkbox_show_menu_bar"_s);
+  QCheckBox *checkbox_show_format_badge = page.findChild<QCheckBox*>(u"checkbox_show_format_badge"_s);
+  QCheckBox *checkbox_show_analyzer = page.findChild<QCheckBox*>(u"checkbox_show_analyzer"_s);
+  ASSERT_NE(nullptr, combobox_row_density);
+  ASSERT_NE(nullptr, checkbox_show_menu_bar);
+  ASSERT_NE(nullptr, checkbox_show_format_badge);
+  ASSERT_NE(nullptr, checkbox_show_analyzer);
+
+  EXPECT_EQ(static_cast<int>(AppearanceSettings::kDefaultRowDensity), combobox_row_density->currentData().toInt());
+  EXPECT_EQ(MainWindowSettings::kDefaultShowMenuBar, checkbox_show_menu_bar->isChecked());
+  EXPECT_EQ(AppearanceSettings::kDefaultShowFormatBadge, checkbox_show_format_badge->isChecked());
+  EXPECT_EQ(AppearanceSettings::kDefaultShowAnalyzer, checkbox_show_analyzer->isChecked());
+  // Without the main window there's no native menu bar, which can't be hidden.
+  EXPECT_FALSE(checkbox_show_menu_bar->isHidden());
+
+  combobox_row_density->setCurrentIndex(combobox_row_density->findData(static_cast<int>(AppearanceSettings::RowDensity::Compact)));
+  checkbox_show_menu_bar->setChecked(true);
+  checkbox_show_format_badge->setChecked(false);
+  checkbox_show_analyzer->setChecked(true);
+  page.Apply();
+
+  Settings s;
+  s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+  EXPECT_EQ(static_cast<int>(AppearanceSettings::RowDensity::Compact), s.value(QLatin1String(AppearanceSettings::kRowDensity), -1).toInt());
+  EXPECT_FALSE(s.value(QLatin1String(AppearanceSettings::kShowFormatBadge), true).toBool());
+  EXPECT_TRUE(s.value(QLatin1String(AppearanceSettings::kShowAnalyzer), false).toBool());
+  // The default accent color isn't saved, so a new default would be used.
+  EXPECT_FALSE(s.contains(QLatin1String(AppearanceSettings::kAccentColor)));
+  s.endGroup();
+
+  s.beginGroup(QLatin1String(MainWindowSettings::kSettingsGroup));
+  EXPECT_TRUE(s.value(QLatin1String(MainWindowSettings::kShowMenuBar), false).toBool());
+  s.endGroup();
+
+}
+
+// A chosen accent color is kept, and removed from the settings when it's reset to the default.
+TEST_F(AppearanceSettingsPageTest, ResetAccentColorRemovesIt) {
+
+  const QColor accent_color(0x20, 0x60, 0xC0);
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    s.setValue(QLatin1String(AppearanceSettings::kAccentColor), accent_color);
+    s.endGroup();
+  }
+  Appearance::ReloadAccentColor();
+  ASSERT_EQ(accent_color, Appearance::AccentColor());
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  page.Apply();
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    EXPECT_EQ(accent_color, s.value(QLatin1String(AppearanceSettings::kAccentColor)).value<QColor>());
+    s.endGroup();
+  }
+
+  QPushButton *button_reset_accent_color = page.findChild<QPushButton*>(u"button_reset_accent_color"_s);
+  ASSERT_NE(nullptr, button_reset_accent_color);
+  Q_EMIT button_reset_accent_color->pressed();
+  page.Apply();
+
+  {
+    Settings s;
+    s.beginGroup(QLatin1String(AppearanceSettings::kSettingsGroup));
+    EXPECT_FALSE(s.contains(QLatin1String(AppearanceSettings::kAccentColor)));
+    s.endGroup();
+  }
+  Appearance::ReloadAccentColor();
+  EXPECT_EQ(Appearance::DefaultAccentColor(), Appearance::AccentColor());
 
 }
 

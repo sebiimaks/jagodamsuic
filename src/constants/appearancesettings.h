@@ -47,6 +47,13 @@ enum class ColorPreset {
   Custom = 2
 };
 
+// The height of the playlist rows.
+enum class RowDensity {
+  Compact = 0,
+  Regular = 1,
+  Comfortable = 2
+};
+
 constexpr char kStyle[] = "style";
 constexpr char kSystemThemeIcons[] = "system_icons";
 constexpr char kDarkMode[] = "dark_mode";
@@ -70,6 +77,10 @@ constexpr char kColorPlaceholderText[] = "color_placeholder_text";
 constexpr char kTabBarSystemColor[] = "tab_system_color";
 constexpr char kTabBarGradient[] = "tab_gradient";
 constexpr char kTabBarColor[] = "tab_color";
+
+constexpr char kRowDensity[] = "row_density";
+constexpr char kShowFormatBadge[] = "show_format_badge";
+constexpr char kShowAnalyzer[] = "show_analyzer";
 
 constexpr char kPlaylistPlayingSongColor[] = "playlist_playing_song_color";
 
@@ -99,6 +110,9 @@ constexpr ColorPreset kDefaultColorPreset = ColorPreset::Warm;
 constexpr unsigned int kDefaultAccentColor = 0xC8264A;
 constexpr bool kDefaultTabBarSystemColor = false;
 constexpr bool kDefaultTabBarGradient = true;
+constexpr RowDensity kDefaultRowDensity = RowDensity::Regular;
+constexpr bool kDefaultShowFormatBadge = true;
+constexpr bool kDefaultShowAnalyzer = false;
 
 constexpr BackgroundImageType kDefaultBackgroundImageType = BackgroundImageType::Default;
 constexpr BackgroundImagePosition kDefaultBackgroundImagePosition = BackgroundImagePosition::BottomRight;
@@ -115,6 +129,11 @@ constexpr int kDefaultIconSizePlayControlButtons = 18;
 constexpr int kDefaultIconSizePlaylistButtons = 16;
 constexpr int kDefaultIconSizeLeftPanelButtons = 22;
 constexpr int kDefaultIconSizeConfigureButtons = 20;
+
+// The minimum height of the playlist rows for a row density, the rows are taller when the font needs it.
+constexpr int RowHeight(const RowDensity row_density) {
+  return row_density == RowDensity::Compact ? 22 : row_density == RowDensity::Comfortable ? 30 : 26;
+}
 
 }  // namespace AppearanceSettings
 

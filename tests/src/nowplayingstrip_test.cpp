@@ -97,6 +97,24 @@ TEST(NowPlayingStripTest, MetadataUpdateChangesTheBadge) {
 
 }
 
+// The badge can be turned off in the settings, it comes back with the format of the playing song.
+TEST(NowPlayingStripTest, FormatBadgeCanBeTurnedOff) {
+
+  NowPlayingStrip strip;
+  strip.SongChanged(MakeSong());
+  ASSERT_FALSE(strip.format_badge()->isHidden());
+
+  strip.SetFormatBadgeEnabled(false);
+  EXPECT_TRUE(strip.format_badge()->isHidden());
+  strip.SongChanged(MakeSong());
+  EXPECT_TRUE(strip.format_badge()->isHidden());
+
+  strip.SetFormatBadgeEnabled(true);
+  EXPECT_FALSE(strip.format_badge()->isHidden());
+  EXPECT_EQ(u"FLAC 24/96"_s, strip.format_badge()->text());
+
+}
+
 TEST(NowPlayingStripTest, StoppedClearsTheSong) {
 
   NowPlayingStrip strip;

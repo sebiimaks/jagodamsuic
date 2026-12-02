@@ -46,17 +46,19 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QMainWindow>
+#include <QMenuBar>
 #include <QSettings>
 
 #include "appearancesettingspage.h"
 #include "constants/appearancesettings.h"
+#include "constants/mainwindowsettings.h"
 #include "constants/filefilterconstants.h"
 #include "utilities/styleutils.h"
 #include "core/iconloader.h"
 #include "core/stylehelper.h"
 #include "core/settings.h"
 #include "core/appearance.h"
-#include "widgets/fancytabwidget.h"
 #include "settingspage.h"
 #include "settingsdialog.h"
 #include "ui_appearancesettingspage.h"
@@ -91,6 +93,10 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
   ui_->combobox_background_image_position->setItemData(3, static_cast<int>(BackgroundImagePosition::BottomLeft));
   ui_->combobox_background_image_position->setItemData(4, static_cast<int>(BackgroundImagePosition::BottomRight));
 
+  ui_->combobox_row_density->setItemData(0, static_cast<int>(RowDensity::Compact));
+  ui_->combobox_row_density->setItemData(1, static_cast<int>(RowDensity::Regular));
+  ui_->combobox_row_density->setItemData(2, static_cast<int>(RowDensity::Comfortable));
+
   QObject::connect(ui_->checkbox_dark_mode, &QCheckBox::toggled, this, &AppearanceSettingsPage::DarkModeToggled);
 
   QObject::connect(ui_->use_warm_color_set, &QRadioButton::toggled, this, &AppearanceSettingsPage::UseCustomColorSetOptionChanged);
@@ -100,8 +106,8 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
   QObject::connect(ui_->button_dark_colors, &QPushButton::pressed, this, &AppearanceSettingsPage::SetDarkColors);
   QObject::connect(ui_->button_reset_colors, &QPushButton::pressed, this, &AppearanceSettingsPage::ResetToDefaultColors);
 
-  QObject::connect(ui_->select_tabbar_color, &QPushButton::pressed, this, &AppearanceSettingsPage::TabBarSelectBGColor);
-  QObject::connect(ui_->tabbar_system_color, &QRadioButton::toggled, this, &AppearanceSettingsPage::TabBarSystemColor);
+  QObject::connect(ui_->select_accent_color, &QPushButton::pressed, this, &AppearanceSettingsPage::SelectAccentColor);
+  QObject::connect(ui_->button_reset_accent_color, &QPushButton::pressed, this, &AppearanceSettingsPage::ResetAccentColor);
 
   QObject::connect(ui_->select_playlist_playing_song_color, &QPushButton::pressed, this, &AppearanceSettingsPage::PlaylistPlayingSongSelectColor);
   QObject::connect(ui_->playlist_playing_song_color_system, &QRadioButton::toggled, this, &AppearanceSettingsPage::PlaylistPlayingSongColorSystem);
@@ -177,16 +183,26 @@ void AppearanceSettingsPage::Load() {
 
   UpdateColorSelectorsColors();
 
-  // Tabbar background color
-  bool tabbar_system_color = s.value(kTabBarSystemColor, kDefaultTabBarSystemColor).toBool();
-  ui_->tabbar_gradient->setChecked(s.value(kTabBarGradient, kDefaultTabBarGradient).toBool());
-  ui_->tabbar_system_color->setChecked(tabbar_system_color);
-  ui_->tabbar_custom_color->setChecked(!tabbar_system_color);
+  // Layout
+  current_accent_color_ = Appearance::AccentColor();
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
 
-  current_tabbar_bg_color_ = s.value(kTabBarColor, FancyTabWidget::DefaultTabbarBgColor()).value<QColor>();
+  int row_density_index = ui_->combobox_row_density->findData(s.value(kRowDensity, static_cast<int>(kDefaultRowDensity)).toInt());
+  if (row_density_index < 0) {
+    row_density_index = ui_->combobox_row_density->findData(static_cast<int>(kDefaultRowDensity));
+  }
+  ui_->combobox_row_density->setCurrentIndex(row_density_index);
 
-  UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
-  TabBarSystemColor(ui_->tabbar_system_color->isChecked());
+  ui_->checkbox_show_format_badge->setChecked(s.value(kShowFormatBadge, kDefaultShowFormatBadge).toBool());
+  ui_->checkbox_show_analyzer->setChecked(s.value(kShowAnalyzer, kDefaultShowAnalyzer).toBool());
+
+  {
+    Settings mainwindow_settings;
+    mainwindow_settings.beginGroup(MainWindowSettings::kSettingsGroup);
+    ui_->checkbox_show_menu_bar->setChecked(mainwindow_settings.value(MainWindowSettings::kShowMenuBar, MainWindowSettings::kDefaultShowMenuBar).toBool());
+    mainwindow_settings.endGroup();
+  }
+  ui_->checkbox_show_menu_bar->setVisible(!MenuBarIsNative());
 
   // Currently playing song color
   current_playlist_playing_song_color_ = s.value(kPlaylistPlayingSongColor).value<QColor>();
@@ -257,14 +273,11 @@ void AppearanceSettingsPage::Load() {
   ui_->checkbox_background_image_do_not_cut->setEnabled(ui_->checkbox_background_image_stretch->isChecked() && ui_->checkbox_background_image_keep_aspect_ratio->isChecked());
 
   // Button sizes
-  ui_->spinbox_icon_size_tabbar_small_mode->setValue(s.value(kIconSizeTabbarSmallMode, kDefaultIconSizeTabbarSmallMode).toInt());
-  ui_->spinbox_icon_size_tabbar_large_mode->setValue(s.value(kIconSizeTabbarLargeMode, kDefaultIconSizeTabbarLargeMode).toInt());
   ui_->spinbox_icon_size_play_control_buttons->setValue(s.value(kIconSizePlayControlButtons, kDefaultIconSizePlayControlButtons).toInt());
   ui_->spinbox_icon_size_playlist_buttons->setValue(s.value(kIconSizePlaylistButtons, kDefaultIconSizePlaylistButtons).toInt());
   ui_->spinbox_icon_size_left_panel_buttons->setValue(s.value(kIconSizeLeftPanelButtons, kDefaultIconSizeLeftPanelButtons).toInt());
   ui_->spinbox_icon_size_configure_buttons->setValue(s.value(kIconSizeConfigureButtons, kDefaultIconSizeConfigureButtons).toInt());
 
-  original_tabbar_bg_color_ = current_tabbar_bg_color_;
   original_background_image_filename_ = background_image_filename_;
   original_playlist_playing_song_color_ = current_playlist_playing_song_color_;
 
@@ -320,10 +333,17 @@ void AppearanceSettingsPage::Save() {
     }
   }
 
-  // Tabbar background color
-  s.setValue(kTabBarSystemColor, ui_->tabbar_system_color->isChecked());
-  s.setValue(kTabBarGradient, ui_->tabbar_gradient->isChecked());
-  s.setValue(kTabBarColor, current_tabbar_bg_color_);
+  // Layout
+  // The default accent isn't saved, so a new default would be used.
+  if (current_accent_color_ == Appearance::DefaultAccentColor()) {
+    s.remove(kAccentColor);
+  }
+  else {
+    s.setValue(kAccentColor, current_accent_color_);
+  }
+  s.setValue(kRowDensity, ui_->combobox_row_density->currentData().toInt());
+  s.setValue(kShowFormatBadge, ui_->checkbox_show_format_badge->isChecked());
+  s.setValue(kShowAnalyzer, ui_->checkbox_show_analyzer->isChecked());
 
   // Currently playing song color
   if (ui_->playlist_playing_song_color_system->isChecked()) {
@@ -369,14 +389,18 @@ void AppearanceSettingsPage::Save() {
   s.setValue(kBackgroundImageOpacityLevel, ui_->slider_background_image_opacity->value());
 
   // Button sizes
-  s.setValue(kIconSizeTabbarSmallMode, ui_->spinbox_icon_size_tabbar_small_mode->value());
-  s.setValue(kIconSizeTabbarLargeMode, ui_->spinbox_icon_size_tabbar_large_mode->value());
   s.setValue(kIconSizePlayControlButtons, ui_->spinbox_icon_size_play_control_buttons->value());
   s.setValue(kIconSizePlaylistButtons, ui_->spinbox_icon_size_playlist_buttons->value());
   s.setValue(kIconSizeLeftPanelButtons, ui_->spinbox_icon_size_left_panel_buttons->value());
   s.setValue(kIconSizeConfigureButtons, ui_->spinbox_icon_size_configure_buttons->value());
 
   s.endGroup();
+
+  if (!MenuBarIsNative()) {
+    s.beginGroup(MainWindowSettings::kSettingsGroup);
+    s.setValue(MainWindowSettings::kShowMenuBar, ui_->checkbox_show_menu_bar->isChecked());
+    s.endGroup();
+  }
 
   appearance_->set_system_palette(system_palette_);
 
@@ -385,7 +409,6 @@ void AppearanceSettingsPage::Save() {
   original_dark_mode_ = dark_mode;
   original_color_preset_ = color_preset;
   original_colors_ = current_colors_;
-  original_tabbar_bg_color_ = current_tabbar_bg_color_;
   original_background_image_filename_ = background_image_filename_;
   original_playlist_playing_song_color_ = current_playlist_playing_song_color_;
 
@@ -410,7 +433,6 @@ void AppearanceSettingsPage::Cancel() {
   }
 
   background_image_filename_ = original_background_image_filename_;
-  current_tabbar_bg_color_ = original_tabbar_bg_color_;
   current_playlist_playing_song_color_ = original_playlist_playing_song_color_;
 
 }
@@ -680,27 +702,31 @@ void AppearanceSettingsPage::BackgroundImageOpacityLevelChanged(const int percen
   ui_->label_background_image_opacity->setText(QStringLiteral("%1%").arg(percent));
 }
 
-void AppearanceSettingsPage::TabBarSystemColor(const bool checked) {
+void AppearanceSettingsPage::SelectAccentColor() {
 
-  if (checked) {
-    current_tabbar_bg_color_ = FancyTabWidget::DefaultTabbarBgColor();
-    UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
-  }
-  ui_->layout_tabbar_color->setEnabled(!checked);
-  ui_->select_tabbar_color->setEnabled(!checked);
+  const QColor color_selected = QColorDialog::getColor(current_accent_color_, this, tr("Select the accent color"));
+  if (!color_selected.isValid() || color_selected == current_accent_color_) return;
+  current_accent_color_ = color_selected;
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
+
+  set_changed();
 
 }
 
-void AppearanceSettingsPage::TabBarSelectBGColor() {
+void AppearanceSettingsPage::ResetAccentColor() {
 
-  if (ui_->tabbar_system_color->isChecked()) return;
-
-  QColor color_selected = QColorDialog::getColor(current_tabbar_bg_color_);
-  if (!color_selected.isValid()) return;
-  current_tabbar_bg_color_ = color_selected;
-  UpdateColorSelectorColor(ui_->select_tabbar_color, current_tabbar_bg_color_);
+  if (current_accent_color_ == Appearance::DefaultAccentColor()) return;
+  current_accent_color_ = Appearance::DefaultAccentColor();
+  UpdateColorSelectorColor(ui_->select_accent_color, current_accent_color_);
 
   set_changed();
+
+}
+
+bool AppearanceSettingsPage::MenuBarIsNative() const {
+
+  const QMainWindow *mainwindow = dialog() ? dialog()->mainwindow() : nullptr;
+  return mainwindow && mainwindow->menuBar()->isNativeMenuBar();
 
 }
 
