@@ -239,6 +239,7 @@ TEST_F(SidebarWidgetTest, HiddenTabKeepsItsPlace) {
 
   NavigationRail *rail = sidebar_->rail();
   const int files_index = sidebar_->IndexOfTab(views_.files);
+  const QPoint files_position = rail->tabRect(files_index).center();
 
   sidebar_->SetTabVisible(views_.files, false);
   EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
@@ -246,7 +247,8 @@ TEST_F(SidebarWidgetTest, HiddenTabKeepsItsPlace) {
   // It's disabled too, so the keys and the mouse wheel don't select it.
   EXPECT_FALSE(rail->isTabEnabled(files_index));
   EXPECT_TRUE(rail->tabRect(files_index).isEmpty());
-  EXPECT_EQ(-1, rail->tabAt(rail->tabRect(files_index).center()));
+  // It can't be clicked where it was, the tab after it moved up.
+  EXPECT_NE(files_index, rail->tabAt(files_position));
 
   sidebar_->SetTabVisible(views_.files, true);
   EXPECT_EQ(files_index, sidebar_->IndexOfTab(views_.files));
