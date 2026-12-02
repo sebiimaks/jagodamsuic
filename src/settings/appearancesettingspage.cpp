@@ -66,6 +66,23 @@
 using namespace Qt::Literals::StringLiterals;
 using namespace AppearanceSettings;
 
+namespace {
+
+// Like at startup, styles with a dark mode of their own get the dark color scheme for dark mode.
+// Otherwise the color scheme is left to the system: the warm color set has its own dark colors for dark mode, and follows the color scheme of the system without it, so a dark color scheme set for another style must not stay.
+void SetColorScheme(const QString &style_name, const bool dark_mode) {
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+  QGuiApplication::styleHints()->setColorScheme(Utilities::StyleHasDarkModeSupport(style_name) && dark_mode ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
+#else
+  Q_UNUSED(style_name)
+  Q_UNUSED(dark_mode)
+#endif
+
+}
+
+}  // namespace
+
 AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr<Appearance> appearance, QWidget *parent)
     : SettingsPage(dialog, parent),
       ui_(new Ui_AppearanceSettingsPage),
@@ -421,9 +438,7 @@ void AppearanceSettingsPage::Cancel() {
     ApplyStyle(current_style, original_style_);
   }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-  QGuiApplication::styleHints()->setColorScheme(original_dark_mode_ ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#endif
+  SetColorScheme(original_style_, original_dark_mode_);
 
   if (original_color_preset_ == ColorPreset::Custom) {
     Appearance::SetCustomPaletteColors(original_colors_);
@@ -481,6 +496,8 @@ void AppearanceSettingsPage::SetStyle(const QString &new_style, const bool apply
   ui_->groupbox_colors->setEnabled(custom_palette_colors_support);
 
   if (style_changed) {
+    // The color scheme goes first, the warm color set follows it.
+    SetColorScheme(style_for_caps, ui_->checkbox_dark_mode->isChecked());
     QApplication::setPalette(QPalette());
     system_palette_ = QApplication::palette();
     if (ui_->use_custom_color_set->isChecked()) {
@@ -489,10 +506,6 @@ void AppearanceSettingsPage::SetStyle(const QString &new_style, const bool apply
     else if (ui_->use_warm_color_set->isChecked()) {
       ApplyColorPreset(ColorPreset::Warm, ui_->checkbox_dark_mode->isChecked());
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    const bool dark_mode_support = Utilities::StyleHasDarkModeSupport(style_for_caps);
-    QGuiApplication::styleHints()->setColorScheme(dark_mode_support && ui_->checkbox_dark_mode->isChecked() ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#endif
   }
 
 }
@@ -521,11 +534,7 @@ bool AppearanceSettingsPage::ApplyStyle(const QString &current_style, const QStr
 void AppearanceSettingsPage::DarkModeToggled(const bool checked) {
 
   const QString style_name = QApplication::style() ? QApplication::style()->name() : QString();
-  if (Utilities::StyleHasDarkModeSupport(style_name)) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    QGuiApplication::styleHints()->setColorScheme(checked ? Qt::ColorScheme::Dark : Qt::ColorScheme::Unknown);
-#endif
-  }
+  SetColorScheme(style_name, checked);
 
   if (ui_->use_warm_color_set->isChecked()) {
     ApplyColorPreset(ColorPreset::Warm, checked);
