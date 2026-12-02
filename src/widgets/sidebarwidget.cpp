@@ -1,5 +1,7 @@
 /*
  * Strawberry Music Player
+ * Copyright 2018, Vikram Ambrose <ambroseworks@gmail.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  * Copyright 2026, jagodamsuic contributors
  *
  * Strawberry is free software: you can redistribute it and/or modify
@@ -61,7 +63,6 @@ SidebarWidget::SidebarWidget(QWidget *parent)
       title_(new QLabel(this)),
       button_hide_(new QToolButton(this)),
       stack_(new QStackedWidget(this)),
-      bottom_widget_(nullptr),
       drawer_visible_(true),
       expanded_width_(0) {
 
@@ -221,13 +222,6 @@ void SidebarWidget::SetBadge(QWidget *widget_view, const int badge_count) {
   if (tab) {
     rail_->SetBadge(tab, badge_count);
   }
-
-}
-
-void SidebarWidget::AddBottomWidget(QWidget *widget) {
-
-  bottom_widget_ = widget;
-  drawer_layout_->addWidget(widget);
 
 }
 

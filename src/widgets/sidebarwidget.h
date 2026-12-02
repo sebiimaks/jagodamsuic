@@ -1,5 +1,7 @@
 /*
  * Strawberry Music Player
+ * Copyright 2018, Vikram Ambrose <ambroseworks@gmail.com>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  * Copyright 2026, jagodamsuic contributors
  *
  * Strawberry is free software: you can redistribute it and/or modify
@@ -36,7 +38,7 @@ class NavigationRail;
 
 // The sidebar of the main window: a navigation rail of icons, and a drawer next to it with the page of the current tab.
 // Clicking the current tab again asks to hide the drawer, so only the rail is left.
-// It replaces FancyTabWidget, with the functions MainWindow uses, and the same settings for the order of the tabs.
+// It has the functions MainWindow used with the sidebar with tabs it replaced, and the same settings for the order of the tabs.
 class SidebarWidget : public QWidget {
   Q_OBJECT
 
@@ -62,9 +64,6 @@ class SidebarWidget : public QWidget {
 
   // A small count on the icon of the tab, like the number of queued tracks, 0 hides it.
   void SetBadge(QWidget *widget_view, const int badge_count);
-
-  // A widget below the page in the drawer, like the album cover of the playing song.
-  void AddBottomWidget(QWidget *widget);
 
   // A button at the bottom of the rail, like the one for the settings.
   QToolButton *AddRailButton(const QIcon &icon, const QString &text);
@@ -100,7 +99,6 @@ class SidebarWidget : public QWidget {
   QLabel *title_;
   QToolButton *button_hide_;
   QStackedWidget *stack_;
-  QWidget *bottom_widget_;
   bool drawer_visible_;
   int expanded_width_;
 

@@ -74,10 +74,6 @@ constexpr char kColorButtonText[] = "color_button_text";
 constexpr char kColorBrightText[] = "color_bright_text";
 constexpr char kColorPlaceholderText[] = "color_placeholder_text";
 
-constexpr char kTabBarSystemColor[] = "tab_system_color";
-constexpr char kTabBarGradient[] = "tab_gradient";
-constexpr char kTabBarColor[] = "tab_color";
-
 constexpr char kRowDensity[] = "row_density";
 constexpr char kShowFormatBadge[] = "show_format_badge";
 constexpr char kShowAnalyzer[] = "show_analyzer";
@@ -95,8 +91,6 @@ constexpr char kBackgroundImageKeepAspectRatio[] = "background_image_keep_aspect
 constexpr char kBackgroundImageBlurRadius[] = "blur_radius";
 constexpr char kBackgroundImageOpacityLevel[] = "opacity_level";
 
-constexpr char kIconSizeTabbarSmallMode[] = "icon_size_tabbar_small_mode";
-constexpr char kIconSizeTabbarLargeMode[] = "icon_size_tabbar_large_mode";
 constexpr char kIconSizePlayControlButtons[] = "icon_size_play_control_buttons";
 constexpr char kIconSizePlaylistButtons[] = "icon_size_playlist_buttons";
 constexpr char kIconSizeLeftPanelButtons[] = "icon_size_left_panel_buttons";
@@ -108,8 +102,6 @@ constexpr bool kDefaultUseCustomColorSet = false;
 constexpr ColorPreset kDefaultColorPreset = ColorPreset::Warm;
 // RGB of the default accent, a berry red.
 constexpr unsigned int kDefaultAccentColor = 0xC8264A;
-constexpr bool kDefaultTabBarSystemColor = false;
-constexpr bool kDefaultTabBarGradient = true;
 constexpr RowDensity kDefaultRowDensity = RowDensity::Regular;
 constexpr bool kDefaultShowFormatBadge = true;
 constexpr bool kDefaultShowAnalyzer = false;
@@ -123,8 +115,6 @@ constexpr bool kDefaultBackgroundImageKeepAspectRatio = true;
 constexpr int kDefaultBackgroundImageBlurRadius = 0;
 constexpr int kDefaultBackgroundImageOpacityLevel = 40;
 
-constexpr int kDefaultIconSizeTabbarSmallMode = 32;
-constexpr int kDefaultIconSizeTabbarLargeMode = 40;
 constexpr int kDefaultIconSizePlayControlButtons = 18;
 constexpr int kDefaultIconSizePlaylistButtons = 16;
 constexpr int kDefaultIconSizeLeftPanelButtons = 22;

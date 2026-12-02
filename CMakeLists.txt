@@ -835,10 +835,8 @@ set(SOURCES
   src/widgets/autoexpandingtreeview.cpp
   src/widgets/busyindicator.cpp
   src/widgets/clickablelabel.cpp
-  src/widgets/fancytabwidget.cpp
   src/widgets/navigationrail.cpp
   src/widgets/sidebarwidget.cpp
-  src/widgets/fancytabbar.cpp
   src/widgets/fancytabdata.cpp
   src/widgets/favoritewidget.cpp
   src/widgets/freespacebar.cpp
@@ -1147,10 +1145,8 @@ set(HEADERS
   src/widgets/autoexpandingtreeview.h
   src/widgets/busyindicator.h
   src/widgets/clickablelabel.h
-  src/widgets/fancytabwidget.h
   src/widgets/navigationrail.h
   src/widgets/sidebarwidget.h
-  src/widgets/fancytabbar.h
   src/widgets/fancytabdata.h
   src/widgets/favoritewidget.h
   src/widgets/freespacebar.h

@@ -36,10 +36,6 @@
         <file>pictures/tiny-play.png</file>
         <file>pictures/tiny-pause.png</file>
         <file>pictures/spinner.gif</file>
-        <file>pictures/volumeslider-gradient.png</file>
-        <file>pictures/volumeslider-handle_glow.png</file>
-        <file>pictures/volumeslider-handle.png</file>
-        <file>pictures/volumeslider-inset.png</file>
         <file>pictures/currenttrack_play.png</file>
         <file>pictures/currenttrack_pause.png</file>
         <file>pictures/currenttrack_bar_left.png</file>
@@ -54,7 +50,6 @@
         <file>pictures/star-off.png</file>
         <file>mood/sample.mood</file>
         <file>text/ghosts.txt</file>
-        <file>pictures/sidebar-background.png</file>
         <file>style/dynamicplaylistcontrols.css</file>
     </qresource>
 </RCC>
