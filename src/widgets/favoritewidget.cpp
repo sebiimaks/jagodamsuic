@@ -21,28 +21,30 @@
 #include <QtGlobal>
 #include <QWidget>
 #include <QSize>
-#include <QStyle>
-#include <QStylePainter>
+#include <QMargins>
+#include <QRect>
+#include <QRectF>
+#include <QPainter>
 #include <QPaintEvent>
 #include <QMouseEvent>
 
-#include "core/iconloader.h"
+#include "core/appearance.h"
+#include "core/themetokens.h"
+#include "core/symboliciconengine.h"
 
 #include "favoritewidget.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-constexpr int kStarSize = 15;
+// The size of the line icons next to the text of buttons, like the chevron of the collection switcher.
+constexpr int kStarSize = 16;
 }
 
 FavoriteWidget::FavoriteWidget(const int tab_index, const bool favorite, QWidget *parent)
     : QWidget(parent),
       tab_index_(tab_index),
-      favorite_(favorite),
-      on_(IconLoader::Load(u"star"_s)),
-      off_(IconLoader::Load(u"star-grey"_s)),
-      rect_(0, 0, kStarSize, kStarSize) {}
+      favorite_(favorite) {}
 
 void FavoriteWidget::SetFavorite(const bool favorite) {
 
@@ -55,21 +57,27 @@ void FavoriteWidget::SetFavorite(const bool favorite) {
 }
 
 QSize FavoriteWidget::sizeHint() const {
-  const int frame_width = 1 + style()->pixelMetric(QStyle::PM_DefaultFrameWidth);
-  return QSize(kStarSize + frame_width, kStarSize + frame_width);
+
+  // The contents margins can hold the padding around the star, like in a tab.
+  const QMargins margins = contentsMargins();
+  return QSize(kStarSize + margins.left() + margins.right(), kStarSize + margins.top() + margins.bottom());
+
 }
 
 void FavoriteWidget::paintEvent(QPaintEvent *e) {
 
   Q_UNUSED(e);
 
-  QStylePainter p(this);
-
+  // A line icon like the other icons of the main window, filled in the accent color for a favorite playlist.
+  QPainter p(this);
+  const ThemeTokens tokens = ThemeTokens::FromPalette(palette(), Appearance::AccentColor());
+  const QRect contents_rect = contentsRect();
+  const QRectF star_rect(contents_rect.left(), contents_rect.top() + (contents_rect.height() - kStarSize) / 2, kStarSize, kStarSize);
   if (favorite_) {
-    p.drawPixmap(rect_, on_.pixmap(rect_.size(), devicePixelRatioF()));
+    SymbolicIconEngine::Draw(&p, u"symbolic-star-filled"_s, star_rect, tokens.accent);
   }
   else {
-    p.drawPixmap(rect_, off_.pixmap(rect_.size(), devicePixelRatioF()));
+    SymbolicIconEngine::Draw(&p, u"symbolic-star"_s, star_rect, tokens.text_muted);
   }
 
 }
