@@ -22,6 +22,7 @@
 #include "config.h"
 
 #include <QWidget>
+#include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QList>
 #include <QVariant>
@@ -32,7 +33,11 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QRect>
+#include <QRectF>
+#include <QMargins>
+#include <QPoint>
 #include <QSize>
+#include <QPainter>
 #include <QToolTip>
 #include <QLayoutItem>
 #include <QMenu>
@@ -47,6 +52,9 @@
 #include "constants/playlistsettings.h"
 #include "core/logging.h"
 #include "core/iconloader.h"
+#include "core/appearance.h"
+#include "core/themetokens.h"
+#include "core/symboliciconengine.h"
 #include "core/mimedata.h"
 #include "core/settings.h"
 #include "widgets/favoritewidget.h"
@@ -58,7 +66,82 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
+
 constexpr int kDragHoverTimeout = 500;
+
+// The tabs have the padding of the collection switcher in the header of the drawer.
+// The style puts the buttons of a tab at the edges of the tab, so the buttons have the padding, and the margin of the tab in the stylesheet, as contents margins.
+constexpr int kTabMargin = 1;
+constexpr int kTabPadding = 8;
+
+// The close button has a round background when hovered, around a line icon of the size of the other icons next to text.
+constexpr int kCloseButtonSize = 18;
+constexpr qreal kCloseIconInset = 1.0;
+
+// Closes a playlist, drawn like the line icons of the main window, the close button of the style is a bitmap.
+class TabCloseButton : public QAbstractButton {
+ public:
+  explicit TabCloseButton(QWidget *parent = nullptr) : QAbstractButton(parent), hovered_(false) {
+    setFocusPolicy(Qt::NoFocus);
+    setCursor(Qt::ArrowCursor);
+    setMouseTracking(true);
+    // The icon is 8 pixels from the end of the tab, its round background is a pixel larger.
+    setContentsMargins(0, 0, kTabMargin + kTabPadding - static_cast<int>(kCloseIconInset), 0);
+    resize(sizeHint());
+  }
+
+  QSize sizeHint() const override {
+    const QMargins margins = contentsMargins();
+    return QSize(kCloseButtonSize + margins.left() + margins.right(), kCloseButtonSize + margins.top() + margins.bottom());
+  }
+
+ protected:
+  // Only the round button closes the tab, not the padding of the tab next to it.
+  bool hitButton(const QPoint &pos) const override { return ButtonRect().contains(pos); }
+
+  void mouseMoveEvent(QMouseEvent *e) override {
+    SetHovered(ButtonRect().contains(e->position().toPoint()));
+    QAbstractButton::mouseMoveEvent(e);
+  }
+
+  void leaveEvent(QEvent *e) override {
+    SetHovered(false);
+    QAbstractButton::leaveEvent(e);
+  }
+
+  void paintEvent(QPaintEvent *e) override {
+
+    Q_UNUSED(e)
+
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const ThemeTokens tokens = ThemeTokens::FromPalette(palette(), Appearance::AccentColor());
+    const QRectF button_rect(ButtonRect());
+    const bool hovered = hovered_ && isEnabled();
+    if (hovered) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(isDown() ? tokens.press : tokens.hover);
+      p.drawEllipse(button_rect);
+    }
+    SymbolicIconEngine::Draw(&p, u"symbolic-close"_s, button_rect.adjusted(kCloseIconInset, kCloseIconInset, -kCloseIconInset, -kCloseIconInset), hovered ? tokens.text : tokens.text_secondary);
+
+  }
+
+ private:
+  QRect ButtonRect() const {
+    const QRect contents_rect = contentsRect();
+    return QRect(contents_rect.left(), contents_rect.top() + (contents_rect.height() - kCloseButtonSize) / 2, kCloseButtonSize, kCloseButtonSize);
+  }
+
+  void SetHovered(const bool hovered) {
+    if (hovered == hovered_) return;
+    hovered_ = hovered;
+    update();
+  }
+
+  bool hovered_;
+};
+
 }  // namespace
 
 PlaylistTabBar::PlaylistTabBar(QWidget *parent)
@@ -80,7 +163,8 @@ PlaylistTabBar::PlaylistTabBar(QWidget *parent)
   setAcceptDrops(true);
   setElideMode(Qt::ElideRight);
   setUsesScrollButtons(true);
-  setTabsClosable(true);
+  // Each tab gets its own close button in InsertTab(), drawn like the line icons of the main window.
+  setTabsClosable(false);
 
   action_star_ = menu_->addAction(IconLoader::Load(u"star"_s), tr("Star playlist"), this, &PlaylistTabBar::StarSlot);
   action_close_ = menu_->addAction(IconLoader::Load(u"list-remove"_s), tr("Close playlist"), this, &PlaylistTabBar::CloseSlot);
@@ -412,9 +496,24 @@ void PlaylistTabBar::InsertTab(const int id, const int index, const QString &tex
   setTabData(index, id);
   setTabToolTip(index, text);
   FavoriteWidget *widget = new FavoriteWidget(id, favorite);
+  widget->setContentsMargins(kTabMargin + kTabPadding, 0, 0, 0);
+  widget->resize(widget->sizeHint());
   widget->setToolTip(tr("Double-click here to favorite this playlist so it will be saved and remain accessible through the \"Playlists\" panel on the left side bar"));
   QObject::connect(widget, &FavoriteWidget::FavoriteStateChanged, this, &PlaylistTabBar::PlaylistFavorited);
   setTabButton(index, QTabBar::LeftSide, widget);
+  TabCloseButton *close_button = new TabCloseButton(this);
+  close_button->setToolTip(tr("Close playlist"));
+  close_button->setAccessibleName(tr("Close playlist"));
+  // The tab of the button can have moved since it was made.
+  QObject::connect(close_button, &QAbstractButton::clicked, this, [this, close_button]() {
+    for (int i = 0; i < count(); ++i) {
+      if (tabButton(i, QTabBar::RightSide) == close_button) {
+        Q_EMIT tabCloseRequested(i);
+        return;
+      }
+    }
+  });
+  setTabButton(index, QTabBar::RightSide, close_button);
   suppress_current_changed_ = false;
 
   // If we are still starting up, we don't need to do this, as the tab ordering after startup will be the same as was already in the db.

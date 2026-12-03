@@ -20,6 +20,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QApplication>
 #include <QToolButton>
@@ -31,6 +32,7 @@
 #include <QChar>
 #include <QFont>
 #include <QFontMetrics>
+#include <QFontMetricsF>
 #include <QPainter>
 #include <QPen>
 #include <QRect>
@@ -56,6 +58,8 @@ constexpr int kPadding = 8;
 constexpr int kSpacing = 4;
 constexpr int kChevronSize = 16;
 constexpr qreal kRadius = 8.0;
+// The box is half again as wide as the name with the chevron, so it reads as a dropdown and a name has room.
+constexpr qreal kWidthFactor = 1.5;
 
 // Buttons and menus would make a shortcut of a letter after an &, a name is shown as it is.
 QString EscapeAmpersands(QString text) {
@@ -189,8 +193,9 @@ QString CollectionSwitcher::CurrentName() const {
 
 QSize CollectionSwitcher::sizeHint() const {
 
-  const QFontMetrics metrics(TitleFont(font()));
-  return QSize(kPadding + metrics.horizontalAdvance(CurrentName()) + kSpacing + kChevronSize + kPadding, std::max(kHeight, metrics.height() + kPadding));
+  const QFontMetricsF metrics(TitleFont(font()));
+  const qreal content_width = kPadding + std::ceil(metrics.horizontalAdvance(CurrentName())) + kSpacing + kChevronSize + kPadding;
+  return QSize(static_cast<int>(std::ceil(content_width * kWidthFactor)), std::max(kHeight, static_cast<int>(std::ceil(metrics.height())) + kPadding));
 
 }
 
@@ -221,13 +226,15 @@ void CollectionSwitcher::paintEvent(QPaintEvent *e) {
     p.drawRoundedRect(QRectF(rect()), kRadius, kRadius);
   }
 
-  // The chevron follows the name, also when the name is short.
+  // The name is at the start of the box and the chevron at its end.
+  // The width of the name is compared in fractional pixels, so a name which just fits isn't elided.
   const QFont title_font = TitleFont(font());
-  const QFontMetrics metrics(title_font);
-  const QString text = metrics.elidedText(CurrentName(), Qt::ElideRight, std::max(0, width() - kPadding - kSpacing - kChevronSize - kPadding));
-  const int text_width = metrics.horizontalAdvance(text);
+  const QFontMetricsF metrics(title_font);
+  const QString name = CurrentName();
+  const int text_width = std::max(0, width() - kPadding - kSpacing - kChevronSize - kPadding);
+  const QString text = metrics.horizontalAdvance(name) <= text_width ? name : metrics.elidedText(name, Qt::ElideRight, text_width);
   const QRect text_rect = QStyle::visualRect(layoutDirection(), rect(), QRect(kPadding, 0, text_width, height()));
-  const QRect chevron_rect = QStyle::visualRect(layoutDirection(), rect(), QRect(kPadding + text_width + kSpacing, (height() - kChevronSize) / 2, kChevronSize, kChevronSize));
+  const QRect chevron_rect = QStyle::visualRect(layoutDirection(), rect(), QRect(width() - kPadding - kChevronSize, (height() - kChevronSize) / 2, kChevronSize, kChevronSize));
 
   p.setFont(title_font);
   p.setPen(isEnabled() ? tokens.text : tokens.text_muted);

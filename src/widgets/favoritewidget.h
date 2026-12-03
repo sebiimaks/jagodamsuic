@@ -24,8 +24,6 @@
 #include <QObject>
 #include <QWidget>
 #include <QString>
-#include <QIcon>
-#include <QRect>
 #include <QSize>
 
 class QMouseEvent;
@@ -54,9 +52,6 @@ class FavoriteWidget : public QWidget {
   // The playlist's id this widget belongs to
   int tab_index_;
   bool favorite_;
-  QIcon on_;
-  QIcon off_;
-  QRect rect_;
 };
 
 #endif  // FAVORITEWIDGET_H

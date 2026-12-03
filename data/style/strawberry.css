@@ -146,12 +146,14 @@ QAbstractItemView {
   border-bottom: 1px solid %token-line;
 }
 
+/* The tabs have the height, the corners and the padding of the collection switcher in the header of the drawer. */
+/* The star and the close button at the ends of a tab have the padding, and this margin, as their contents margins, see PlaylistTabBar. */
 #playlist_header QTabBar::tab {
-  min-height: 26px;
-  padding: 0px 10px;
+  min-height: 32px;
+  padding: 0px;
   margin: 0px 1px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background-color: transparent;
   color: %token-secondary-text;
 }

@@ -25,6 +25,8 @@
 #include <QPixmap>
 #include <QSize>
 #include <QString>
+#include <QAbstractButton>
+#include <QTabBar>
 
 #include "core/settings.h"
 #include "constants/playlistsettings.h"
@@ -148,6 +150,29 @@ TEST_F(PlaylistTabBarTest, ClosingCurrentTabSelectsTabLeftOfIt) {
 
   ASSERT_EQ(2, tab_bar_.count());
   EXPECT_EQ(2, CurrentId());
+
+}
+
+
+// The tabs have close buttons drawn like the line icons of the main window, not the close buttons of the style.
+TEST_F(PlaylistTabBarTest, CloseButtonClosesItsTab) {
+
+  ASSERT_FALSE(tab_bar_.tabsClosable());
+  tab_bar_.setCurrentIndex(0);
+
+  QAbstractButton *close_button = qobject_cast<QAbstractButton*>(tab_bar_.tabButton(2, QTabBar::RightSide));
+  ASSERT_NE(nullptr, close_button);
+  EXPECT_FALSE(close_button->accessibleName().isEmpty());
+
+  // The button closes its own tab, also after the tab moved.
+  tab_bar_.moveTab(2, 1);
+  ASSERT_EQ(3, tab_bar_.tabData(1).toInt());
+  close_button->click();
+
+  ASSERT_EQ(2, tab_bar_.count());
+  EXPECT_EQ(1, tab_bar_.tabData(0).toInt());
+  EXPECT_EQ(2, tab_bar_.tabData(1).toInt());
+  EXPECT_EQ(1, CurrentId());
 
 }
 
