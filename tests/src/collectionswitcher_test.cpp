@@ -27,6 +27,9 @@
 #include <QMenu>
 #include <QAction>
 #include <QSignalSpy>
+#include <QFont>
+#include <QFontMetricsF>
+#include <cmath>
 
 #include "core/settings.h"
 #include "constants/collectionsettings.h"
@@ -154,6 +157,22 @@ TEST_F(CollectionSwitcherTest, FollowsTheCollections) {
   // The button fits the name, and can be narrower when the name is elided.
   EXPECT_GT(switcher.sizeHint().width(), one_collection_width);
   EXPECT_LT(switcher.minimumSizeHint().width(), switcher.sizeHint().width());
+
+}
+
+
+TEST_F(CollectionSwitcherTest, BoxIsHalfAgainAsWideAsItsName) {
+
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"FLAC (Classical music)"_s, {}));
+  CollectionList collection_list;
+  CollectionSwitcher switcher;
+  switcher.SetCollectionList(&collection_list);
+
+  // The padding, the name, the space and the chevron, half again as wide.
+  QFont title_font = switcher.font();
+  title_font.setWeight(QFont::DemiBold);
+  const qreal content_width = 8 + std::ceil(QFontMetricsF(title_font).horizontalAdvance(u"FLAC (Classical music)"_s)) + 4 + 16 + 8;
+  EXPECT_EQ(static_cast<int>(std::ceil(content_width * 1.5)), switcher.sizeHint().width());
 
 }
 
