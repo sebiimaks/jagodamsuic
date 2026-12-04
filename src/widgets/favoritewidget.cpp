@@ -74,7 +74,7 @@ void FavoriteWidget::paintEvent(QPaintEvent *e) {
   const QRect contents_rect = contentsRect();
   const QRectF star_rect(contents_rect.left(), contents_rect.top() + (contents_rect.height() - kStarSize) / 2, kStarSize, kStarSize);
   if (favorite_) {
-    SymbolicIconEngine::Draw(&p, u"symbolic-star-filled"_s, star_rect, tokens.accent);
+    SymbolicIconEngine::Draw(&p, u"symbolic-star-filled"_s, star_rect, tokens.accent_text);
   }
   else {
     SymbolicIconEngine::Draw(&p, u"symbolic-star"_s, star_rect, tokens.text_muted);

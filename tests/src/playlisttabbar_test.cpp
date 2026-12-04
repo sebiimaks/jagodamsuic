@@ -22,15 +22,23 @@
 #include "gtest_include.h"
 
 #include <QIcon>
+#include <QColor>
+#include <QImage>
+#include <QPalette>
 #include <QPixmap>
 #include <QSize>
 #include <QString>
 #include <QAbstractButton>
 #include <QTabBar>
+#include <QVariant>
 
+#include "core/appearance.h"
 #include "core/settings.h"
+#include "core/themetokens.h"
+#include "constants/appearancesettings.h"
 #include "constants/playlistsettings.h"
 #include "playlist/playlisttabbar.h"
+#include "widgets/favoritewidget.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -175,5 +183,67 @@ TEST_F(PlaylistTabBarTest, CloseButtonClosesItsTab) {
   EXPECT_EQ(1, CurrentId());
 
 }
+
+class PlaylistTabBarFavoriteContrastTest : public ::testing::TestWithParam<bool> {
+ protected:
+  void SetUp() override {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    original_accent_set_ = s.contains(QLatin1String(AppearanceSettings::kAccentColor));
+    original_accent_ = s.value(AppearanceSettings::kAccentColor);
+    background_ = GetParam() ? QColor(Qt::black) : QColor(Qt::white);
+    s.setValue(AppearanceSettings::kAccentColor, background_);
+    s.endGroup();
+    Appearance::ReloadAccentColor();
+  }
+
+  void TearDown() override {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    if (original_accent_set_) {
+      s.setValue(AppearanceSettings::kAccentColor, original_accent_);
+    }
+    else {
+      s.remove(QLatin1String(AppearanceSettings::kAccentColor));
+    }
+    s.endGroup();
+    Appearance::ReloadAccentColor();
+  }
+
+  bool original_accent_set_ = false;
+  QVariant original_accent_;
+  QColor background_;
+};
+
+// A favorite must remain visible when the user chooses an accent matching the header background.
+TEST_P(PlaylistTabBarFavoriteContrastTest, FavoriteStarContrastsWithMatchingAccentAndBackground) {
+
+  PlaylistTabBar tab_bar;
+  QPalette palette = tab_bar.palette();
+  palette.setColor(QPalette::Window, background_);
+  palette.setColor(QPalette::WindowText, GetParam() ? QColor(Qt::white) : QColor(Qt::black));
+  tab_bar.setPalette(palette);
+  tab_bar.InsertTab(1, 0, u"Favorite playlist"_s, true);
+  FavoriteWidget *favorite = qobject_cast<FavoriteWidget*>(tab_bar.tabButton(0, QTabBar::LeftSide));
+  ASSERT_NE(nullptr, favorite);
+  favorite->resize(favorite->sizeHint());
+
+  QImage image(favorite->size(), QImage::Format_ARGB32_Premultiplied);
+  image.fill(background_);
+  favorite->render(&image);
+
+  int readable_pixels = 0;
+  const QRect contents = favorite->contentsRect();
+  for (int y = contents.top(); y <= contents.bottom(); ++y) {
+    for (int x = contents.left(); x <= contents.right(); ++x) {
+      const QColor color = image.pixelColor(x, y);
+      if (color.alpha() == 255 && ThemeTokens::ContrastRatio(color, background_) >= 4.5F) ++readable_pixels;
+    }
+  }
+  EXPECT_GT(readable_pixels, 10);
+
+}
+
+INSTANTIATE_TEST_SUITE_P(LightAndDark, PlaylistTabBarFavoriteContrastTest, ::testing::Bool());
 
 }  // namespace
