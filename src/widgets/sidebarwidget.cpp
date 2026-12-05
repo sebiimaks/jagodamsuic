@@ -45,6 +45,7 @@
 #include <QEvent>
 #include <QShowEvent>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 
 #include "core/settings.h"
 #include "core/iconloader.h"
@@ -143,8 +144,10 @@ void SidebarWidget::AddTab(QWidget *widget_view, const QString &name, const QIco
   FancyTabData *tab = new FancyTabData(widget_view, name, icon, label, static_cast<int>(tabs_.count()), this);
   // The page is shown when the tab is enabled.
   tab->page()->hide();
+  widget_view->show();
   tabs_.insert(widget_view, tab);
   groups_.insert(widget_view, group);
+  removed_tab_names_.remove(name);
 
 }
 
@@ -247,6 +250,49 @@ bool SidebarWidget::DisableTab(QWidget *widget_view) {
 
   rail_->removeTab(index);
   stack_->removeWidget(tab->page());
+
+  return true;
+
+}
+
+bool SidebarWidget::RemoveTab(QWidget *widget_view) {
+
+  FancyTabData *tab = tabs_.value(widget_view, nullptr);
+  if (!tab) return false;
+
+  QWidget *header = header_widgets_.take(widget_view);
+  QWidget *focus = QApplication::focusWidget();
+  const bool removed_focus = focus && (focus == tab->page() || tab->page()->isAncestorOf(focus) ||
+                                      (header && (focus == header || header->isAncestorOf(focus))));
+
+  // Removing a tab may select another one. Synchronize the page and header only
+  // after all the removed tab's widgets and bookkeeping are detached.
+  {
+    const QSignalBlocker blocker(rail_);
+    rail_->RemoveTab(tab);
+  }
+  stack_->removeWidget(tab->page());
+  if (header) {
+    header_layout_->removeWidget(header);
+    header->hide();
+    header->setParent(widget_view);
+  }
+  widget_view->hide();
+  widget_view->setParent(nullptr);
+  tabs_.remove(widget_view);
+  groups_.remove(widget_view);
+  removed_tab_names_.insert(tab->name());
+  delete tab->page();
+  delete tab;
+
+  // QTabBar can select a disabled/hidden neighbour on older Qt versions.
+  // Reuse the same available-page fallback as saved selection restoration.
+  setCurrentIndex(rail_->currentIndex());
+  const int current = rail_->currentIndex();
+  if (current < 0 || !rail_->isTabVisible(current) || !rail_->isTabEnabled(current)) {
+    RailCurrentChanged(-1);
+  }
+  if (removed_focus) rail_->setFocus(Qt::OtherFocusReason);
 
   return true;
 
@@ -373,6 +419,10 @@ void SidebarWidget::SaveSettings(const QString &settings_group) {
   s.beginGroup(settings_group);
 
   s.setValue(kCurrentTab, currentIndex());
+
+  for (const QString &name : std::as_const(removed_tab_names_)) {
+    s.remove(u"tab_"_s + name);
+  }
 
   for (FancyTabData *tab : std::as_const(tabs_)) {
     const QString key = u"tab_"_s + tab->name();
@@ -528,10 +578,15 @@ bool SidebarWidget::IsInDrawerOrRail(const QWidget *widget) const {
 void SidebarWidget::RailCurrentChanged(const int index) {
 
   FancyTabData *tab = rail_->tab_data(index);
+  stack_->setVisible(tab != nullptr);
   if (tab) {
     stack_->setCurrentWidget(tab->page());
     title_->setText(tab->label());
     UpdateHeader(tab->widget_view());
+  }
+  else {
+    title_->clear();
+    UpdateHeader(nullptr);
   }
 
   Q_EMIT CurrentTabChanged(index);

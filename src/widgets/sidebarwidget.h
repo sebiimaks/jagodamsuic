@@ -26,6 +26,7 @@
 
 #include <QWidget>
 #include <QHash>
+#include <QSet>
 #include <QPointer>
 #include <QString>
 #include <QIcon>
@@ -64,6 +65,8 @@ class SidebarWidget : public QWidget {
   void AddTab(QWidget *widget_view, const QString &name, const QIcon &icon, const QString &label, const TabGroup group = TabGroup::Library);
   bool EnableTab(QWidget *widget_view);
   bool DisableTab(QWidget *widget_view);
+  // Removes a tab permanently. The detached view and its header remain owned by the caller.
+  bool RemoveTab(QWidget *widget_view);
   // Hides a tab without removing it, so it keeps its place in the rail and in the saved order.
   void SetTabVisible(QWidget *widget_view, const bool visible);
   int IndexOfTab(QWidget *widget_view) const;
@@ -141,6 +144,7 @@ class SidebarWidget : public QWidget {
   QHash<QWidget*, FancyTabData*> tabs_;
   QHash<QWidget*, TabGroup> groups_;
   QHash<QWidget*, QWidget*> header_widgets_;
+  QSet<QString> removed_tab_names_;
 };
 
 #endif  // SIDEBARWIDGET_H

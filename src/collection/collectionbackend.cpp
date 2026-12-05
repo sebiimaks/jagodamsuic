@@ -262,6 +262,28 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
     }
   }
 
+  // The CUE sheet path is a plain filesystem path, and the cover URLs are file:// URLs, like the songs URLs.
+  // They're only rewritten when they're in the directory, a manually set cover can also be in the image cache, the cover file found for the songs is found again on the next scan, but until then the cover would be missing.
+  struct PathColumn {
+    QString name;
+    QString old_prefix;
+    QString new_prefix;
+  };
+  // The prefixes end with a separator, so only paths in the directory match, the root of a drive on Windows already ends with one, like E:/.
+  const auto with_separator = [](const QString &prefix) { return prefix.endsWith(u'/') ? prefix : prefix + u'/'; };
+  const QList<PathColumn> path_columns = QList<PathColumn>() << PathColumn{u"cue_path"_s, with_separator(old_path), with_separator(new_path)} << PathColumn{u"art_manual"_s, with_separator(QString::fromLatin1(old_url)), with_separator(QString::fromLatin1(new_url))} << PathColumn{u"art_automatic"_s, with_separator(QString::fromLatin1(old_url)), with_separator(QString::fromLatin1(new_url))};
+  for (const PathColumn &path_column : path_columns) {
+    SqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE %1 SET %2=:new_prefix || substr(%2, length(:old_prefix) + 1) WHERE directory_id=:id AND substr(%2, 1, length(:old_prefix))=:old_prefix").arg(songs_table_, path_column.name));
+    q.BindValue(u":new_prefix"_s, path_column.new_prefix);
+    q.BindValue(u":old_prefix"_s, path_column.old_prefix);
+    q.BindValue(u":id"_s, id);
+    if (!q.Exec()) {
+      db_->ReportErrors(q);
+      return;
+    }
+  }
+
   t.Commit();
 
 }
@@ -2006,15 +2028,13 @@ void CollectionBackend::ForceCompilation(const QString &album, const QStringList
   for (const QString &artist : artists) {
 
     // Update the songs
-    QString sql(QStringLiteral("UPDATE %1 SET compilation_on = :compilation_on, compilation_off = :compilation_off, compilation_effective = ((compilation OR compilation_detected OR :compilation_on) AND NOT :compilation_off) + 0 WHERE album = :album AND unavailable = 0").arg(songs_table_));
-    if (!artist.isEmpty()) sql += " AND artist = :artist"_L1;
-
+    // The songs without an artist are only the songs of the album without an artist, not the songs of all artists, an empty artist is stored as an empty string.
     SqlQuery q(db);
-    q.prepare(sql);
+    q.prepare(QStringLiteral("UPDATE %1 SET compilation_on = :compilation_on, compilation_off = :compilation_off, compilation_effective = ((compilation OR compilation_detected OR :compilation_on) AND NOT :compilation_off) + 0 WHERE album = :album AND artist = :artist AND unavailable = 0").arg(songs_table_));
     q.BindValue(u":compilation_on"_s, on ? 1 : 0);
     q.BindValue(u":compilation_off"_s, on ? 0 : 1);
     q.BindValue(u":album"_s, album);
-    if (!artist.isEmpty()) q.BindValue(u":artist"_s, artist);
+    q.BindStringValue(u":artist"_s, artist);
 
     if (!q.Exec()) {
       db_->ReportErrors(q);
@@ -2026,7 +2046,7 @@ void CollectionBackend::ForceCompilation(const QString &album, const QStringList
     CollectionQuery query(db, songs_table_);
     query.SetColumnSpec(Song::kRowIdColumnSpec);
     query.AddWhere(u"album"_s, album);
-    if (!artist.isEmpty()) query.AddWhere(u"artist"_s, artist);
+    query.AddWhere(u"artist"_s, artist);
 
     if (!query.Exec()) {
       ReportErrors(query);
@@ -2062,7 +2082,10 @@ void CollectionBackend::IncrementPlayCount(const int id) {
     return;
   }
 
-  Song new_song = GetSongById(id, db);
+  // The song was deleted from the collection, for example while it was playing.
+  const Song new_song = GetSongById(id, db);
+  if (!new_song.is_valid()) return;
+
   Q_EMIT SongsStatisticsChanged(SongList() << new_song);
 
 }
@@ -2084,7 +2107,10 @@ void CollectionBackend::IncrementSkipCount(const int id, const float progress) {
     return;
   }
 
-  Song new_song = GetSongById(id, db);
+  // The song was deleted from the collection, for example while it was playing.
+  const Song new_song = GetSongById(id, db);
+  if (!new_song.is_valid()) return;
+
   Q_EMIT SongsStatisticsChanged(SongList() << new_song);
 
 }

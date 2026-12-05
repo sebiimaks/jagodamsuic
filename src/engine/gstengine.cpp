@@ -267,6 +267,13 @@ bool GstEngine::Load(const QUrl &media_url, const QUrl &stream_url, const Engine
   GstEnginePipelinePtr old_pipeline = current_pipeline_;
   current_pipeline_ = pipeline;
 
+  // A fade out to pause was for the previous pipeline, the new pipeline isn't faded out, so it's not faded in when it's unpaused.
+  // The fade out to pause is stopped here, otherwise starting playback stops it later, and that marks the new pipeline as faded out.
+  if (fadeout_pause_pipeline_) {
+    StopFadeoutPause();
+  }
+  has_faded_out_to_pause_ = false;
+
   if (old_pipeline) {
     if (crossfade && old_pipeline->fading_enabled() && !old_pipeline->exclusive_mode() && !AnyExclusivePipelineActive() && !fadeout_pipelines_.contains(old_pipeline->id())) {
       StartFadeout(old_pipeline);
@@ -388,6 +395,8 @@ void GstEngine::Stop(const bool stop_after) {
   if (fadeout_pause_pipeline_) {
     StopFadeoutPause();
   }
+  // The pipeline is removed, so the next pipeline isn't faded in when it's unpaused.
+  has_faded_out_to_pause_ = false;
 
   if (current_pipeline_) {
     if (fadeout_enabled_ && !stop_after && current_pipeline_->fading_enabled() && !AnyExclusivePipelineActive()) {
@@ -744,6 +753,16 @@ void GstEngine::timerEvent(QTimerEvent *e) {
 
 }
 
+void GstEngine::PipelineAboutToFinish(const int pipeline_id) {
+
+  if (!current_pipeline_ || current_pipeline_->id() != pipeline_id) {
+    return;
+  }
+
+  EmitAboutToFinish();
+
+}
+
 void GstEngine::EndOfStreamReached(const int pipeline_id, const bool has_next_track) {
 
   if (!current_pipeline_ || current_pipeline_->id() != pipeline_id) {
@@ -977,7 +996,7 @@ void GstEngine::StartFadeout(GstEnginePipelinePtr pipeline) {
   QObject::disconnect(&*pipeline, &GstEnginePipeline::BufferingFinished, this, &GstEngine::BufferingFinished);
   QObject::disconnect(&*pipeline, &GstEnginePipeline::VolumeChanged, this, &EngineBase::UpdateVolume);
   QObject::disconnect(&*pipeline, &GstEnginePipeline::MuteChanged, this, &EngineBase::UpdateMute);
-  QObject::disconnect(&*pipeline, &GstEnginePipeline::AboutToFinish, this, &EngineBase::EmitAboutToFinish);
+  QObject::disconnect(&*pipeline, &GstEnginePipeline::AboutToFinish, this, &GstEngine::PipelineAboutToFinish);
 
   fadeout_pipelines_.insert(pipeline->id(), pipeline);
   pipeline->RemoveAllBufferConsumers();
@@ -1067,7 +1086,7 @@ GstEnginePipelinePtr GstEngine::CreatePipeline() {
   QObject::connect(&*pipeline, &GstEnginePipeline::BufferingFinished, this, &GstEngine::BufferingFinished);
   QObject::connect(&*pipeline, &GstEnginePipeline::VolumeChanged, this, &EngineBase::UpdateVolume);
   QObject::connect(&*pipeline, &GstEnginePipeline::MuteChanged, this, &EngineBase::UpdateMute);
-  QObject::connect(&*pipeline, &GstEnginePipeline::AboutToFinish, this, &EngineBase::EmitAboutToFinish);
+  QObject::connect(&*pipeline, &GstEnginePipeline::AboutToFinish, this, &GstEngine::PipelineAboutToFinish);
 
   return pipeline;
 
@@ -1120,7 +1139,8 @@ void GstEngine::PipelineFinished(const int pipeline_id) {
 
   qLog(Debug) << (current_pipeline_ ? 1 : 0) + old_pipelines_.count() << "pipelines are active";
 
-  if (!current_pipeline_ && old_pipelines_.isEmpty()) {
+  // A pipeline which is still fading out, like the previous track of a crossfade, is still playing, the application waits for this when it exits.
+  if (!current_pipeline_ && old_pipelines_.isEmpty() && fadeout_pipelines_.isEmpty()) {
     Q_EMIT Finished();
   }
 

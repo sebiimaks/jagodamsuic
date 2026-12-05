@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Strawberry is a music player and music collection organizer, forked from Clementine in 2018. C++17, Qt 6 (6.4+), GStreamer audio backend. Runs on Linux, *BSD, macOS, and Windows.
+Jagoda is a music player and music collection organizer based on Strawberry, which was forked from Clementine in 2018. C++20, Qt 6 (6.4+), GStreamer audio backend. Runs on Linux, *BSD, macOS, and Windows. Jagoda adds a navigation rail, separate collections, a themed main window and an audio-format playing bar.
 
 ## Build & Test
 
@@ -18,6 +18,8 @@ sudo cmake --install build
 Qt Creator build configs already exist under `build/Qt_Sys-{Release,RelWithDebInfo,MinSizeRel,Profile}/` — use those directories with Qt Creator, or a fresh `build/` for command-line work.
 
 Useful CMake options: `-DBUILD_WERROR=ON`, `-DENABLE_DEBUG_OUTPUT=ON`.
+
+The executable target remains `strawberry`; its output is `Jagoda.app/Contents/MacOS/Jagoda` on macOS and `jagoda` on other Unix systems. Windows retains the executable name expected by its installer.
 
 ### Tests
 
@@ -33,7 +35,9 @@ cmake --build build --target utilities_test
 ./build/tests/utilities_test
 ```
 
-Test sources live in `tests/src/*_test.cpp` and are registered in `tests/CMakeLists.txt` via `add_test_file(<source> <gui_required>)`. The second argument links `test_gui_main` (needs a GUI/QApplication) vs `test_main`. To add a test, drop the file in `tests/src/` and add an `add_test_file(...)` line. `lyrics_live_tests` hits real network endpoints and is intentionally excluded from the default run.
+Test sources live in `tests/src/*_test.cpp` (or `.mm` for native macOS tests) and are registered in `tests/CMakeLists.txt` via `add_test_file(<source> <gui_required>)`. The second argument links `test_gui_main` (needs a GUI/QApplication) vs `test_main`. To add a test, drop the file in `tests/src/` and add an `add_test_file(...)` line. `lyrics_live_tests` hits real network endpoints and is intentionally excluded from the default run.
+
+The macOS `trackslider_native_test` must also run with the Cocoa platform plugin; offscreen runs skip its native mouse-routing checks. It covers the hover popup's `WindowTransparentForInput` flag, which prevents its native view from intercepting seek clicks and drags. Keep test settings, caches and temporary directories isolated from the user's application profile.
 
 ## Code Style
 
@@ -49,7 +53,7 @@ Smart-pointer aliases live in `src/includes/`: `SharedPtr<T>` (= `std::shared_pt
 
 ### Threading
 
-`Application::MoveToNewThread()` / `MoveToThread()` push QObjects onto dedicated `QThread`s; a GLib main loop runs in its own GThread for GStreamer. Many subsystems (database, tagreader, collection watcher) live off the main thread and communicate via signals/slots. Be careful with object thread affinity and cross-thread signal connections — this is an active area for bugs.
+`Application::MoveToNewThread()` / `MoveToThread()` push QObjects onto dedicated `QThread`s; a GLib main loop runs in its own GThread for GStreamer. Many subsystems (database, tagger, collection watcher) live off the main thread and communicate via signals/slots. Be careful with object thread affinity and cross-thread signal connections — this is an active area for bugs.
 
 ### Audio engine
 
@@ -60,7 +64,7 @@ Smart-pointer aliases live in `src/includes/`: `SharedPtr<T>` (= `std::shared_pt
 - `core/` — Application, Player, Database (SQLite), TaskManager, network, file/storage utilities, MainWindow.
 - `collection/` — music library: backend (SQLite-backed), model, watcher, directory scanning.
 - `playlist/`, `queue/`, `playlistparsers/`, `smartplaylists/` — playlist management and persistence.
-- `tagreader/` — tag reading/writing (TagLib), runs in a separate process/thread via a request/reply protocol.
+- `tagger/` — tag reading/writing (TagLib), runs off the main thread via a request/reply protocol.
 - `covermanager/`, `lyrics/` — provider frameworks fetching art/lyrics from many web services (one file per provider).
 - `streaming/`, `subsonic/`, `tidal/`, `qobuz/`, `spotify/`, `radios/` — streaming service integrations sharing a common `streaming` base.
 - `scrobbler/` — Last.fm / ListenBrainz / Subsonic scrobbling.

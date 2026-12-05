@@ -53,7 +53,7 @@ class QPersistentModelIndex;
 
 class TaskManager;
 class Database;
-class TagReaderClient;
+class TaggerClient;
 class AlbumCoverLoader;
 class ConnectedDevice;
 class DeviceLister;
@@ -67,7 +67,7 @@ class DeviceManager : public SimpleTreeModel<DeviceInfo> {
  public:
   explicit DeviceManager(const SharedPtr<TaskManager> task_manager,
                          const SharedPtr<Database> database,
-                         const SharedPtr<TagReaderClient> tagreader_client,
+                         const SharedPtr<TaggerClient> tagger_client,
                          const SharedPtr<AlbumCoverLoader> albumcover_loader,
                          QObject *parent = nullptr);
 
@@ -84,6 +84,9 @@ class DeviceManager : public SimpleTreeModel<DeviceInfo> {
     Role_MountPath,
     Role_TranscodeMode,
     Role_TranscodeFormat,
+    Role_AlbumCoverCopy,
+    Role_AlbumCoverType,
+    Role_AlbumCoverMaxSize,
     Role_SongCount,
     Role_CopyMusic,
     LastRole,
@@ -122,7 +125,7 @@ class DeviceManager : public SimpleTreeModel<DeviceInfo> {
   void Forget(const QModelIndex &idx);
   void UnmountAsync(const QModelIndex &idx);
 
-  void SetDeviceOptions(const QModelIndex &idx, const QString &friendly_name, const QString &icon_name, const MusicStorage::TranscodeMode mode, const Song::FileType format);
+  void SetDeviceOptions(const QModelIndex &idx, const QString &friendly_name, const QString &icon_name, const MusicStorage::TranscodeMode mode, const Song::FileType format, const MusicStorage::AlbumCoverOptions &albumcover_options);
 
   // QAbstractItemModel
   QVariant data(const QModelIndex &idx, int role = Qt::DisplayRole) const override;
@@ -171,7 +174,7 @@ class DeviceManager : public SimpleTreeModel<DeviceInfo> {
  private:
   const SharedPtr<TaskManager> task_manager_;
   const SharedPtr<Database> database_;
-  const SharedPtr<TagReaderClient> tagreader_client_;
+  const SharedPtr<TaggerClient> tagger_client_;
   const SharedPtr<AlbumCoverLoader> albumcover_loader_;
 
   ScopedPtr<DeviceDatabaseBackend> backend_;

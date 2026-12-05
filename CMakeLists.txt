@@ -69,7 +69,7 @@ endif()
 
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(MSVC)
@@ -547,6 +547,7 @@ set(SOURCES
   src/core/urlhandler.cpp
   src/core/urlhandlers.cpp
   src/core/iconloader.cpp
+  src/core/iconmapper.cpp
   src/core/standarditemiconloader.cpp
   src/core/scopedflag.cpp
   src/core/scopedtransaction.cpp
@@ -596,28 +597,28 @@ set(SOURCES
   src/credentialsmanager/credentialsblockingbackend.cpp
   src/credentialsmanager/credentialsbackendsettings.cpp
 
-  src/tagreader/tagreaderclient.cpp
-  src/tagreader/tagreaderfilelocks.cpp
-  src/tagreader/tagreaderresult.cpp
-  src/tagreader/tagreaderbase.cpp
-  src/tagreader/tagreadertaglib.cpp
-  src/tagreader/tagreadergme.cpp
-  src/tagreader/tagreaderrequest.cpp
-  src/tagreader/tagreaderismediafilerequest.cpp
-  src/tagreader/tagreaderreadfilerequest.cpp
-  src/tagreader/tagreaderwritefilerequest.cpp
-  src/tagreader/tagreaderloadcoverdatarequest.cpp
-  src/tagreader/tagreaderloadcoverimagerequest.cpp
-  src/tagreader/tagreadersavecoverrequest.cpp
-  src/tagreader/tagreadersaveplaycountrequest.cpp
-  src/tagreader/tagreadersaveratingrequest.cpp
-  src/tagreader/tagreadersavelyricsrequest.cpp
-  src/tagreader/albumcovertagdata.cpp
-  src/tagreader/savetagcoverdata.cpp
-  src/tagreader/tagreaderreply.cpp
-  src/tagreader/tagreaderreadfilereply.cpp
-  src/tagreader/tagreaderloadcoverdatareply.cpp
-  src/tagreader/tagreaderloadcoverimagereply.cpp
+  src/tagger/taggerclient.cpp
+  src/tagger/taggerfilelocks.cpp
+  src/tagger/taggerresult.cpp
+  src/tagger/taggerbase.cpp
+  src/tagger/taggertaglib.cpp
+  src/tagger/taggergme.cpp
+  src/tagger/taggerrequest.cpp
+  src/tagger/taggerismediafilerequest.cpp
+  src/tagger/taggerreadfilerequest.cpp
+  src/tagger/taggerwritefilerequest.cpp
+  src/tagger/taggerloadcoverdatarequest.cpp
+  src/tagger/taggerloadcoverimagerequest.cpp
+  src/tagger/taggersavecoverrequest.cpp
+  src/tagger/taggersaveplaycountrequest.cpp
+  src/tagger/taggersaveratingrequest.cpp
+  src/tagger/taggersavelyricsrequest.cpp
+  src/tagger/albumcovertagdata.cpp
+  src/tagger/savetagcoverdata.cpp
+  src/tagger/taggerreply.cpp
+  src/tagger/taggerreadfilereply.cpp
+  src/tagger/taggerloadcoverdatareply.cpp
+  src/tagger/taggerloadcoverimagereply.cpp
 
   src/filterparser/filterparser.cpp
   src/filterparser/filtertree.cpp
@@ -765,6 +766,7 @@ set(SOURCES
   src/smartplaylists/smartplaylistsearchtermwidget.cpp
   src/smartplaylists/smartplaylistsearchtermwidgetoverlay.cpp
   src/smartplaylists/smartplaylistsmodel.cpp
+  src/smartplaylists/smartplaylistssortfiltermodel.cpp
   src/smartplaylists/smartplaylistsviewcontainer.cpp
   src/smartplaylists/smartplaylistsview.cpp
   src/smartplaylists/smartplaylistwizard.cpp
@@ -815,6 +817,7 @@ set(SOURCES
 
   src/settings/settingsdialog.cpp
   src/settings/settingspage.cpp
+  src/settings/streamingsettingspage.cpp
   src/settings/settingsitemdelegate.cpp
   src/settings/behavioursettingspage.cpp
   src/settings/collectionsettingspage.cpp
@@ -998,11 +1001,11 @@ set(HEADERS
   src/credentialsmanager/credentialsbackendinterface.h
   src/credentialsmanager/credentialsblockingbackend.h
 
-  src/tagreader/tagreaderclient.h
-  src/tagreader/tagreaderreply.h
-  src/tagreader/tagreaderreadfilereply.h
-  src/tagreader/tagreaderloadcoverdatareply.h
-  src/tagreader/tagreaderloadcoverimagereply.h
+  src/tagger/taggerclient.h
+  src/tagger/taggerreply.h
+  src/tagger/taggerreadfilereply.h
+  src/tagger/taggerloadcoverdatareply.h
+  src/tagger/taggerloadcoverimagereply.h
 
   src/engine/enginebase.h
   src/engine/audiodevicelisters.h
@@ -1088,6 +1091,7 @@ set(HEADERS
   src/smartplaylists/smartplaylistsearchtermwidget.h
   src/smartplaylists/smartplaylistsearchtermwidgetoverlay.h
   src/smartplaylists/smartplaylistsmodel.h
+  src/smartplaylists/smartplaylistssortfiltermodel.h
   src/smartplaylists/smartplaylistsviewcontainer.h
   src/smartplaylists/smartplaylistsview.h
   src/smartplaylists/smartplaylistwizard.h
@@ -1133,6 +1137,7 @@ set(HEADERS
 
   src/settings/settingsdialog.h
   src/settings/settingspage.h
+  src/settings/streamingsettingspage.h
   src/settings/settingsitemdelegate.h
   src/settings/behavioursettingspage.h
   src/settings/collectionsettingspage.h
@@ -1420,8 +1425,8 @@ if(WIN32)
 endif()
 
 if(HAVE_STREAMTAGREADER)
-  list(APPEND SOURCES src/tagreader/streamtagreader.cpp src/tagreader/tagreaderreadstreamrequest.cpp src/tagreader/tagreaderreadstreamreply.cpp)
-  list(APPEND HEADERS src/tagreader/tagreaderreadstreamreply.h)
+  list(APPEND SOURCES src/tagger/streamtagreader.cpp src/tagger/taggerreadstreamrequest.cpp src/tagger/taggerreadstreamreply.cpp)
+  list(APPEND HEADERS src/tagger/taggerreadstreamreply.h)
 endif()
 
 if(HAVE_DISCORD_RPC)
@@ -1443,7 +1448,7 @@ if(HAVE_GLOBALSHORTCUTS)
   endif()
 
   if(HAVE_X11_GLOBALSHORTCUTS)
-    list(APPEND SOURCES src/globalshortcuts/globalshortcutsbackend-x11.cpp src/globalshortcuts/globalshortcut.cpp src/globalshortcuts/globalshortcut-x11.cpp)
+    list(APPEND SOURCES src/globalshortcuts/globalshortcutsbackend-x11.cpp src/globalshortcuts/globalshortcut.cpp src/globalshortcuts/globalshortcut-x11.cpp src/globalshortcuts/x11keymapper.cpp)
     list(APPEND HEADERS src/globalshortcuts/globalshortcutsbackend-x11.h src/globalshortcuts/globalshortcut.h)
   endif()
 
@@ -1453,7 +1458,7 @@ if(HAVE_GLOBALSHORTCUTS)
   endif()
 
   if(WIN32)
-    list(APPEND SOURCES src/globalshortcuts/globalshortcutsbackend-win.cpp src/globalshortcuts/globalshortcut.cpp src/globalshortcuts/globalshortcut-win.cpp)
+    list(APPEND SOURCES src/globalshortcuts/globalshortcutsbackend-win.cpp src/globalshortcuts/globalshortcut.cpp src/globalshortcuts/globalshortcut-win.cpp src/globalshortcuts/windowskeymapper.cpp)
     list(APPEND HEADERS src/globalshortcuts/globalshortcutsbackend-win.h src/globalshortcuts/globalshortcut.h)
   endif()
 
