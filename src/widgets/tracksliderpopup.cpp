@@ -45,10 +45,13 @@ constexpr qreal kBlurRadius = 20.0;
 }  // namespace
 
 TrackSliderPopup::TrackSliderPopup(QWidget *parent)
-    : QWidget(parent),
+    : QWidget(parent, Qt::WindowTransparentForInput),
       font_metrics_(fontMetrics()),
       small_font_metrics_(fontMetrics()) {
 
+  // Native siblings (such as the macOS search field) can give this overlay its
+  // own native view. The window flag above also makes its transparent margin
+  // ignore native hit testing, before the event reaches QWidget's mouse filter.
   setAttribute(Qt::WA_TransparentForMouseEvents);
   setMouseTracking(true);
 

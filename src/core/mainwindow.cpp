@@ -1718,6 +1718,10 @@ void MainWindow::MediaPaused() {
 
   ui_->action_play_pause->setEnabled(true);
 
+  // A track can be loaded paused without passing through MediaPlaying().
+  const PlaylistItemPtr item = app_->player()->GetCurrentItem();
+  ui_->track_slider->SetCanSeek(item && !(item->options() & PlaylistItem::Option::SeekDisabled));
+
   if (!track_position_timer_->isActive()) {
     track_position_timer_->start();
   }
