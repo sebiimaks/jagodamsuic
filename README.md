@@ -1,48 +1,34 @@
-# :strawberry: Strawberry Music Player [![Build Status](https://github.com/strawberrymusicplayer/strawberry/actions/workflows/build.yaml/badge.svg?branch=master)](https://github.com/strawberrymusicplayer/strawberry/actions)
-[![Sponsor](https://img.shields.io/badge/-Sponsor-green?logo=github)](https://github.com/sponsors/jonaski)
-[![Patreon](https://img.shields.io/badge/patreon-donate-green.svg)](https://patreon.com/jonaskvinge)
-[![PayPal](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://paypal.me/jonaskvinge)
+# :blueberries: Jagoda
 
-Strawberry is a **music player and music collection organizer**, originally forked from *Clementine* in 2018.
-It’s written in **C++ using the Qt framework**, designed for **audiophiles and music collectors**.
-
-![Screenshot of Strawberry Music Player](https://raw.githubusercontent.com/strawberrymusicplayer/strawberry/master/data/screenshot/screenshot.png)
+Jagoda is a **music player and music collection organizer** for **audiophiles and music collectors**, written in **C++ using the Qt framework** and GStreamer.
+It is based on [Strawberry](https://github.com/strawberrymusicplayer/strawberry), which was forked from *Clementine* in 2018, with a compact main window: a navigation rail, a warm palette, separate collections and a playing bar that shows the audio format.
 
 ---
 
 ## :globe_with_meridians: Resources
 
-- **Website:** https://www.strawberrymusicplayer.org
-- **Wiki:** https://wiki.strawberrymusicplayer.org
-- **Forum:** https://forum.strawberrymusicplayer.org
-- **GitHub:** https://github.com/strawberrymusicplayer/strawberry
-- **Latest builds:** https://builds.strawberrymusicplayer.org
-- **openSUSE Build Service:**
-  - Stable: https://build.opensuse.org/package/show/home:jonaski:strawberry/strawberry
-  - Unstable: https://build.opensuse.org/package/show/home:jonaski:strawberry-dev/strawberry
-- **Ubuntu PPAs:**
-  - Stable: https://launchpad.net/~jonaski/+archive/ubuntu/strawberry
-  - Unstable: https://launchpad.net/~jonaski/+archive/ubuntu/strawberry-unstable
-- **Translations:** https://crowdin.com/project/strawberrymusicplayer
+- **Source code and issues:** https://github.com/sebiimaks/jagodamsuic
+- **Strawberry, which Jagoda is based on:**
+  - Website: https://www.strawberrymusicplayer.org
+  - Wiki: https://wiki.strawberrymusicplayer.org
+  - GitHub: https://github.com/strawberrymusicplayer/strawberry
+  - Translations: https://crowdin.com/project/strawberrymusicplayer
 
 ---
 
 ## :warning: Opening an Issue
 
-Before creating a new GitHub issue:
+Before creating a new issue:
 
-1. **Read the [FAQ](https://wiki.strawberrymusicplayer.org/wiki/FAQ)**.
-2. **Search existing issues** to avoid duplicates. If one already exists, comment there with any additional information.
-3. **Use the [forum](https://forum.strawberrymusicplayer.org/)** for technical problems, discussions or feature suggestions — it’s better suited for back-and-forth conversation.
-4. **Feature requests are not accepted on GitHub.** Issues created for feature requests will be closed. You can still discuss ideas on the forum.
-5. **Flatpak users:** We do **not** maintain the Flatpak package. Report Flatpak-specific issues via [Flatpak support](https://flatpak.org/about/).
+1. **Search existing issues** to avoid duplicates. If one already exists, comment there with any additional information.
+2. Check whether the problem also happens in Strawberry. Problems that do should also be reported to [Strawberry](https://github.com/strawberrymusicplayer/strawberry).
 
 ---
 
 ## :moneybag: Sponsoring
 
-Strawberry is **free software released under the GPL**.
-If you enjoy using it, please consider **supporting development** through sponsorship or donation.
+Jagoda is **free software released under the GPL**, based on Strawberry by Jonas Kvinge.
+If you enjoy using it, please consider **supporting the development of Strawberry** through sponsorship or donation.
 
 **Sponsorship options:**
 1. [Patreon](https://www.patreon.com/jonaskvinge)
@@ -89,7 +75,7 @@ Supporting open-source developers helps ensure continued maintenance and improve
 
 ## :gear: Requirements
 
-To build Strawberry from source, you’ll need:
+To build Jagoda from source, you’ll need:
 
 **Dependencies:**
 - [CMake 3.25 or higher](https://cmake.org/)
@@ -125,19 +111,16 @@ Also install GStreamer plugins **base**, **good**, and optionally **bad**, **ugl
 
 **Get the code:**
 
-    git clone --recursive https://github.com/strawberrymusicplayer/strawberry
+    git clone --recursive https://github.com/sebiimaks/jagodamsuic
 
 **Build and install:**
 
-    cd strawberry
+    cd jagodamsuic
     cmake -S . -B build
     cmake --build build --parallel $(nproc)
     sudo cmake --install build
 
-For building on Windows with Visual Studio 2022/2026, see: :point_right: https://github.com/strawberrymusicplayer/strawberry-msvc-build-tools
+The program is installed as `jagoda`, and on macOS it's `Jagoda.app`.
 
----
-
-## :package: Packaging status
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/strawberry.svg?columns=3&header=Strawberry&exclude_unsupported=1)](https://repology.org/metapackage/strawberry/versions)
+When Jagoda starts for the first time, it moves Strawberry's settings, collection and caches to its own folders, so an existing Strawberry setup carries over, and Strawberry starts empty afterwards.
+Passwords saved in the keyring aren't moved, so services that use them need logging into again.

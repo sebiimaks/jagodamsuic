@@ -21,6 +21,7 @@
 
 #include <chrono>
 
+#include <QGuiApplication>
 #include <QObject>
 #include <QCoreApplication>
 #include <QVariant>
@@ -195,7 +196,7 @@ void SleepInhibitor::ReleaseTimeout() {
 
 void SleepInhibitor::Acquire(const Backend backend) {
 
-  const QString application = QCoreApplication::applicationName();
+  const QString application = QGuiApplication::applicationDisplayName();
   const QString reason = tr("Playing music");
 
   QDBusConnection bus = QDBusConnection::sessionBus();
@@ -208,7 +209,7 @@ void SleepInhibitor::Acquire(const Backend backend) {
       // The portal is the first backend tried, so a new request starts here.
       acquire_errors_.clear();
       // Subscribe to the Response signal before the request is made so the response is not missed, the request object path is predictable from the handle token.
-      const QString handle_token = u"strawberry_sleep_inhibit_%1"_s.arg(++portal_request_counter_);
+      const QString handle_token = u"jagoda_sleep_inhibit_%1"_s.arg(++portal_request_counter_);
       QString sender = bus.baseService().mid(1);
       sender.replace(u'.', u'_');
       portal_handle_ = QDBusObjectPath(u"/org/freedesktop/portal/desktop/request/%1/%2"_s.arg(sender, handle_token));

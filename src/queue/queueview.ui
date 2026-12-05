@@ -15,7 +15,7 @@
   </property>
   <property name="windowIcon">
    <iconset>
-    <normaloff>:/icons/64x64/strawberry.png</normaloff>:/icons/64x64/strawberry.png</iconset>
+    <normaloff>:/icons/64x64/jagoda.png</normaloff>:/icons/64x64/jagoda.png</iconset>
   </property>
   <layout class="QVBoxLayout" name="layout_queueview">
    <property name="spacing">

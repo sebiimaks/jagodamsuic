@@ -15,7 +15,7 @@
   </property>
   <property name="windowIcon">
    <iconset resource="../../data/icons.qrc">
-    <normaloff>:/icons/64x64/strawberry.png</normaloff>:/icons/64x64/strawberry.png</iconset>
+    <normaloff>:/icons/64x64/jagoda.png</normaloff>:/icons/64x64/jagoda.png</iconset>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout_3">
    <item>
@@ -135,7 +135,7 @@
         <item>
          <widget class="QLabel" name="label_error_text">
           <property name="text">
-           <string>Strawberry was unable to find results for this file</string>
+           <string>Jagoda was unable to find results for this file</string>
           </property>
           <property name="textFormat">
            <enum>Qt::PlainText</enum>

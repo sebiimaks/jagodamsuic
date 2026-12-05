@@ -496,9 +496,13 @@ endif()
 
 add_executable(strawberry)
 
+# The program is called Jagoda, Windows keeps the name its installer uses.
 if(APPLE)
+  set_target_properties(strawberry PROPERTIES OUTPUT_NAME Jagoda)
   set_target_properties(strawberry PROPERTIES MACOSX_BUNDLE TRUE)
   set_target_properties(strawberry PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/dist/macos/Info.plist")
+elseif(NOT WIN32)
+  set_target_properties(strawberry PROPERTIES OUTPUT_NAME jagoda)
 endif()
 
 if(WIN32 AND NOT ENABLE_WIN32_CONSOLE)
@@ -531,6 +535,7 @@ set(SOURCES
   src/core/networkproxyfactory.cpp
   src/core/settings.cpp
   src/core/settingsmigration.cpp
+  src/core/strawberrymigration.cpp
   src/core/settingsprovider.cpp
   src/core/signalchecker.cpp
   src/core/song.cpp
@@ -1902,7 +1907,7 @@ if(NOT APPLE)
 endif()
 
 if(HAVE_TRANSLATIONS AND INSTALL_TRANSLATIONS AND INSTALL_TRANSLATIONS_FILES)
-  install(FILES ${INSTALL_TRANSLATIONS_FILES} DESTINATION share/strawberry/translations)
+  install(FILES ${INSTALL_TRANSLATIONS_FILES} DESTINATION share/jagoda/translations)
 endif()
 
 optional_component_summary_show()

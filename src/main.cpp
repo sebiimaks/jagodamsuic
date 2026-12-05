@@ -76,6 +76,7 @@
 #include "core/standardpaths.h"
 #include "core/settings.h"
 #include "core/settingsmigration.h"
+#include "core/strawberrymigration.h"
 
 #include "utilities/envutils.h"
 #include "utilities/styleutils.h"
@@ -148,14 +149,14 @@ int main(int argc, char *argv[]) {
   mac::MacMain();
 #endif
 
-  QCoreApplication::setApplicationName(u"Strawberry"_s);
-  QCoreApplication::setOrganizationName(u"Strawberry"_s);
+  QCoreApplication::setApplicationName(u"Jagoda"_s);
+  QCoreApplication::setOrganizationName(u"Jagoda"_s);
   QCoreApplication::setApplicationVersion(QStringLiteral(STRAWBERRY_VERSION_DISPLAY));
-  QCoreApplication::setOrganizationDomain(u"strawberrymusicplayer.org"_s);
+  QCoreApplication::setOrganizationDomain(u"sebiimaks.github.io"_s);
 
   // This makes us show up nicely in gnome-volume-control
-  g_set_application_name("Strawberry");
-  g_setenv("PULSE_PROP_application.icon_name", "strawberry", TRUE);
+  g_set_application_name("Jagoda");
+  g_setenv("PULSE_PROP_application.icon_name", "jagoda", TRUE);
   g_setenv("PULSE_PROP_media.role", "music", TRUE);
 
   RegisterMetaTypes();
@@ -175,7 +176,7 @@ int main(int argc, char *argv[]) {
     logging::SetLevels(options.log_levels());
     if (!single_app.isPrimaryInstance()) {
       if (options.is_empty()) {
-        qLog(Info) << "Strawberry is already running - activating existing window (1)";
+        qLog(Info) << "Jagoda is already running - activating existing window (1)";
       }
       if (!single_app.sendMessage(options.Serialize())) {
         qLog(Error) << "Could not send message to primary instance.";
@@ -190,7 +191,7 @@ int main(int argc, char *argv[]) {
 #endif
 
   // Output the version, so when people attach log output to bug reports they don't have to tell us which version they're using.
-  qLog(Info) << "Strawberry" << STRAWBERRY_VERSION_DISPLAY << "Qt" << QLibraryInfo::version().toString();
+  qLog(Info) << "Jagoda" << STRAWBERRY_VERSION_DISPLAY << "Qt" << QLibraryInfo::version().toString();
   qLog(Info) << QStringLiteral("%1 %2 - (%3 %4) [%5]").arg(QSysInfo::prettyProductName(), QSysInfo::productVersion(), QSysInfo::kernelType(), QSysInfo::kernelVersion(), QSysInfo::currentCpuArchitecture());
 
   // Seed the random number generators.
@@ -201,15 +202,15 @@ int main(int argc, char *argv[]) {
   Utilities::IncreaseFDLimit();
 #endif
 
-  QGuiApplication::setApplicationDisplayName(u"Strawberry Music Player"_s);
-  QGuiApplication::setDesktopFileName(u"org.strawberrymusicplayer.strawberry"_s);
+  QGuiApplication::setApplicationDisplayName(u"Jagoda"_s);
+  QGuiApplication::setDesktopFileName(u"io.github.sebiimaks.jagoda"_s);
   QGuiApplication::setQuitOnLastWindowClosed(false);
 
   QApplication a(argc, argv);
 
 #ifdef Q_OS_LINUX
   if (Utilities::IsWSL()) {
-    const QString message = u"Strawberry is not supported when running under the Windows Subsystem for Linux (WSL). Please use the native Windows version instead."_s;
+    const QString message = u"Jagoda is not supported when running under the Windows Subsystem for Linux (WSL). Please use the native Windows version instead."_s;
     qLog(Error) << message;
     QMessageBox::critical(nullptr, u"Unsupported environment"_s, message);
     return 1;
@@ -219,7 +220,7 @@ int main(int argc, char *argv[]) {
   KDSingleApplication single_app(QCoreApplication::applicationName().toLower(), KDSingleApplication::Option::IncludeUsernameInSocketName);
   if (!single_app.isPrimaryInstance()) {
     if (options.is_empty()) {
-      qLog(Info) << "Strawberry is already running - activating existing window (2)";
+      qLog(Info) << "Jagoda is already running - activating existing window (2)";
     }
     if (!single_app.sendMessage(options.Serialize())) {
       qLog(Error) << "Could not send message to primary instance.";
@@ -227,10 +228,27 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
+  // Jagoda used to be called Strawberry, its settings and folders are moved before anything reads the settings or writes to the folders.
+  // The messages aren't translated, since the language is in the settings which aren't moved yet.
+  switch (StrawberryMigration::Migrate()) {
+    case StrawberryMigration::Result::NothingToMove:
+    case StrawberryMigration::Result::Moved:
+      break;
+    case StrawberryMigration::Result::PartlyMoved:{
+      const StrawberryMigration::Folders strawberry_folders = StrawberryMigration::StrawberryFolders();
+      const QString folders = QStringList({ QDir::toNativeSeparators(strawberry_folders.data), QDir::toNativeSeparators(strawberry_folders.cache) }).join(u'\n');
+      QMessageBox::warning(nullptr, u"Jagoda"_s, u"Some of Strawberry's settings or files couldn't be moved to Jagoda, so they are still in Strawberry's folders:\n\n%1"_s.arg(folders));
+      break;
+    }
+    case StrawberryMigration::Result::StrawberryRunning:
+      QMessageBox::information(nullptr, u"Jagoda"_s, u"Jagoda takes over Strawberry's settings and collection when it starts for the first time. Quit Strawberry, then start Jagoda again."_s);
+      return 0;
+  }
+
   QThread::currentThread()->setObjectName(u"Main"_s);
 
   if (QGuiApplication::platformName() != "wayland"_L1) {
-    QGuiApplication::setWindowIcon(IconLoader::Load(u"strawberry"_s));
+    QGuiApplication::setWindowIcon(IconLoader::Load(u"jagoda"_s));
   }
 
 #if defined(USE_BUNDLE)
@@ -239,7 +257,7 @@ int main(int argc, char *argv[]) {
 
   GstStartup::Initialize();
 
-  // Gnome on Ubuntu has menu icons disabled by default.  I think that's a bad idea, and makes some menus in Strawberry look confusing.
+  // Gnome on Ubuntu has menu icons disabled by default.  I think that's a bad idea, and makes some menus in Jagoda look confusing.
   QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
 
   SettingsMigration::Migrate();
@@ -382,7 +400,7 @@ int main(int argc, char *argv[]) {
 
   const QString database_error = app.database()->startup_error();
   if (!database_error.isEmpty()) {
-    QMessageBox::critical(nullptr, u"Strawberry Music Player"_s, database_error);
+    QMessageBox::critical(nullptr, u"Jagoda"_s, database_error);
     app.database()->Close();
     return 1;
   }

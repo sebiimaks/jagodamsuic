@@ -52,6 +52,8 @@
         <file>icons/128x128/help-hint.png</file>
         <file>icons/128x128/intel.png</file>
         <file>icons/128x128/jack.png</file>
+        <file>icons/128x128/jagoda.png</file>
+        <file>icons/128x128/jagoda-grey.png</file>
         <file>icons/128x128/keyboard.png</file>
         <file>icons/128x128/list-add.png</file>
         <file>icons/128x128/list-remove.png</file>
@@ -72,8 +74,6 @@
         <file>icons/128x128/speaker.png</file>
         <file>icons/128x128/star-grey.png</file>
         <file>icons/128x128/star.png</file>
-        <file>icons/128x128/strawberry.png</file>
-        <file>icons/128x128/strawberry-grey.png</file>
         <file>icons/128x128/tools-wizard.png</file>
         <file>icons/128x128/view-choose.png</file>
         <file>icons/128x128/view-fullscreen.png</file>
@@ -154,6 +154,8 @@
         <file>icons/64x64/help-hint.png</file>
         <file>icons/64x64/intel.png</file>
         <file>icons/64x64/jack.png</file>
+        <file>icons/64x64/jagoda.png</file>
+        <file>icons/64x64/jagoda-grey.png</file>
         <file>icons/64x64/keyboard.png</file>
         <file>icons/64x64/list-add.png</file>
         <file>icons/64x64/list-remove.png</file>
@@ -175,8 +177,6 @@
         <file>icons/64x64/speaker.png</file>
         <file>icons/64x64/star-grey.png</file>
         <file>icons/64x64/star.png</file>
-        <file>icons/64x64/strawberry.png</file>
-        <file>icons/64x64/strawberry-grey.png</file>
         <file>icons/64x64/tools-wizard.png</file>
         <file>icons/64x64/view-choose.png</file>
         <file>icons/64x64/view-fullscreen.png</file>
@@ -258,6 +258,8 @@
         <file>icons/48x48/help-hint.png</file>
         <file>icons/48x48/intel.png</file>
         <file>icons/48x48/jack.png</file>
+        <file>icons/48x48/jagoda.png</file>
+        <file>icons/48x48/jagoda-grey.png</file>
         <file>icons/48x48/keyboard.png</file>
         <file>icons/48x48/list-add.png</file>
         <file>icons/48x48/list-remove.png</file>
@@ -282,8 +284,6 @@
         <file>icons/48x48/speaker.png</file>
         <file>icons/48x48/star-grey.png</file>
         <file>icons/48x48/star.png</file>
-        <file>icons/48x48/strawberry.png</file>
-        <file>icons/48x48/strawberry-grey.png</file>
         <file>icons/48x48/tools-wizard.png</file>
         <file>icons/48x48/view-choose.png</file>
         <file>icons/48x48/view-fullscreen.png</file>
@@ -365,6 +365,8 @@
         <file>icons/32x32/help-hint.png</file>
         <file>icons/32x32/intel.png</file>
         <file>icons/32x32/jack.png</file>
+        <file>icons/32x32/jagoda.png</file>
+        <file>icons/32x32/jagoda-grey.png</file>
         <file>icons/32x32/keyboard.png</file>
         <file>icons/32x32/list-add.png</file>
         <file>icons/32x32/list-remove.png</file>
@@ -389,8 +391,6 @@
         <file>icons/32x32/speaker.png</file>
         <file>icons/32x32/star-grey.png</file>
         <file>icons/32x32/star.png</file>
-        <file>icons/32x32/strawberry.png</file>
-        <file>icons/32x32/strawberry-grey.png</file>
         <file>icons/32x32/tools-wizard.png</file>
         <file>icons/32x32/view-choose.png</file>
         <file>icons/32x32/view-fullscreen.png</file>
@@ -472,6 +472,8 @@
         <file>icons/22x22/help-hint.png</file>
         <file>icons/22x22/intel.png</file>
         <file>icons/22x22/jack.png</file>
+        <file>icons/22x22/jagoda.png</file>
+        <file>icons/22x22/jagoda-grey.png</file>
         <file>icons/22x22/keyboard.png</file>
         <file>icons/22x22/list-add.png</file>
         <file>icons/22x22/list-remove.png</file>
@@ -496,8 +498,6 @@
         <file>icons/22x22/speaker.png</file>
         <file>icons/22x22/star-grey.png</file>
         <file>icons/22x22/star.png</file>
-        <file>icons/22x22/strawberry.png</file>
-        <file>icons/22x22/strawberry-grey.png</file>
         <file>icons/22x22/tools-wizard.png</file>
         <file>icons/22x22/view-choose.png</file>
         <file>icons/22x22/view-fullscreen.png</file>

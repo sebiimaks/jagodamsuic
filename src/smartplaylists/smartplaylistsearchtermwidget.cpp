@@ -392,7 +392,7 @@ void SmartPlaylistSearchTermWidget::RelativeValueChanged() {
 
   // Explain to the user why they can't proceed, but not while the term is set, the first value is set before the second one.
   if (!setting_term_ && ui_->value_date_numeric1->value() >= ui_->value_date_numeric2->value()) {
-    QMessageBox::warning(this, u"Strawberry"_s, tr("The second value must be greater than the first one!"));
+    QMessageBox::warning(this, u"Jagoda"_s, tr("The second value must be greater than the first one!"));
   }
   // Emit the signal in any case, so the Next button will be disabled
   Q_EMIT Changed();

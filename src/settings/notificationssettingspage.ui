@@ -17,7 +17,7 @@
    <item>
     <widget class="QLabel" name="label_info">
      <property name="text">
-      <string>Strawberry can show a message when the track changes.</string>
+      <string>Jagoda can show a message when the track changes.</string>
      </property>
     </widget>
    </item>
@@ -354,7 +354,7 @@
         </item>
         <item>
          <property name="text">
-          <string>Strawberry Red</string>
+          <string>Berry Red</string>
          </property>
         </item>
         <item>

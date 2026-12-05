@@ -33,8 +33,8 @@ namespace {
 // The WCAG minimum contrast for normal text.
 constexpr float kMinimumTextContrast = 4.5F;
 
-// The accent used when none is configured, a berry red.
-constexpr QRgb kFallbackAccent = 0xC8264A;
+// The accent used when none is configured, a blueberry indigo.
+constexpr QRgb kFallbackAccent = 0x4F5BD5;
 
 // Converts a gamma encoded sRGB channel to linear light.
 float LinearChannel(const float channel) {

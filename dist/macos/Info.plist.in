@@ -7,19 +7,21 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>English</string>
   <key>CFBundleExecutable</key>
-  <string>strawberry</string>
+  <string>Jagoda</string>
   <key>CFBundleGetInfoString</key>
-  <string>Strawberry ${STRAWBERRY_VERSION_DISPLAY}</string>
+  <string>Jagoda ${STRAWBERRY_VERSION_DISPLAY}</string>
   <key>CFBundleIconFile</key>
-  <string>strawberry.icns</string>
+  <string>jagoda.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>org.strawberrymusicplayer.strawberry</string>
+  <string>io.github.sebiimaks.jagoda</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleLongVersionString</key>
   <string>${STRAWBERRY_VERSION_DISPLAY}</string>
   <key>CFBundleName</key>
-  <string>Strawberry</string>
+  <string>Jagoda</string>
+  <key>CFBundleDisplayName</key>
+  <string>Jagoda</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -44,7 +46,7 @@
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>CFBundleURLName</key>
-      <string>org.strawberrymusicplayer.strawberry</string>
+      <string>io.github.sebiimaks.jagoda</string>
       <key>CFBundleURLSchemes</key>
       <array>
         <string>tidal</string>
