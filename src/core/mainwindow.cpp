@@ -135,6 +135,7 @@
 #include "osd/osdbase.h"
 #include "context/contextview.h"
 #include "collection/collectionmanager.h"
+#include "collection/collectionlist.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectiondirectorymodel.h"
 #include "collection/collectionviewcontainer.h"
@@ -144,6 +145,7 @@
 #include "collection/collectionview.h"
 #include "collection/collectionswitcher.h"
 #include "playlist/playlist.h"
+#include "playlist/albummodecontroller.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
 #include "playlist/playlistlistcontainer.h"
@@ -1030,6 +1032,13 @@ MainWindow::MainWindow(Application *app,
 
   // Load playlists
   app_->playlist_manager()->Init(ui_->playlist_sequence, ui_->playlist);
+
+  AlbumModeController *album_mode = new AlbumModeController(app_->collection_model(), collection_view_->view(), ui_->playlist,
+                                                           app_->playlist_manager(), app_->albumcover_loader(), this);
+  QObject::connect(album_mode, &AlbumModeController::PlayRequested, this, [this](const QModelIndex &index) {
+    PlayIndex(index, Playlist::AutoScroll::Never);
+  });
+  QObject::connect(app_->collection()->collection_list(), &CollectionList::CurrentChanged, album_mode, &AlbumModeController::CollectionChanged);
 
   queue_view_->SetPlaylistManager(app_->playlist_manager());
 
@@ -2255,6 +2264,11 @@ void MainWindow::AddToPlaylist(QMimeData *q_mimedata) {
 
   if (!q_mimedata) return;
 
+  // Explicit append/queue/drop commands target the user's playlist, not the album being browsed.
+  if (app_->playlist_manager()->IsAlbumPlaylist(app_->playlist_manager()->current_id())) {
+    app_->playlist_manager()->ShowPlaylists();
+  }
+
   if (MimeData *mimedata = qobject_cast<MimeData*>(q_mimedata)) {
     // Should we replace the flags with the user's preference?
     if (mimedata->override_user_settings_) {
@@ -2424,8 +2438,9 @@ void MainWindow::ShowPlaylistContextMenu(const QPoint global_pos, const QModelIn
   ui_->action_renumber_tracks->setVisible(local_songs > 0 && !cue_selected && editable >= 2 && track_column);
   ui_->action_selection_set_value->setVisible(editable >= 2 && !cue_selected && !track_column);
   ui_->action_edit_value->setVisible(editable > 0 && !cue_selected);
-  ui_->action_remove_from_playlist->setEnabled(selected > 0);
-  ui_->action_remove_from_playlist->setVisible(selected > 0);
+  const bool can_remove = selected > 0 && ui_->playlist->view()->structural_editing_enabled();
+  ui_->action_remove_from_playlist->setEnabled(can_remove);
+  ui_->action_remove_from_playlist->setVisible(can_remove);
 
   playlist_show_in_collection_->setVisible(false);
   playlist_copy_to_collection_->setVisible(false);
@@ -2978,7 +2993,7 @@ void MainWindow::PlaylistClearCurrent() {
 
   // The playlist is kept, since the current playlist can be changed or closed while the confirmation is open.
   const QPointer<Playlist> playlist = app_->playlist_manager()->current();
-  if (!playlist) return;
+  if (!playlist || app_->playlist_manager()->IsAlbumPlaylist(playlist->id())) return;
 
   if (playlist->rowCount() > Playlist::kUndoItemLimit) {
     QMessageBox messagebox(QMessageBox::Warning, tr("Clear playlist"), tr("Playlist has %1 songs, too large to undo, are you sure you want to clear the playlist?").arg(playlist->rowCount()), QMessageBox::Ok | QMessageBox::Cancel);

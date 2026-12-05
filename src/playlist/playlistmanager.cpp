@@ -37,6 +37,7 @@
 #include <QString>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUndoStack>
 #include <QAbstractItemModel>
 #include <QScrollBar>
 #include <QSettings>
@@ -83,6 +84,9 @@ PlaylistManager::PlaylistManager(const SharedPtr<TaskManager> task_manager,
       playlist_container_(nullptr),
       current_(-1),
       active_(-1),
+      last_playlist_(-1),
+      album_preview_(-1),
+      next_album_id_(-2),
       save_sequence_(0) {
 
   setObjectName(QLatin1String(QObject::metaObject()->className()));
@@ -197,6 +201,82 @@ void PlaylistManager::PendingPlaylistSaved(Playlist *playlist) {
 
 }
 
+QList<int> PlaylistManager::playlist_ids() const {
+
+  QList<int> ids;
+  for (auto it = playlists_.cbegin(); it != playlists_.cend(); ++it) {
+    if (!it->album) ids << it.key();
+  }
+  return ids;
+
+}
+
+bool PlaylistManager::IsAlbumPlaylist(const int id) const {
+  const auto it = playlists_.constFind(id);
+  return it != playlists_.cend() && it->album;
+}
+
+Playlist *PlaylistManager::ShowAlbum(const SongList &songs, const QString &title) {
+
+  // Reuse an unchanged snapshot, especially when it is playing, so its current row, queue and item identities are retained.
+  for (auto it = playlists_.begin(); it != playlists_.end(); ++it) {
+    if (!it->album) continue;
+    const SongList existing = it->p->GetAllSongs();
+    if (existing.count() != songs.count()) continue;
+    bool matches = true;
+    for (int i = 0; i < songs.count(); ++i) {
+      if (existing[i] != songs[i] || existing[i].id() != songs[i].id()) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    const bool changed = current_ != it.key() || it->name != title;
+    it->name = title;
+    album_preview_ = it.key();
+    Playlist *preview = it->p;
+    if (changed) SetCurrentPlaylist(album_preview_);
+    RemoveUnusedAlbumPlaylists();
+    return preview;
+  }
+
+  // Never refill a playing album while browsing: it remains the playback snapshot until another track is explicitly played.
+  const int id = next_album_id_--;
+  Playlist *preview = new Playlist(task_manager_, url_handlers_, nullptr, collection_backend_, tagger_client_, id, QString(), false);
+  preview->set_sequence(sequence_);
+  preview->InsertSongsOrCollectionItems(songs);
+  preview->undo_stack()->clear();
+  RegisterPlaylist(preview, id, title, false, true);
+  album_preview_ = id;
+  SetCurrentPlaylist(id);
+  RemoveUnusedAlbumPlaylists();
+  return preview;
+
+}
+
+void PlaylistManager::ShowPlaylists() {
+
+  if (playlists_.contains(last_playlist_) && !IsAlbumPlaylist(last_playlist_)) {
+    SetCurrentPlaylist(last_playlist_);
+  }
+
+}
+
+void PlaylistManager::RemoveUnusedAlbumPlaylists() {
+
+  for (auto it = playlists_.begin(); it != playlists_.end();) {
+    if (!it->album || it.key() == active_ || it.key() == album_preview_) {
+      ++it;
+      continue;
+    }
+    Playlist *playlist = it->p;
+    it = playlists_.erase(it);
+    UnregisterPlaylist(playlist);
+    delete playlist;
+  }
+
+}
+
 QList<Playlist*> PlaylistManager::GetAllPlaylists() const {
 
   QList<Playlist*> result;
@@ -229,7 +309,7 @@ Playlist *PlaylistManager::AddPlaylist(const int id, const QString &name, const 
 
 }
 
-void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite) {
+void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite, const bool album) {
 
   QObject::connect(playlist, &Playlist::CurrentSongChanged, this, &PlaylistManager::CurrentSongChanged);
   QObject::connect(playlist, &Playlist::CurrentSongMetadataChanged, this, &PlaylistManager::CurrentSongMetadataChanged);
@@ -246,9 +326,9 @@ void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const Q
   QObject::connect(playlist_container_->view(), &PlaylistView::ColumnAlignmentChanged, playlist, &Playlist::SetColumnAlignment);
   QObject::connect(&*current_albumcover_loader_, &CurrentAlbumCoverLoader::AlbumCoverLoaded, playlist, &Playlist::AlbumCoverLoaded);
 
-  playlists_[id] = Data(playlist, name);
+  playlists_[id] = Data(playlist, name, album);
 
-  Q_EMIT PlaylistAdded(id, name, favorite);
+  if (!album) Q_EMIT PlaylistAdded(id, name, favorite);
 
   if (current_ == -1) {
     SetCurrentPlaylist(id);
@@ -298,6 +378,7 @@ void PlaylistManager::Load(const QString &filename) {
 
 void PlaylistManager::Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) {
 
+  if (id < 0 || IsAlbumPlaylist(id)) return;
   if (playlists_.contains(id)) {
     parser_->Save(playlist_name, playlist(id)->GetAllSongs(), filename, path_type);
   }
@@ -322,6 +403,8 @@ void PlaylistManager::ItemsLoadedForSavePlaylist(const QString &playlist_name, c
 
 void PlaylistManager::SaveWithUI(const int id, const QString &playlist_name) {
 
+  const int actual_id = id == -1 ? current_id() : id;
+  if (actual_id < 0 || IsAlbumPlaylist(actual_id)) return;
   Settings s;
   s.beginGroup(PlaylistSettings::kSettingsGroup);
   QString last_save_filter = s.value(PlaylistSettings::kLastSaveFilter, parser()->default_filter()).toString();
@@ -424,6 +507,7 @@ QString PlaylistManager::GetSaveFileName(const QString &filename, const QString 
 
 void PlaylistManager::Rename(const int id, const QString &new_name) {
 
+  if (id < 0 || IsAlbumPlaylist(id)) return;
   // Using operator[] below would add an entry without a playlist for an id that is not open.
   if (!playlists_.contains(id)) {
     qLog(Error) << "Can't rename playlist" << id << "since it is not open";
@@ -439,6 +523,7 @@ void PlaylistManager::Rename(const int id, const QString &new_name) {
 
 void PlaylistManager::Favorite(const int id, const bool favorite) {
 
+  if (id < 0 || IsAlbumPlaylist(id)) return;
   if (playlists_.contains(id)) {
     // If playlists_ contains this playlist, its means it's opened: star or unstar it.
     playlist_backend_->FavoritePlaylist(id, favorite);
@@ -465,10 +550,10 @@ bool PlaylistManager::Close(const int id) {
 bool PlaylistManager::ClosePlaylist(const int id, const bool delete_playlist) {
 
   // Won't allow removing the last playlist
-  if (playlists_.count() <= 1 || !playlists_.contains(id)) return false;
+  if (IsAlbumPlaylist(id) || playlist_ids().count() <= 1 || !playlists_.contains(id)) return false;
 
   int next_id = -1;
-  const QList<int> playlist_ids = playlists_.keys();
+  const QList<int> playlist_ids = this->playlist_ids();
   for (const int possible_next_id : playlist_ids) {
     if (possible_next_id != id) {
       next_id = possible_next_id;
@@ -479,6 +564,7 @@ bool PlaylistManager::ClosePlaylist(const int id, const bool delete_playlist) {
 
   if (id == active_) SetActivePlaylist(next_id);
   if (id == current_) SetCurrentPlaylist(next_id);
+  if (id == last_playlist_) last_playlist_ = next_id;
 
   Data data = playlists_.take(id);
   Q_EMIT PlaylistClosed(id);
@@ -606,6 +692,7 @@ void PlaylistManager::OneOfPlaylistsQueueChanged() {
 void PlaylistManager::SetCurrentPlaylist(const int id) {
 
   Q_ASSERT(playlists_.contains(id));
+  if (!playlists_.contains(id)) return;
 
   // Save the scroll position for the current playlist.
   if (playlists_.contains(current_)) {
@@ -613,6 +700,8 @@ void PlaylistManager::SetCurrentPlaylist(const int id) {
   }
 
   current_ = id;
+  if (IsAlbumPlaylist(id)) album_preview_ = id;
+  else last_playlist_ = id;
   Q_EMIT CurrentChanged(current(), playlists_.value(id).scroll_position);
   UpdateSummaryText();
 
@@ -621,6 +710,7 @@ void PlaylistManager::SetCurrentPlaylist(const int id) {
 void PlaylistManager::SetActivePlaylist(const int id) {
 
   Q_ASSERT(playlists_.contains(id));
+  if (!playlists_.contains(id)) return;
 
   // Kinda a hack: unset the current item from the old active playlist before setting the new one
   if (active_ != -1 && active_ != id) active()->set_current_row(-1);
@@ -628,6 +718,7 @@ void PlaylistManager::SetActivePlaylist(const int id) {
   active_ = id;
 
   Q_EMIT ActiveChanged(active());
+  RemoveUnusedAlbumPlaylists();
 
 }
 
@@ -643,18 +734,22 @@ void PlaylistManager::SetActiveToCurrent() {
 }
 
 void PlaylistManager::ClearCurrent() {
+  if (IsAlbumPlaylist(current_id())) return;
   current()->Clear();
 }
 
 void PlaylistManager::ShuffleCurrent() {
+  if (IsAlbumPlaylist(current_id())) return;
   current()->Shuffle();
 }
 
 void PlaylistManager::RemoveDuplicatesCurrent() {
+  if (IsAlbumPlaylist(current_id())) return;
   current()->RemoveDuplicateSongs();
 }
 
 void PlaylistManager::RemoveUnavailableCurrent() {
+  if (IsAlbumPlaylist(current_id())) return;
   current()->RemoveUnavailableSongs();
 }
 
@@ -665,7 +760,11 @@ void PlaylistManager::SetActivePaused() { active()->Paused(); }
 void PlaylistManager::SetActiveStopped() { active()->Stopped(); }
 
 void PlaylistManager::ChangePlaylistOrder(const QList<int> &ids) {
-  playlist_backend_->SetPlaylistOrder(ids);
+  QList<int> regular_ids;
+  for (const int id : ids) {
+    if (playlists_.contains(id) && !IsAlbumPlaylist(id)) regular_ids << id;
+  }
+  playlist_backend_->SetPlaylistOrder(regular_ids);
 }
 
 void PlaylistManager::UpdateSummaryText() {
@@ -748,6 +847,7 @@ void PlaylistManager::SongChangeRequestProcessed(const QUrl &url, const bool val
 
 void PlaylistManager::InsertUrls(const int id, const QList<QUrl> &urls, const int pos, const bool play_now, const bool enqueue, const bool signal) {
 
+  if (IsAlbumPlaylist(id)) return;
   Q_ASSERT(playlists_.contains(id));
 
   playlists_.constFind(id)->p->InsertUrls(urls, pos, play_now, enqueue, /*enqueue_next=*/false, signal);
@@ -756,6 +856,7 @@ void PlaylistManager::InsertUrls(const int id, const QList<QUrl> &urls, const in
 
 void PlaylistManager::InsertSongs(const int id, const SongList &songs, const int pos, const bool play_now, const bool enqueue, const bool signal) {
 
+  if (IsAlbumPlaylist(id)) return;
   Q_ASSERT(playlists_.contains(id));
 
   playlists_.constFind(id)->p->InsertSongs(songs, pos, play_now, enqueue, /*enqueue_next=*/false, signal);
@@ -764,6 +865,7 @@ void PlaylistManager::InsertSongs(const int id, const SongList &songs, const int
 
 void PlaylistManager::RemoveItemsWithoutUndo(const int id, const QList<int> &indices) {
 
+  if (IsAlbumPlaylist(id)) return;
   Q_ASSERT(playlists_.contains(id));
 
   playlists_.constFind(id)->p->RemoveItemsWithoutUndo(indices);
@@ -771,6 +873,7 @@ void PlaylistManager::RemoveItemsWithoutUndo(const int id, const QList<int> &ind
 }
 
 void PlaylistManager::RemoveCurrentSong() const {
+  if (IsAlbumPlaylist(active_id())) return;
   active()->removeRows(active()->current_index().row(), 1);
 }
 
@@ -785,6 +888,7 @@ void PlaylistManager::RemoveDeletedSongs() {
 
 void PlaylistManager::Open(const int id) {
 
+  if (id < 0) return;
   if (playlists_.contains(id)) {
     return;
   }
@@ -824,6 +928,7 @@ bool PlaylistManager::IsPlaylistOpen(const int id) {
 
 void PlaylistManager::PlaySmartPlaylist(PlaylistGeneratorPtr generator, bool as_new, bool clear) {
 
+  if (!as_new && IsAlbumPlaylist(current_id())) ShowPlaylists();
   if (as_new) {
     New(generator->name());
   }
@@ -899,6 +1004,7 @@ void PlaylistManager::SaveAllPlaylists() {
   };
   for (QMap<int, Data>::const_iterator it = playlists_.constBegin(); it != playlists_.constEnd(); ++it) {
     const Data &data = *it;
+    if (data.album) continue;
 
     // The playlist name can contain characters that are not valid in a filename, a "/" would point to a directory that doesn't exist.
     QString filename = data.name;

@@ -685,6 +685,7 @@ set(SOURCES
 
   src/collection/collectionmanager.cpp
   src/collection/collectionlist.cpp
+  src/widgets/headerdropdown.cpp
   src/collection/collectionswitcher.cpp
   src/collection/collectionmodel.cpp
   src/collection/collectionbackend.cpp
@@ -708,6 +709,7 @@ set(SOURCES
   src/playlist/playlist.cpp
   src/playlist/playlistbackend.cpp
   src/playlist/playlistcontainer.cpp
+  src/playlist/albummodecontroller.cpp
   src/playlist/playlistdelegates.cpp
   src/playlist/playlistfilter.cpp
   src/playlist/playlistheader.cpp
@@ -1029,6 +1031,7 @@ set(HEADERS
 
   src/collection/collectionmanager.h
   src/collection/collectionlist.h
+  src/widgets/headerdropdown.h
   src/collection/collectionswitcher.h
   src/collection/collectionmodel.h
   src/collection/collectionbackend.h
@@ -1046,6 +1049,7 @@ set(HEADERS
   src/playlist/playlist.h
   src/playlist/playlistbackend.h
   src/playlist/playlistcontainer.h
+  src/playlist/albummodecontroller.h
   src/playlist/playlistdelegates.h
   src/playlist/playlistfilter.h
   src/playlist/playlistheader.h

@@ -105,11 +105,15 @@ PlaylistView::PlaylistView(QWidget *parent)
       background_image_keep_aspect_ratio_(true),
       blur_radius_(AppearanceSettings::kDefaultBackgroundImageBlurRadius),
       opacity_level_(AppearanceSettings::kDefaultBackgroundImageOpacityLevel),
+      album_background_active_(false),
       background_initialized_(false),
       set_initial_header_layout_(false),
       header_state_loaded_(false),
       header_state_restored_(false),
       read_only_settings_(false),
+      structural_editing_enabled_(true),
+      saved_drag_drop_mode_(QAbstractItemView::NoDragDrop),
+      saved_header_clickable_(false),
       previous_background_image_opacity_(0.0),
       fade_animation_(new QTimeLine(1000, this)),
       force_background_redraw_(false),
@@ -800,7 +804,31 @@ void PlaylistView::contextMenuEvent(QContextMenuEvent *e) {
 
 }
 
+void PlaylistView::SetStructuralEditingEnabled(const bool enabled) {
+
+  if (structural_editing_enabled_ == enabled) return;
+  structural_editing_enabled_ = enabled;
+  if (enabled) {
+    setDragDropMode(saved_drag_drop_mode_);
+    header_->setSectionsClickable(saved_header_clickable_);
+  }
+  else {
+    saved_drag_drop_mode_ = dragDropMode();
+    saved_header_clickable_ = header_->sectionsClickable();
+    setDragDropMode(dragEnabled() ? QAbstractItemView::DragOnly : QAbstractItemView::NoDragDrop);
+    // Sorting this model also changes its playback order.
+    header_->setSectionsClickable(false);
+    cached_tree_ = QPixmap();
+    drop_indicator_row_ = -1;
+    drag_over_ = false;
+    viewport()->update();
+  }
+
+}
+
 void PlaylistView::RemoveSelected() {
+
+  if (!structural_editing_enabled_) return;
 
   int rows_removed = 0;
   QItemSelection selection(selectionModel()->selection());
@@ -1093,7 +1121,7 @@ void PlaylistView::paintEvent(QPaintEvent *event) {
   // The cached pixmap gets invalidated in dragLeaveEvent, dropEvent and scrollContentsBy.
 
   // Draw background
-  if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom || background_image_type_ == AppearanceSettings::BackgroundImageType::Album || background_image_album_cover_when_playing_) {
+  if (album_background_active_ || background_image_type_ == AppearanceSettings::BackgroundImageType::Custom || background_image_type_ == AppearanceSettings::BackgroundImageType::Album || background_image_album_cover_when_playing_) {
     if (!background_image_.isNull() || !previous_background_image_.isNull()) {
       QPainter background_painter(viewport());
 
@@ -1126,8 +1154,10 @@ void PlaylistView::paintEvent(QPaintEvent *event) {
             }
           }
           else {
-            int resize_width = qMin(qMin(background_image_.size().width(), pb_width), background_image_maxsize_);
-            int resize_height = qMin(qMin(background_image_.size().height(), pb_height), background_image_maxsize_);
+            // The size preference can be unset when the configured background never used an image.
+            const int maxsize = album_background_active_ && background_image_maxsize_ <= 0 ? qMax(pb_width, pb_height) : background_image_maxsize_;
+            int resize_width = qMin(qMin(background_image_.size().width(), pb_width), maxsize);
+            int resize_height = qMin(qMin(background_image_.size().height(), pb_height), maxsize);
             cached_scaled_background_image_ = QPixmap::fromImage(background_image_.scaled(resize_width, resize_height, Qt::KeepAspectRatio, Qt::SmoothTransformation));
           }
         }
@@ -1247,6 +1277,11 @@ void PlaylistView::paintEvent(QPaintEvent *event) {
 
 void PlaylistView::dragMoveEvent(QDragMoveEvent *event) {
 
+  if (!structural_editing_enabled_) {
+    event->ignore();
+    return;
+  }
+
   QTreeView::dragMoveEvent(event);
 
   QModelIndex idx(indexAt(event->position().toPoint()));
@@ -1256,6 +1291,11 @@ void PlaylistView::dragMoveEvent(QDragMoveEvent *event) {
 }
 
 void PlaylistView::dragEnterEvent(QDragEnterEvent *event) {
+
+  if (!structural_editing_enabled_) {
+    event->ignore();
+    return;
+  }
 
   QTreeView::dragEnterEvent(event);
   cached_tree_ = QPixmap();
@@ -1274,7 +1314,8 @@ void PlaylistView::dragLeaveEvent(QDragLeaveEvent *event) {
 
 void PlaylistView::dropEvent(QDropEvent *event) {
 
-  QTreeView::dropEvent(event);
+  if (structural_editing_enabled_) QTreeView::dropEvent(event);
+  else event->ignore();
   cached_tree_ = QPixmap();
   drop_indicator_row_ = -1;
   drag_over_ = false;
@@ -1539,7 +1580,7 @@ void PlaylistView::SongChanged(const Song &song) {
   // A new song can take time to load its cover, or have no cover at all. Keep the selected fallback available while it loads.
   if (song != song_playing_ && !current_song_cover_art_.isNull()) {
     current_song_cover_art_ = QImage();
-    if (UseAlbumCoverBackground()) UpdateBackgroundImage();
+    if (!album_background_active_ && UseAlbumCoverBackground()) UpdateBackgroundImage();
   }
   song_playing_ = song;
 
@@ -1559,7 +1600,7 @@ void PlaylistView::Stopped() {
   song_playing_ = Song();
   StopGlowing();
   current_song_cover_art_ = QImage();
-  if (UseAlbumCoverBackground()) UpdateBackgroundImage();
+  if (!album_background_active_ && UseAlbumCoverBackground()) UpdateBackgroundImage();
 
 }
 
@@ -1572,7 +1613,41 @@ void PlaylistView::AlbumCoverLoaded(const Song &song, const AlbumCoverLoaderResu
   const QImage image = result.success && result.type != AlbumCoverLoaderResult::Type::None && result.type != AlbumCoverLoaderResult::Type::Unset ? result.album_cover.image : QImage();
   if (image == current_song_cover_art_) return;
   current_song_cover_art_ = image;
-  if (UseAlbumCoverBackground()) UpdateBackgroundImage();
+  if (!album_background_active_ && UseAlbumCoverBackground()) UpdateBackgroundImage();
+
+}
+
+void PlaylistView::SetAlbumBackground(const QImage &image) {
+
+  if (album_background_active_ && album_background_image_ == image) return;
+
+  // Entering Album mode, or waiting for another album's artwork, must not show a cover from playback or the previous selection.
+  if (!album_background_active_ || image.isNull()) ResetBackgroundImageCache();
+  album_background_active_ = true;
+  album_background_image_ = image;
+  UpdateBackgroundImage();
+
+}
+
+void PlaylistView::ClearAlbumBackground() {
+
+  if (!album_background_active_) return;
+
+  album_background_active_ = false;
+  album_background_image_ = QImage();
+  // Restore the current configured background without fading the selected album over it.
+  ResetBackgroundImageCache();
+  UpdateBackgroundImage();
+
+}
+
+void PlaylistView::ResetBackgroundImageCache() {
+
+  fade_animation_->stop();
+  previous_background_image_opacity_ = 0.0;
+  previous_background_image_ = QPixmap();
+  cached_scaled_background_image_ = QPixmap();
+  force_background_redraw_ = true;
 
 }
 
@@ -1585,9 +1660,12 @@ bool PlaylistView::UseAlbumCoverBackground() const {
 
 void PlaylistView::UpdateBackgroundImage() {
 
-  const bool show_album_cover = UseAlbumCoverBackground() && !current_song_cover_art_.isNull();
+  const bool show_album_cover = !album_background_active_ && UseAlbumCoverBackground() && !current_song_cover_art_.isNull();
 
-  if (show_album_cover) {
+  if (album_background_active_) {
+    set_background_image(album_background_image_);
+  }
+  else if (show_album_cover) {
     set_background_image(current_song_cover_art_);
   }
   else if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom) {
@@ -1602,8 +1680,8 @@ void PlaylistView::UpdateBackgroundImage() {
     }
   }
 
-  const bool default_background = background_image_type_ == AppearanceSettings::BackgroundImageType::Default && !show_album_cover;
-  const bool strawbs_background = background_image_type_ == AppearanceSettings::BackgroundImageType::Strawbs && !show_album_cover;
+  const bool default_background = !album_background_active_ && background_image_type_ == AppearanceSettings::BackgroundImageType::Default && !show_album_cover;
+  const bool strawbs_background = !album_background_active_ && background_image_type_ == AppearanceSettings::BackgroundImageType::Strawbs && !show_album_cover;
   if (property("default_background_enabled").toBool() != default_background || property("strawbs_background_enabled").toBool() != strawbs_background) {
     setProperty("default_background_enabled", default_background);
     setProperty("strawbs_background_enabled", strawbs_background);
@@ -1767,6 +1845,7 @@ void PlaylistView::startDrag(const Qt::DropActions drop_actions) {
 
   QDrag *drag = new QDrag(this);
   drag->setMimeData(model()->mimeData(selectedIndexes()));
-  drag->exec(drop_actions, Qt::CopyAction);
+  // Moving into another playlist would let the destination remove rows from this preview.
+  drag->exec(structural_editing_enabled_ ? drop_actions : Qt::CopyAction, Qt::CopyAction);
 
 }

@@ -222,8 +222,10 @@ void Player::SavePlaybackStatus() {
   Settings s;
 
   s.beginGroup(kSettingsGroup);
-  s.setValue(kPlaybackState, static_cast<int>(GetState()));
-  if (GetState() == EngineBase::State::Playing || GetState() == EngineBase::State::Paused) {
+  // Album previews exist only in this session and cannot be restored by playlist ID after restarting.
+  const bool album = playlist_manager_->IsAlbumPlaylist(playlist_manager_->active_id());
+  s.setValue(kPlaybackState, static_cast<int>(album ? EngineBase::State::Empty : GetState()));
+  if (!album && (GetState() == EngineBase::State::Playing || GetState() == EngineBase::State::Paused)) {
     s.setValue(kPlaybackPlaylist, playlist_manager_->active()->id());
     s.setValue(kPlaybackPosition, engine_->position_nanosec() / kNsecPerSec);
   }
@@ -273,7 +275,7 @@ void Player::ResumePlayback() {
 
   // A track or files requested at startup, like with --play-playlist, are handled before this and take priority over the saved playback.
   // The playlist may have been closed since, or not be the one that was shown when exiting.
-  if (!current_item_ && !skip_resume_playback_ && playlist_manager_->IsPlaylistOpen(playback_playlist)) {
+  if (!current_item_ && !skip_resume_playback_ && playlist_manager_->IsPlaylistOpen(playback_playlist) && !playlist_manager_->IsAlbumPlaylist(playback_playlist)) {
     // Playing uses the current playlist, so make it current and active to resume playback on the correct playlist.
     playlist_manager_->SetCurrentPlaylist(playback_playlist);
     playlist_manager_->SetActiveToCurrent();
@@ -535,6 +537,7 @@ void Player::PlayPlaylistInternal(const EngineBase::TrackChangeFlags change, con
   Playlist *playlist = nullptr;
   const QList<Playlist*> playlists = playlist_manager_->GetAllPlaylists();
   for (Playlist *p : playlists) {
+    if (playlist_manager_->IsAlbumPlaylist(p->id())) continue;
     if (playlist_name == playlist_manager_->GetPlaylistName(p->id())) {
       playlist = p;
       break;

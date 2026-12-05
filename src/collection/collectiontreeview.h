@@ -64,6 +64,7 @@ class CollectionTreeView : public AutoExpandingTreeView {
   void SetFilterWidget(CollectionFilterWidget *filter_widget);
 
   int TotalSongs() const { return total_song_count_; }
+  bool is_restoring_focus() const { return restoring_focus_; }
 
   // QTreeView
   void keyboardSearch(const QString &search) override;
