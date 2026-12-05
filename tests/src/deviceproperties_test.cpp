@@ -26,6 +26,7 @@
 #include <gst/gst.h>
 
 #include <QCoreApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -51,7 +52,7 @@
 #include "device/devicelister.h"
 #include "device/devicemanager.h"
 #include "device/deviceproperties.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 
 using std::make_shared;
 using namespace Qt::Literals::StringLiterals;
@@ -142,8 +143,8 @@ class DevicePropertiesTest : public ::testing::Test {
 
     task_manager_ = make_shared<TaskManager>();
     database_ = make_shared<Database>(nullptr, nullptr, temp_dir_.filePath(u"strawberry.db"_s));
-    tagreader_client_ = make_shared<TagReaderClient>();
-    albumcover_loader_ = make_shared<AlbumCoverLoader>(tagreader_client_);
+    tagger_client_ = make_shared<TaggerClient>();
+    albumcover_loader_ = make_shared<AlbumCoverLoader>(tagger_client_);
 
     DeviceDatabaseBackend backend;
     backend.Init(database_);
@@ -153,7 +154,7 @@ class DevicePropertiesTest : public ::testing::Test {
     const int database_id = backend.AddDevice(device);
     ASSERT_NE(-1, database_id);
 
-    device_manager_ = make_shared<DeviceManager>(task_manager_, database_, tagreader_client_, albumcover_loader_);
+    device_manager_ = make_shared<DeviceManager>(task_manager_, database_, tagger_client_, albumcover_loader_);
     ASSERT_TRUE(WaitFor([this]() { return device_manager_->rowCount(QModelIndex()) > 0; }));
     index_ = device_manager_->index(0, 0, QModelIndex());
 
@@ -162,7 +163,7 @@ class DevicePropertiesTest : public ::testing::Test {
     info->transcode_mode_ = MusicStorage::TranscodeMode::Transcode_Always;
     info->transcode_format_ = Song::FileType::FLAC;
     info->backends_ << DeviceInfo::Backend(&lister_, u"test"_s);
-    device_ = make_shared<TestDevice>(QUrl(u"test:device"_s), &lister_, u"test"_s, &*device_manager_, task_manager_, database_, tagreader_client_, albumcover_loader_, database_id, false);
+    device_ = make_shared<TestDevice>(QUrl(u"test:device"_s), &lister_, u"test"_s, &*device_manager_, task_manager_, database_, tagger_client_, albumcover_loader_, database_id, false);
     device_->block_formats = &block_formats_;
     device_->deleted_in_thread = &device_deleted_in_thread_;
     info->device_ = device_;
@@ -214,7 +215,7 @@ class DevicePropertiesTest : public ::testing::Test {
   QTemporaryDir temp_dir_;
   SharedPtr<TaskManager> task_manager_;
   SharedPtr<Database> database_;
-  SharedPtr<TagReaderClient> tagreader_client_;
+  SharedPtr<TaggerClient> tagger_client_;
   SharedPtr<AlbumCoverLoader> albumcover_loader_;
   SharedPtr<DeviceManager> device_manager_;
   QPersistentModelIndex index_;
@@ -268,6 +269,39 @@ TEST_F(DevicePropertiesTest, OpeningDialogLoadsSavedChoices) {
   EXPECT_TRUE(RadioButton(u"transcode_all"_s)->isChecked());
   ASSERT_TRUE(WaitFor([this]() { return device_->format_requests.load() == 2 && FormatsLoaded(); }));
   EXPECT_EQ(saved_format, FormatComboBox()->currentText());
+
+}
+
+TEST_F(DevicePropertiesTest, AlbumCoverOptionsAreLoadedAndSaved) {
+
+  DeviceInfo *info = device_manager_->GetDevice(index_);
+  info->albumcover_options_.copy = true;
+  info->albumcover_options_.type = MusicStorage::AlbumCoverType::Embedded;
+  info->albumcover_options_.max_size = 500;
+
+  dialog_->ShowDevice(index_);
+
+  QCheckBox *copy = dialog_->findChild<QCheckBox*>(u"albumcover_copy"_s);
+  QComboBox *type = dialog_->findChild<QComboBox*>(u"albumcover_type"_s);
+  QComboBox *max_size = dialog_->findChild<QComboBox*>(u"albumcover_max_size"_s);
+  ASSERT_TRUE(copy && type && max_size);
+  EXPECT_TRUE(copy->isChecked());
+  EXPECT_EQ(static_cast<int>(MusicStorage::AlbumCoverType::Embedded), type->currentData().toInt());
+  EXPECT_EQ(500, max_size->currentData().toInt());
+  EXPECT_TRUE(type->isEnabled());
+
+  // The type and size don't apply when the album covers are not copied.
+  copy->setChecked(false);
+  EXPECT_FALSE(type->isEnabled());
+  EXPECT_FALSE(max_size->isEnabled());
+  type->setCurrentIndex(type->findData(static_cast<int>(MusicStorage::AlbumCoverType::AlbumDirectory)));
+  max_size->setCurrentIndex(max_size->findData(1000));
+
+  dialog_->accept();
+
+  EXPECT_FALSE(index_.data(DeviceManager::Role_AlbumCoverCopy).toBool());
+  EXPECT_EQ(static_cast<int>(MusicStorage::AlbumCoverType::AlbumDirectory), index_.data(DeviceManager::Role_AlbumCoverType).toInt());
+  EXPECT_EQ(1000, index_.data(DeviceManager::Role_AlbumCoverMaxSize).toInt());
 
 }
 

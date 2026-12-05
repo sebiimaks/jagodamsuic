@@ -207,7 +207,7 @@ class PlaylistView : public QTreeView {
   void GlowIntensityChanged();
 
  private:
-  QList<int> GetEditableColumns();
+  QList<int> GetEditableColumns(const int row);
   QModelIndex NextEditableIndex(const QModelIndex &current);
   QModelIndex PrevEditableIndex(const QModelIndex &current);
 

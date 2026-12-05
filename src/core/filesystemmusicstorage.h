@@ -43,6 +43,11 @@ class FilesystemMusicStorage : public virtual MusicStorage {
   bool DeleteFromStorage(const DeleteJob &job) override;
 
  private:
+  friend class FilesystemMusicStorageTestAccess;
+  using RenameFunction = bool (*)(const QString &, const QString &);
+  // The optional operation lets tests fail the destination rename and its rollback independently.
+  static bool RenameToSameEntry(const QString &source, const QString &destination, QString &left_filename, RenameFunction rename_file = nullptr);
+
   Song::Source source_;
   QString root_;
   std::optional<int> collection_directory_id_;

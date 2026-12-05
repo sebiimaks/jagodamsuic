@@ -47,7 +47,7 @@ ConnectedDevice::ConnectedDevice(const QUrl &url,
                                  DeviceManager *device_manager,
                                  const SharedPtr<TaskManager> task_manager,
                                  const SharedPtr<Database> database,
-                                 const SharedPtr<TagReaderClient> tagreader_client,
+                                 const SharedPtr<TaggerClient> tagger_client,
                                  const SharedPtr<AlbumCoverLoader> albumcover_loader,
                                  const int database_id,
                                  const bool first_time,
@@ -63,7 +63,7 @@ ConnectedDevice::ConnectedDevice(const QUrl &url,
       collection_model_(nullptr),
       song_count_(0) {
 
-  Q_UNUSED(tagreader_client)
+  Q_UNUSED(tagger_client)
 
   qLog(Info) << "Connected" << url << unique_id << first_time;
 
@@ -180,6 +180,23 @@ Song::FileType ConnectedDevice::GetTranscodeFormat() const {
   if (!idx.isValid()) return Song::FileType::Unknown;
 
   return static_cast<Song::FileType>(idx.data(DeviceManager::Role_TranscodeFormat).toInt());
+
+}
+
+MusicStorage::AlbumCoverOptions ConnectedDevice::GetAlbumCoverOptions() const {
+
+  DeviceInfo *device_info = device_manager_->FindDeviceById(unique_id_);
+  if (!device_info) return AlbumCoverOptions();
+
+  const QModelIndex idx = device_manager_->ItemToIndex(device_info);
+  if (!idx.isValid()) return AlbumCoverOptions();
+
+  AlbumCoverOptions albumcover_options;
+  albumcover_options.copy = idx.data(DeviceManager::Role_AlbumCoverCopy).toBool();
+  albumcover_options.type = static_cast<AlbumCoverType>(idx.data(DeviceManager::Role_AlbumCoverType).toInt());
+  albumcover_options.max_size = idx.data(DeviceManager::Role_AlbumCoverMaxSize).toInt();
+
+  return albumcover_options;
 
 }
 

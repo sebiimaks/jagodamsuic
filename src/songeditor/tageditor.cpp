@@ -98,8 +98,8 @@
 #include "utilities/imageutils.h"
 #include "utilities/coverutils.h"
 #include "utilities/coveroptions.h"
-#include "tagreader/tagreaderclient.h"
-#include "tagreader/tagid3v2version.h"
+#include "tagger/taggerclient.h"
+#include "tagger/tagid3v2version.h"
 #include "widgets/busyindicator.h"
 #include "widgets/lineedit.h"
 #include "widgets/textedit.h"
@@ -151,7 +151,7 @@ const char TagEditor::kArtDifferentHintText[] = QT_TR_NOOP("Different art across
 #endif
 
 TagEditor::TagEditor(const SharedPtr<NetworkAccessManager> network,
-                     const SharedPtr<TagReaderClient> tagreader_client,
+                     const SharedPtr<TaggerClient> tagger_client,
                      const SharedPtr<CollectionBackend> collection_backend,
                      const SharedPtr<AlbumCoverLoader> albumcover_loader,
                      const SharedPtr<CurrentAlbumCoverLoader> current_albumcover_loader,
@@ -159,7 +159,7 @@ TagEditor::TagEditor(const SharedPtr<NetworkAccessManager> network,
                      const SharedPtr<LyricsProviders> lyrics_providers,
                      const SharedPtr<StreamingServices> streaming_services,
                      QWidget *parent)
-    : SongEditor(tagreader_client, collection_backend, lyrics_providers, parent),
+    : SongEditor(tagger_client, collection_backend, lyrics_providers, parent),
       ui_(new Ui_TagEditor),
       albumcover_loader_(albumcover_loader),
       current_albumcover_loader_(current_albumcover_loader),
@@ -167,7 +167,7 @@ TagEditor::TagEditor(const SharedPtr<NetworkAccessManager> network,
       album_cover_choice_controller_(new AlbumCoverChoiceController(this)),
 #ifdef HAVE_TAGFETCHER
       tag_fetcher_(new TagFetcher(network, this)),
-      results_dialog_(new TrackSelectionDialog(tagreader_client, this)),
+      results_dialog_(new TrackSelectionDialog(tagger_client, this)),
 #endif
       cover_menu_(new QMenu(this)),
       image_no_cover_thumbnail_(ImageUtils::GenerateNoCoverImage(QSize(128, 128), devicePixelRatioF())),
@@ -183,7 +183,7 @@ TagEditor::TagEditor(const SharedPtr<NetworkAccessManager> network,
   QObject::connect(results_dialog_, &TrackSelectionDialog::SongChosen, this, &TagEditor::FetchTagSongChosen);
   QObject::connect(results_dialog_, &TrackSelectionDialog::finished, tag_fetcher_, &TagFetcher::Cancel);
 #endif
-  album_cover_choice_controller_->Init(network, tagreader_client, collection_backend, albumcover_loader, current_albumcover_loader, cover_providers, streaming_services);
+  album_cover_choice_controller_->Init(network, tagger_client, collection_backend, albumcover_loader, current_albumcover_loader, cover_providers, streaming_services);
 
   ui_->setupUi(this);
   ui_->splitter->setSizes(QList<int>() << 200 << width() - 200);
@@ -357,6 +357,14 @@ bool TagEditor::eventFilter(QObject *o, QEvent *e) {
 
 }
 
+bool TagEditor::IsSameCoverResult(const AlbumCoverImageResult &cover_result1, const AlbumCoverImageResult &cover_result2) {
+
+  if (cover_result1.image_data != cover_result2.image_data) return false;
+  if (!cover_result1.image_data.isEmpty()) return true;
+  return cover_result1.image == cover_result2.image;
+
+}
+
 void TagEditor::UpdateSelection(const QModelIndexList &indexes) {
 
   // If we're editing multiple songs then we have to disable certain tabs
@@ -398,7 +406,8 @@ void TagEditor::UpdateSelection(const QModelIndexList &indexes) {
       data_[idx.row()].cover_result_ = AlbumCoverImageResult();
     }
     const Song song = data_.value(idx.row()).original_;
-    if (data_.value(idx.row()).cover_action_ != first_cover_action || (first_cover_action != UpdateCoverAction::None && data_[idx.row()].cover_result_.image_data != data_[indexes.first().row()].cover_result_.image_data)) {
+    // The cover of the first song is loaded and set for all songs when they have the same cover, so the new covers of different albums are compared, otherwise the cover of one album would be set for the other albums.
+    if (data_.value(idx.row()).cover_action_ != first_cover_action || (first_cover_action != UpdateCoverAction::None && !IsSameCoverResult(data_[idx.row()].cover_result_, data_[indexes.first().row()].cover_result_))) {
       action_different = true;
     }
     if (data_.value(idx.row()).cover_action_ != first_cover_action ||
@@ -1163,18 +1172,18 @@ void TagEditor::Save() {
         tag_id3v2_version = ui_->combobox_id3v2_version->currentIndex() == kComboBoxIndex_ID3v2_3 ? TagID3v2Version::V3 : TagID3v2Version::V4;
       }
 
-      TagReaderClient::SaveOptions save_tags_options;
+      TaggerClient::SaveOptions save_tags_options;
       if (save_tags) {
-        save_tags_options |= TagReaderClient::SaveOption::Tags;
+        save_tags_options |= TaggerClient::SaveOption::Tags;
       }
       if (save_playcount) {
-        save_tags_options |= TagReaderClient::SaveOption::Playcount;
+        save_tags_options |= TaggerClient::SaveOption::Playcount;
       }
       if (save_rating) {
-        save_tags_options |= TagReaderClient::SaveOption::Rating;
+        save_tags_options |= TaggerClient::SaveOption::Rating;
       }
       if (write_embedded_cover) {
-        save_tags_options |= TagReaderClient::SaveOption::Cover;
+        save_tags_options |= TaggerClient::SaveOption::Cover;
       }
       // Lyrics saved to the database or an LRC file do not depend on writing the tags, so they are still saved to the collection if writing the tags fails.
       Song song_lyrics_not_in_tags;
@@ -1191,14 +1200,14 @@ void TagEditor::Save() {
         }
       }
 
-      TagReaderReplyPtr reply = tagreader_client_->WriteFileAsync(ref.current_.url().toLocalFile(), ref.current_, save_tags_options, save_tag_cover_data, tag_id3v2_version);
+      TaggerReplyPtr reply = tagger_client_->WriteFileAsync(ref.current_.url().toLocalFile(), ref.current_, save_tags_options, save_tag_cover_data, tag_id3v2_version);
       SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-      *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, i, ref, save_lyrics_tags, save_synced_lyrics_tags, song_lyrics_not_in_tags, connection]() {
+      *connection = QObject::connect(&*reply, &TaggerReply::Finished, this, [this, reply, i, ref, write_embedded_cover, save_lyrics_tags, save_synced_lyrics_tags, song_lyrics_not_in_tags, connection]() {
         // The lyrics stored in the tags were not saved when writing the tags failed.
         if (!reply->success()) {
           RevertLyrics(i, save_lyrics_tags, save_synced_lyrics_tags);
         }
-        SongSaveTagsComplete(reply, ref.current_.url().toLocalFile(), ref.current_, ref.cover_action_, song_lyrics_not_in_tags);
+        SongSaveTagsComplete(reply, ref.current_.url().toLocalFile(), ref.current_, ref.cover_action_, write_embedded_cover, song_lyrics_not_in_tags);
         QObject::disconnect(*connection);
       }, Qt::QueuedConnection);
     }
@@ -1328,13 +1337,13 @@ void TagEditor::FetchTagSongChosen(const Song &original_song, const Song &new_me
 
 }
 
-void TagEditor::SongSaveTagsComplete(TagReaderReplyPtr reply, const QString &filename, Song song, const UpdateCoverAction cover_action, const Song &song_lyrics_not_in_tags) {
+void TagEditor::SongSaveTagsComplete(TaggerReplyPtr reply, const QString &filename, Song song, const UpdateCoverAction cover_action, const bool cover_saved_to_tags, const Song &song_lyrics_not_in_tags) {
 
-  SongSaveTagsFinished(reply->success(), reply->error(), filename, song, cover_action, song_lyrics_not_in_tags);
+  SongSaveTagsFinished(reply->success(), reply->error(), filename, song, cover_action, cover_saved_to_tags, song_lyrics_not_in_tags);
 
 }
 
-void TagEditor::SongSaveTagsFinished(const bool success, const QString &error, const QString &filename, Song song, const UpdateCoverAction cover_action, const Song &song_lyrics_not_in_tags) {
+void TagEditor::SongSaveTagsFinished(const bool success, const QString &error, const QString &filename, Song song, const UpdateCoverAction cover_action, const bool cover_saved_to_tags, const Song &song_lyrics_not_in_tags) {
 
   if (success) {
     if (song.is_local_collection_song()) {
@@ -1343,7 +1352,9 @@ void TagEditor::SongSaveTagsFinished(const bool success, const QString &error, c
         song.set_art_automatic(old_song.art_automatic());
         song.set_art_manual(old_song.art_manual());
       }
-      switch (cover_action) {
+      // A cover which wasn't written to the tags, like a new cover saved to a file, was already set on the song when saving.
+      const UpdateCoverAction tags_cover_action = cover_saved_to_tags ? cover_action : UpdateCoverAction::None;
+      switch (tags_cover_action) {
         case UpdateCoverAction::None:
           break;
         case UpdateCoverAction::New:

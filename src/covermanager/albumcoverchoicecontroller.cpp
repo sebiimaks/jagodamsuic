@@ -74,7 +74,7 @@
 #include "core/song.h"
 #include "core/iconloader.h"
 #include "core/settings.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 #include "collection/collectionbackend.h"
 #include "streaming/streamingservices.h"
 #include "streaming/streamingservice.h"
@@ -134,7 +134,7 @@ AlbumCoverChoiceController::AlbumCoverChoiceController(QWidget *parent)
 AlbumCoverChoiceController::~AlbumCoverChoiceController() = default;
 
 void AlbumCoverChoiceController::Init(const SharedPtr<NetworkAccessManager> network,
-                                      const SharedPtr<TagReaderClient> tagreader_client,
+                                      const SharedPtr<TaggerClient> tagger_client,
                                       const SharedPtr<CollectionBackend> collection_backend,
                                       const SharedPtr<AlbumCoverLoader> albumcover_loader,
                                       const SharedPtr<CurrentAlbumCoverLoader> current_albumcover_loader,
@@ -142,7 +142,7 @@ void AlbumCoverChoiceController::Init(const SharedPtr<NetworkAccessManager> netw
                                       const SharedPtr<StreamingServices> streaming_services) {
 
   network_ = network;
-  tagreader_client_ = tagreader_client;
+  tagger_client_ = tagger_client;
   collection_backend_ = collection_backend;
   current_albumcover_loader_ = current_albumcover_loader;
   streaming_services_ = streaming_services;
@@ -576,7 +576,7 @@ void AlbumCoverChoiceController::ShowCover(const Song &song, const QImage &image
       case AlbumCoverLoaderOptions::Type::Embedded:{
         if (song.art_embedded() && !song.url().isEmpty() && song.url().isValid() && song.url().isLocalFile()) {
           QImage image_embedded_cover;
-          const TagReaderResult result = tagreader_client_->LoadCoverImageBlocking(song.url().toLocalFile(), image_embedded_cover);
+          const TaggerResult result = tagger_client_->LoadCoverImageBlocking(song.url().toLocalFile(), image_embedded_cover);
           if (result.success() && !image_embedded_cover.isNull()) {
             QPixmap pixmap = QPixmap::fromImage(image_embedded_cover);
             if (!pixmap.isNull()) {
@@ -645,9 +645,19 @@ void AlbumCoverChoiceController::ShowCover(const Song &song, const QPixmap &pixm
 
 quint64 AlbumCoverChoiceController::SearchCoverAutomatically(const Song &song) {
 
-  quint64 id = cover_fetcher_->FetchAlbumCover(song.effective_albumartist(), song.album(), song.title(), true);
+  // Two searches for the same album would both save the cover, the second one with another filename, since the cover is not overwritten.
+  // Songs without an album are searched for by the title, so only songs with the same title share the search.
+  for (QMap<quint64, SongList>::iterator it = cover_fetching_tasks_.begin(); it != cover_fetching_tasks_.end(); ++it) {
+    const Song &searched_song = it.value().first();
+    if (searched_song.source() == song.source() && searched_song.effective_albumartist() == song.effective_albumartist() && searched_song.album() == song.album() && (!song.album().isEmpty() || searched_song.title() == song.title())) {
+      it.value() << song;
+      return it.key();
+    }
+  }
 
-  cover_fetching_tasks_.insert(id, song);
+  const quint64 id = cover_fetcher_->FetchAlbumCover(song.effective_albumartist(), song.album(), song.title(), true);
+
+  cover_fetching_tasks_.insert(id, SongList() << song);
 
   return id;
 
@@ -657,13 +667,33 @@ void AlbumCoverChoiceController::AlbumCoverFetched(const quint64 id, const Album
 
   Q_UNUSED(statistics);
 
-  Song song;
-  if (cover_fetching_tasks_.contains(id)) {
-    song = cover_fetching_tasks_.take(id);
-  }
+  SongList songs = cover_fetching_tasks_.take(id);
 
   if (result.is_valid()) {
-    SaveCoverAutomatic(&song, result);
+    // The cover is saved once for each destination, and set for the other songs with the same destination, songs of the album in another directory get their own cover file when the cover is saved in the album directory.
+    // The cover of collection songs is embedded in all files of the album at once, the cover of other songs is embedded in each file.
+    QMap<QString, QUrl> cover_urls;
+    QSet<QUrl> embedded_urls;
+    bool collection_embedded = false;
+    for (Song &song : songs) {
+      if (get_save_album_cover_type() == CoverOptions::CoverType::Embedded && song.save_embedded_cover_supported()) {
+        if (song.source() == Song::Source::Collection ? collection_embedded : embedded_urls.contains(song.url())) continue;
+        if (song.source() == Song::Source::Collection) {
+          collection_embedded = true;
+        }
+        else {
+          embedded_urls.insert(song.url());
+        }
+        SaveCoverEmbeddedToCollectionSongs(song, result);
+        continue;
+      }
+      const QString cover_filepath = CoverUtils::CoverFilePath(cover_options_, song.source(), song.effective_albumartist(), song.effective_album(), song.album_id(), QFileInfo(song.url().toLocalFile()).path(), result.cover_url, u"jpg"_s);
+      if (!cover_urls.contains(cover_filepath)) {
+        cover_urls.insert(cover_filepath, SaveCoverToFileAutomatic(&song, result));
+      }
+      const QUrl cover_url = cover_urls.value(cover_filepath);
+      if (!cover_url.isEmpty()) SaveArtManualToSong(&song, cover_url);
+    }
   }
 
   Q_EMIT AutomaticCoverSearchDone();
@@ -911,9 +941,9 @@ void AlbumCoverChoiceController::SaveCoverEmbeddedToSong(const Song &song, const
   QMutexLocker l(&mutex_cover_save_tasks_);
   cover_save_tasks_.append(song);
   const bool art_embedded = !cover_filename.isEmpty() || !image_data.isEmpty();
-  TagReaderReplyPtr reply = tagreader_client_->SaveCoverAsync(song.url().toLocalFile(), SaveTagCoverData(cover_filename, image_data, mime_type));
+  TaggerReplyPtr reply = tagger_client_->SaveCoverAsync(song.url().toLocalFile(), SaveTagCoverData(cover_filename, image_data, mime_type));
   SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-  *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, song, art_embedded, connection]() {
+  *connection = QObject::connect(&*reply, &TaggerReply::Finished, this, [this, reply, song, art_embedded, connection]() {
     SaveEmbeddedCoverFinished(reply, song, art_embedded);
     QObject::disconnect(*connection);
   });
@@ -990,7 +1020,7 @@ QUrl AlbumCoverChoiceController::SaveCoverAutomatic(Song *song, const AlbumCover
 
 }
 
-void AlbumCoverChoiceController::SaveEmbeddedCoverFinished(TagReaderReplyPtr reply, Song song, const bool art_embedded) {
+void AlbumCoverChoiceController::SaveEmbeddedCoverFinished(TaggerReplyPtr reply, Song song, const bool art_embedded) {
 
   std::optional<bool> last_art_embedded;
   {

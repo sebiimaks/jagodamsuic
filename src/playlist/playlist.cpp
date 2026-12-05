@@ -66,7 +66,7 @@
 #include "core/songmimedata.h"
 #include "constants/timeconstants.h"
 #include "constants/playlistsettings.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 #include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionplaylistitem.h"
@@ -172,7 +172,7 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
                    const SharedPtr<UrlHandlers> url_handlers,
                    const SharedPtr<PlaylistBackend> playlist_backend,
                    const SharedPtr<CollectionBackend> collection_backend,
-                   const SharedPtr<TagReaderClient> tagreader_client,
+                   const SharedPtr<TaggerClient> tagger_client,
                    const int id,
                    const QString &special_type,
                    const bool favorite,
@@ -186,7 +186,7 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       url_handlers_(url_handlers),
       playlist_backend_(playlist_backend),
       collection_backend_(collection_backend),
-      tagreader_client_(tagreader_client),
+      tagger_client_(tagger_client),
       id_(id),
       favorite_(favorite),
       item_rows_valid_(false),
@@ -197,6 +197,8 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       playlist_sequence_(nullptr),
       ignore_sorting_(false),
       undo_stack_(new QUndoStack(this)),
+      remove_items_undo_step_depth_(0),
+      clear_undo_stack_(false),
       special_type_(special_type),
       restoring_(false),
       cancel_restore_(false),
@@ -566,17 +568,17 @@ void Playlist::SaveItem(const QModelIndex &idx, PlaylistItemPtr item, const Colu
 
   // The song of the playlist can be older than the file, like when the tags were changed in the tag editor or another program, so only the edited value is written, the other tags are read from the file when writing.
   // The edits are written in order, each edit reads the file after the edits before it were written.
-  TagReaderReplyPtr reply = tagreader_client_->UpdateFileAsync(song.url().toLocalFile(), [column, value](Song *file_song) { return set_column_value(*file_song, column, value); });
+  TaggerReplyPtr reply = tagger_client_->UpdateFileAsync(song.url().toLocalFile(), [column, value](Song *file_song) { return set_column_value(*file_song, column, value); });
   QPersistentModelIndex persistent_index = QPersistentModelIndex(idx);
   SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-  *connection = QObject::connect(&*reply, &TagReaderReply::Finished, this, [this, reply, persistent_index, item, save_generation, pre_edit_metadata, editing_finished, connection]() {
+  *connection = QObject::connect(&*reply, &TaggerReply::Finished, this, [this, reply, persistent_index, item, save_generation, pre_edit_metadata, editing_finished, connection]() {
     SaveItemComplete(reply, persistent_index, item, save_generation, pre_edit_metadata, editing_finished);
     QObject::disconnect(*connection);
   }, Qt::QueuedConnection);
 
 }
 
-void Playlist::SaveItemComplete(TagReaderReplyPtr reply, const QPersistentModelIndex &idx, PlaylistItemPtr item, const quint64 save_generation, const Song &pre_edit_metadata, const bool editing_finished) {
+void Playlist::SaveItemComplete(TaggerReplyPtr reply, const QPersistentModelIndex &idx, PlaylistItemPtr item, const quint64 save_generation, const Song &pre_edit_metadata, const bool editing_finished) {
 
   // Each write only has the value of its own edit, so a failed write is reported also when the row was removed, or a newer edit superseded it.
   if (!reply->success()) {
@@ -616,9 +618,9 @@ void Playlist::ReloadItem(const QPersistentModelIndex &idx, PlaylistItemPtr item
     return;
   }
 
-  TagReaderReadFileReplyPtr reply = tagreader_client_->ReadFileAsync(original_song.url().toLocalFile(), original_song);
+  TaggerReadFileReplyPtr reply = tagger_client_->ReadFileAsync(original_song.url().toLocalFile(), original_song);
   SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-  *connection = QObject::connect(&*reply, &TagReaderReadFileReply::Finished, this, [this, reply, idx, item, saved, current_save_generation, fallback_metadata, editing_finished, connection](const QString &filename, const Song &song, const TagReaderResult &result) {
+  *connection = QObject::connect(&*reply, &TaggerReadFileReply::Finished, this, [this, reply, idx, item, saved, current_save_generation, fallback_metadata, editing_finished, connection](const QString &filename, const Song &song, const TaggerResult &result) {
     Song new_metadata;
     if (result.success()) {
       new_metadata = song;
@@ -1063,7 +1065,8 @@ Qt::ItemFlags Playlist::flags(const QModelIndex &idx) const {
 
 QStringList Playlist::mimeTypes() const {
 
-  return QStringList() << u"text/uri-list"_s << QLatin1String(kRowsMimetype);
+  // Smart playlists have no URLs, they are only accepted by their own format.
+  return QStringList() << u"text/uri-list"_s << QLatin1String(kRowsMimetype) << QLatin1String(PlaylistGeneratorMimeData::kMimeType);
 
 }
 
@@ -1151,16 +1154,18 @@ bool Playlist::dropMimeData(const QMimeData *data, Qt::DropAction action, const 
       InsertItemsWithUndo(items, row);
 
       // Remove the items from the source playlist if it was a move event.
-      // Remove from the end, so the rows that are not removed yet don't move.
-      if (action == Qt::MoveAction) {
+      // Remove from the end, so the rows that are not removed yet don't move, they're undone as one step.
+      if (action == Qt::MoveAction && !source_rows.isEmpty()) {
+        source_playlist->BeginRemoveItemsUndoStep(static_cast<int>(source_rows.count()));
         for (auto it = source_rows.crbegin(); it != source_rows.crend(); ++it) {
           source_playlist->undo_stack()->push(new PlaylistUndoCommandRemoveItems(source_playlist, *it, 1));
         }
+        source_playlist->EndRemoveItemsUndoStep();
       }
     }
   }
   else if (data->hasFormat(QLatin1String(kCddaMimeType))) {
-    SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagreader_client_, url_handlers_, collection_backend_);
+    SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagger_client_, url_handlers_, collection_backend_);
     QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
     inserter->LoadAudioCD(this, row, play_now, enqueue_now, enqueue_next_now);
   }
@@ -1188,7 +1193,7 @@ bool Playlist::IsDraggedFromThisPlaylist(const QMimeData *data) const {
 
 void Playlist::InsertUrls(const QList<QUrl> &urls, const int pos, const bool play_now, const bool enqueue, const bool enqueue_next, const bool signal) {
 
-  SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagreader_client_, url_handlers_, collection_backend_);
+  SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagger_client_, url_handlers_, collection_backend_);
   QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
 
   inserter->Load(this, pos, play_now, enqueue, enqueue_next, urls, signal);
@@ -2266,13 +2271,38 @@ bool Playlist::removeRows(const int row, const int count, const QModelIndex &par
   if (count > kUndoItemLimit) {
     // Too big to keep in the undo stack. Also clear the stack because it might have been invalidated.
     RemoveItemsWithoutUndo(row, count);
-    undo_stack_->clear();
+    // The undo step for rows removed in several parts is still open, so the stack is cleared when it ends.
+    if (remove_items_undo_step_depth_ > 0) {
+      clear_undo_stack_ = true;
+    }
+    else {
+      undo_stack_->clear();
+    }
   }
   else {
     undo_stack_->push(new PlaylistUndoCommandRemoveItems(this, row, count));
   }
 
   return true;
+
+}
+
+void Playlist::BeginRemoveItemsUndoStep(const int count) {
+
+  undo_stack_->beginMacro(QObject::tr("remove %n songs", "", count));
+  ++remove_items_undo_step_depth_;
+
+}
+
+void Playlist::EndRemoveItemsUndoStep() {
+
+  --remove_items_undo_step_depth_;
+  undo_stack_->endMacro();
+
+  if (remove_items_undo_step_depth_ == 0 && clear_undo_stack_) {
+    clear_undo_stack_ = false;
+    undo_stack_->clear();
+  }
 
 }
 
@@ -2285,6 +2315,10 @@ bool Playlist::removeRows(QList<int> &rows) {
   // Start from the end to be sure that indices won't 'move' during the removal process
   std::sort(rows.begin(), rows.end(), std::greater<int>());
 
+  // The sequences are removed separately, but undone as one step.
+  BeginRemoveItemsUndoStep(static_cast<int>(rows.count()));
+
+  bool success = true;
   QList<int> part;
   while (!rows.isEmpty()) {
     // We're splitting the input list into sequences of consecutive numbers
@@ -2295,13 +2329,16 @@ bool Playlist::removeRows(QList<int> &rows) {
 
     // And now we're removing the current sequence
     if (!removeRows(part.last(), static_cast<int>(part.size()))) {
-      return false;
+      success = false;
+      break;
     }
 
     part.clear();
   }
 
-  return true;
+  EndRemoveItemsUndoStep();
+
+  return success;
 
 }
 
