@@ -212,7 +212,7 @@ bool CopyFileStaged(const QString &source, const QString &destination) {
   QString temporary_filename;
   {
     // The destination filename can be as long as the filesystem allows, so the temporary file has a short name, it's hidden in case it's left when copying is interrupted.
-    QTemporaryFile destination_file(QFileInfo(destination).absolutePath() + u"/.strawberry-XXXXXX"_s);
+    QTemporaryFile destination_file(QFileInfo(destination).absolutePath() + u"/.jagoda-XXXXXX"_s);
     if (!destination_file.open()) return false;
 
     // Getting the filename creates the temporary file in the directory if it's unnamed.

@@ -3381,7 +3381,7 @@ TEST_F(TagReaderTest, TestASFAudioFileSaveSyncedLyricsUnsupported) {
 TEST_F(TagReaderTest, TestFLACAudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3398,7 +3398,7 @@ TEST_F(TagReaderTest, TestFLACAudioFileCover) {
 TEST_F(TagReaderTest, TestCoverThatCannotBeLoadedKeepsExistingCover) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3433,7 +3433,7 @@ TEST_F(TagReaderTest, TestCoverThatCannotBeLoadedKeepsExistingCover) {
 TEST_F(TagReaderTest, TestEmptyCoverRemovesCover) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   EXPECT_TRUE(WriteCoverToFile(r.fileName(), cover_filename).success());
   EXPECT_FALSE(ReadCoverFromFile(r.fileName()).isNull());
@@ -3483,7 +3483,7 @@ int ID3v2BackCoverCount(const QString &filename) {
 TEST_F(TagReaderTest, TestMP3AudioFileCoverKeepsOtherPictures) {
 
   TemporaryResource r(u":/audio/strawberry.mp3"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
   QImage original_image;
   ASSERT_TRUE(original_image.load(cover_filename));
 
@@ -3591,7 +3591,7 @@ TEST_F(TagReaderTest, TestMP3AudioFileEmptyFrontCoverIsNotEmbeddedArt) {
 TEST_F(TagReaderTest, TestFLACAudioFileCoverKeepsOtherPictures) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
   QImage original_image;
   ASSERT_TRUE(original_image.load(cover_filename));
 
@@ -3623,7 +3623,7 @@ TEST_F(TagReaderTest, TestFLACAudioFileCoverKeepsOtherPictures) {
 TEST_F(TagReaderTest, TestOggVorbisAudioFileCoverKeepsOtherPictures) {
 
   TemporaryResource r(u":/audio/strawberry.ogg"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
   QImage original_image;
   ASSERT_TRUE(original_image.load(cover_filename));
 
@@ -3655,7 +3655,7 @@ TEST_F(TagReaderTest, TestOggVorbisAudioFileCoverKeepsOtherPictures) {
 TEST_F(TagReaderTest, TestOggVorbisAudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.ogg"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3672,7 +3672,7 @@ TEST_F(TagReaderTest, TestOggVorbisAudioFileCover) {
 TEST_F(TagReaderTest, TestOggOpusAudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.opus"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3689,7 +3689,7 @@ TEST_F(TagReaderTest, TestOggOpusAudioFileCover) {
 TEST_F(TagReaderTest, TestOggSpeexAudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.spx"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3706,7 +3706,7 @@ TEST_F(TagReaderTest, TestOggSpeexAudioFileCover) {
 TEST_F(TagReaderTest, TestMP3AudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.mp3"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -3723,7 +3723,7 @@ TEST_F(TagReaderTest, TestMP3AudioFileCover) {
 TEST_F(TagReaderTest, TestMP3AudioFileWithoutID3v2TagCover) {
 
   TemporaryResource r(u":/audio/strawberry.mp3"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   {
     TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
@@ -3791,7 +3791,7 @@ TEST_F(TagReaderTest, TestMP3KeepsID3v2VersionWhenSaving) {
   EXPECT_TRUE(SaveLyricsToFile(u"strawberry lyrics"_s, r.fileName()).success());
   EXPECT_EQ(3, id3v2_version());
 
-  EXPECT_TRUE(WriteCoverToFile(r.fileName(), u":/pictures/strawberry.png"_s).success());
+  EXPECT_TRUE(WriteCoverToFile(r.fileName(), u":/pictures/jagoda.png"_s).success());
   EXPECT_EQ(3, id3v2_version());
 
   // An explicit version is still used.
@@ -3809,7 +3809,7 @@ TEST_F(TagReaderTest, TestMP3KeepsID3v2VersionWhenSaving) {
 TEST_F(TagReaderTest, TestMP4AudioFileCover) {
 
   TemporaryResource r(u":/audio/strawberry.mp4"_s);
-  const QString cover_filename = u":/pictures/strawberry.png"_s;
+  const QString cover_filename = u":/pictures/jagoda.png"_s;
 
   QImage original_image;
   EXPECT_TRUE(original_image.load(cover_filename));
@@ -4186,7 +4186,7 @@ TEST_F(TagReaderTest, TestUpdateFile) {
 
 // Adds a cover in the old base64 encoded COVERART field, TagLib reads it as a picture of the Vorbis comment.
 void AddLegacyCoverArt(TagLib::Ogg::XiphComment *vorbis_comment) {
-  QFile cover_file(u":/pictures/strawberry.png"_s);
+  QFile cover_file(u":/pictures/jagoda.png"_s);
   ASSERT_TRUE(cover_file.open(QIODevice::ReadOnly));
   const QByteArray cover_data = cover_file.readAll().toBase64();
   vorbis_comment->addField("COVERART", TagLib::String(cover_data.constData()), true);
@@ -4235,7 +4235,7 @@ TEST_F(TagReaderTest, TestFLACVorbisCommentCoverRemoved) {
   }
 
   // Replacing the cover saves it as a picture of the FLAC file, the old cover is removed.
-  EXPECT_TRUE(WriteCoverToFile(r.fileName(), u":/pictures/strawberry.png"_s).success());
+  EXPECT_TRUE(WriteCoverToFile(r.fileName(), u":/pictures/jagoda.png"_s).success());
   {
     TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());

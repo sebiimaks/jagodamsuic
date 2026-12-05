@@ -42,7 +42,7 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent), ui_{} {
 
   ui_.setupUi(this);
   setWindowFlags(windowFlags()|Qt::WindowStaysOnTopHint);
-  setWindowTitle(tr("About Strawberry"));
+  setWindowTitle(tr("About Jagoda"));
 
   strawberry_authors_ \
            << Person(u"Jonas Kvinge"_s);
@@ -162,19 +162,19 @@ QString AboutDialog::MainHtml() const {
   ret += "</p>"_L1;
 
   ret += "<p>"_L1;
-  ret += tr("Strawberry is a music player and music collection organizer.");
+  ret += tr("Jagoda is a music player and music collection organizer.");
   ret += "<br />"_L1;
-  ret += tr("It is a fork of Clementine released in 2018 aimed at music collectors and audiophiles.");
+  ret += tr("It is based on Strawberry, a fork of Clementine released in 2018 aimed at music collectors and audiophiles.");
   ret += "</p>"_L1;
 
   ret += "<p>"_L1;
-  ret += tr("Strawberry is free software released under GPL. The source code is available on %1").arg(QStringLiteral("<a style=\"color:%1;\" href=\"https://github.com/strawberrymusicplayer/strawberry\">GitHub</a>.").arg(palette().text().color().name()));
+  ret += tr("Jagoda is free software released under GPL. The source code is available on %1").arg(QStringLiteral("<a style=\"color:%1;\" href=\"https://github.com/sebiimaks/jagodamsuic\">GitHub</a>.").arg(palette().text().color().name()));
   ret += "<br />"_L1;
   ret += tr("You should have received a copy of the GNU General Public License along with this program.  If not, see %1").arg(QStringLiteral("<a style=\"color:%1;\" href=\"http://www.gnu.org/licenses/\">http://www.gnu.org/licenses/</a>").arg(palette().text().color().name()));
   ret += "</p>"_L1;
 
   ret += "<p>"_L1;
-  ret += tr("If you like Strawberry and can make use of it, consider sponsoring or donating.");
+  ret += tr("If you like Jagoda and can make use of it, consider sponsoring or donating to the author of Strawberry, which it is based on.");
   ret += "<br />"_L1;
   ret += tr("You can sponsor the author on %1 or %2. You can also make a one-time payment through %3.").arg(
     QStringLiteral("<a style=\"color:%1;\" href=\"https://www.patreon.com/jonaskvinge\">Patreon</a>").arg(palette().text().color().name()),

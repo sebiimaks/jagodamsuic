@@ -31,9 +31,11 @@
 #include <QTimeLine>
 #include <QUrl>
 #include <QItemSelectionModel>
+#include <QTemporaryDir>
 
 #include "core/settings.h"
 #include "core/song.h"
+#include "core/stylesheetloader.h"
 #include "constants/appearancesettings.h"
 #include "constants/playlistsettings.h"
 #include "covermanager/albumcoverimageresult.h"
@@ -74,6 +76,7 @@ class PlaylistViewTest : public ::testing::Test {
     view->setHeaderHidden(true);
     view->ReloadSettings();
     view->resize(300, 300);
+    if (view->parentWidget()) view->parentWidget()->show();
     view->show();
     ASSERT_TRUE(QTest::qWaitForWindowExposed(view));
   }
@@ -93,12 +96,16 @@ class PlaylistViewTest : public ::testing::Test {
   }
 
   static void Play(PlaylistView *view, const Song &song, const QColor &color) {
+    QMetaObject::invokeMethod(view, "SongChanged", Qt::DirectConnection, Q_ARG(Song, song));
+    DeliverCover(view, song, color);
+  }
+
+  static void DeliverCover(PlaylistView *view, const Song &song, const QColor &color, const AlbumCoverLoaderResult::Type type = AlbumCoverLoaderResult::Type::Manual) {
     QImage image(100, 100, QImage::Format_ARGB32);
     image.fill(color);
     AlbumCoverImageResult album_cover;
     album_cover.image = image;
-    const AlbumCoverLoaderResult result(true, AlbumCoverLoaderResult::Type::Manual, album_cover);
-    QMetaObject::invokeMethod(view, "SongChanged", Qt::DirectConnection, Q_ARG(Song, song));
+    const AlbumCoverLoaderResult result(true, type, album_cover);
     QMetaObject::invokeMethod(view, "AlbumCoverLoaded", Qt::DirectConnection, Q_ARG(Song, song), Q_ARG(AlbumCoverLoaderResult, result));
   }
 
@@ -212,6 +219,118 @@ TEST_F(PlaylistViewTest, CoverChangedAgainBeforePaintKeepsFadingFromShownCover) 
   EXPECT_GT(color.blue(), color.red() + 100) << color.name().toStdString();
 
 }
+
+TEST_F(PlaylistViewTest, CustomBackgroundReturnsWhenPlaybackStopsOrCoverIsMissing) {
+
+  QTemporaryDir directory;
+  ASSERT_TRUE(directory.isValid());
+  QImage fallback(32, 32, QImage::Format_ARGB32);
+  fallback.fill(Qt::green);
+  const QString filename = directory.filePath(u"background.png"_s);
+  ASSERT_TRUE(fallback.save(filename));
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, static_cast<int>(AppearanceSettings::BackgroundImageType::Custom));
+    s.setValue(AppearanceSettings::kBackgroundImageFilename, filename);
+    s.setValue(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, true);
+  }
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view;
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+
+  const Song first = MakeSong(u"First album"_s);
+  Play(&view, first, Qt::red);
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  // Paused is connected to StopGlowing; it must keep the artwork.
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "StopGlowing", Qt::DirectConnection));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+
+  const Song second = MakeSong(u"Without a cover"_s);
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "SongChanged", Qt::DirectConnection, Q_ARG(Song, second)));
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+  // Neither a late result nor the loader's default placeholder is current album artwork.
+  DeliverCover(&view, first, Qt::blue);
+  DeliverCover(&view, second, Qt::blue, AlbumCoverLoaderResult::Type::None);
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+  // A settings reload must not turn a cached placeholder into an album cover.
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImagePosition, static_cast<int>(AppearanceSettings::BackgroundImagePosition::Middle));
+  }
+  view.ReloadSettings();
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+
+  DeliverCover(&view, second, Qt::red);
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "Stopped", Qt::DirectConnection));
+  ASSERT_TRUE(WaitForFade(&view));
+  DeliverCover(&view, second, Qt::blue);
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+
+}
+
+class PlaylistViewBuiltInBackgroundTest : public PlaylistViewTest, public ::testing::WithParamInterface<AppearanceSettings::BackgroundImageType> {};
+
+// Use the real stylesheet, including the built-in picture, so switching artwork cannot leave it underneath the cover or lose it on stop.
+TEST_P(PlaylistViewBuiltInBackgroundTest, BuiltInImageReturnsAfterArtworkAndMissingCover) {
+
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, static_cast<int>(GetParam()));
+    s.setValue(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, false);
+  }
+  QWidget window;
+  window.resize(300, 300);
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view(&window);
+  view.setObjectName(u"playlist"_s);
+  StyleSheetLoader loader;
+  loader.SetStyleSheet(&window, u":/style/strawberry.css"_s);
+  QObject::connect(&view, &PlaylistView::BackgroundPropertyChanged, &loader, &StyleSheetLoader::UpdateStyleSheets);
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  const QImage fallback = view.viewport()->grab().toImage();
+
+  const Song song = MakeSong(u"Album"_s);
+  Play(&view, song, Qt::red);
+  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+  // Enabling the option during playback uses the current cover without waiting for the next song.
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, true);
+  }
+  view.ReloadSettings();
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  EXPECT_NE(fallback, view.viewport()->grab().toImage());
+  EXPECT_FALSE(view.property("default_background_enabled").toBool());
+  EXPECT_FALSE(view.property("strawbs_background_enabled").toBool());
+
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "Stopped", Qt::DirectConnection));
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+  const Song missing_cover = MakeSong(u"Without artwork"_s);
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "SongChanged", Qt::DirectConnection, Q_ARG(Song, missing_cover)));
+  DeliverCover(&view, missing_cover, Qt::blue, AlbumCoverLoaderResult::Type::Unset);
+  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+
+}
+
+INSTANTIATE_TEST_SUITE_P(DefaultAndBlueberries, PlaylistViewBuiltInBackgroundTest,
+                        ::testing::Values(AppearanceSettings::BackgroundImageType::Default, AppearanceSettings::BackgroundImageType::Strawbs));
 
 }  // namespace
 

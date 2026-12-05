@@ -53,7 +53,7 @@
 
 #cmakedefine HAVE_TRANSLATIONS
 #cmakedefine INSTALL_TRANSLATIONS
-#define TRANSLATIONS_DIR "${CMAKE_INSTALL_PREFIX}/share/strawberry/translations"
+#define TRANSLATIONS_DIR "${CMAKE_INSTALL_PREFIX}/share/jagoda/translations"
 
 #cmakedefine HAVE_QPA_QPLATFORMNATIVEINTERFACE
 #cmakedefine HAVE_QX11APPLICATION

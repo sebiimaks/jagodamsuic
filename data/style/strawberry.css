@@ -4,7 +4,7 @@
 }
 
 #playlist[default_background_enabled = "true"] {
-  background-image: url(:pictures/strawberry-faded.png);
+  background-image: url(:pictures/jagoda-faded.png);
   background-attachment: fixed;
   background-position: bottom right;
   background-repeat: none;
@@ -12,7 +12,7 @@
 }
 
 #playlist[strawbs_background_enabled = "true"] {
-  background-image: url(:pictures/strawbs.png);
+  background-image: url(:pictures/blueberries.png);
   background-attachment: fixed;
   background-position: bottom right;
   background-repeat: none;

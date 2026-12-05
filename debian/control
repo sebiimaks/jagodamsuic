@@ -1,4 +1,4 @@
-Source: strawberry
+Source: jagoda
 Section: sound
 Priority: optional
 Maintainer: Jonas Kvinge <jonas@jkvinge.net>
@@ -43,7 +43,7 @@ Build-Depends: debhelper-compat (= 12),
                gstreamer1.0-plugins-good <!nocheck>
 Standards-Version: 4.7.0
 
-Package: strawberry
+Package: jagoda
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
@@ -53,9 +53,10 @@ Depends: ${shlibs:Depends},
          gstreamer1.0-plugins-good,
          gstreamer1.0-alsa,
          gstreamer1.0-pulseaudio
-Homepage: http://www.strawberrymusicplayer.org/
+Homepage: https://github.com/sebiimaks/jagodamsuic
 Description: music player and music collection organizer
- Strawberry is a music player aimed at music collectors and audiophiles.
+ Jagoda is a music player aimed at music collectors and audiophiles,
+ based on Strawberry.
  .
  Features:
   - Play and organize music
@@ -76,4 +77,4 @@ Description: music player and music collection organizer
   - Streaming support for Subsonic-compatible servers
   - Unofficial streaming support for Tidal and Qobuz
  .
- It is a fork of Clementine. The name is inspired by the band Strawbs.
+ Strawberry is a fork of Clementine.

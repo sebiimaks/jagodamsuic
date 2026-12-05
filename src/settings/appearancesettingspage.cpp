@@ -129,11 +129,12 @@ AppearanceSettingsPage::AppearanceSettingsPage(SettingsDialog *dialog, SharedPtr
   QObject::connect(ui_->select_playlist_playing_song_color, &QPushButton::pressed, this, &AppearanceSettingsPage::PlaylistPlayingSongSelectColor);
   QObject::connect(ui_->playlist_playing_song_color_system, &QRadioButton::toggled, this, &AppearanceSettingsPage::PlaylistPlayingSongColorSystem);
 
-  QObject::connect(ui_->use_default_background, &QRadioButton::toggled, ui_->widget_background_image_options, &AppearanceSettingsPage::setDisabled);
-  QObject::connect(ui_->use_no_background, &QRadioButton::toggled, ui_->widget_background_image_options, &AppearanceSettingsPage::setDisabled);
-  QObject::connect(ui_->use_album_cover_background, &QRadioButton::toggled, ui_->widget_background_image_options, &AppearanceSettingsPage::setEnabled);
-  QObject::connect(ui_->use_strawbs_background, &QRadioButton::toggled, ui_->widget_background_image_options, &AppearanceSettingsPage::setDisabled);
-  QObject::connect(ui_->use_custom_background_image, &QRadioButton::toggled, ui_->widget_background_image_options, &AppearanceSettingsPage::setEnabled);
+  QObject::connect(ui_->use_default_background, &QRadioButton::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
+  QObject::connect(ui_->use_no_background, &QRadioButton::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
+  QObject::connect(ui_->use_album_cover_background, &QRadioButton::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
+  QObject::connect(ui_->use_strawbs_background, &QRadioButton::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
+  QObject::connect(ui_->use_custom_background_image, &QRadioButton::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
+  QObject::connect(ui_->checkbox_background_image_album_cover_when_playing, &QCheckBox::toggled, this, &AppearanceSettingsPage::UpdateBackgroundImageControls);
 
   QObject::connect(ui_->select_background_image_filename_button, &QPushButton::pressed, this, &AppearanceSettingsPage::SelectBackgroundImage);
   QObject::connect(ui_->use_custom_background_image, &QRadioButton::toggled, ui_->background_image_filename, &AppearanceSettingsPage::setEnabled);
@@ -271,6 +272,8 @@ void AppearanceSettingsPage::Load() {
       break;
   }
   ui_->background_image_filename->setText(background_image_filename_);
+  ui_->checkbox_background_image_album_cover_when_playing->setChecked(s.value(kBackgroundImageAlbumCoverWhenPlaying, kDefaultBackgroundImageAlbumCoverWhenPlaying).toBool());
+  UpdateBackgroundImageControls();
 
   const int background_image_position = s.value(kBackgroundImagePosition, static_cast<int>(kDefaultBackgroundImagePosition)).toInt();
   int background_image_position_index = ui_->combobox_background_image_position->findData(background_image_position);
@@ -391,6 +394,7 @@ void AppearanceSettingsPage::Save() {
     background_image_type_ = BackgroundImageType::Custom;
   }
   s.setValue(kBackgroundImageType, static_cast<int>(background_image_type_));
+  s.setValue(kBackgroundImageAlbumCoverWhenPlaying, ui_->checkbox_background_image_album_cover_when_playing->isChecked());
 
   if (background_image_type_ == BackgroundImageType::Custom) {
     s.setValue(kBackgroundImageFilename, background_image_filename_);
@@ -703,6 +707,14 @@ void AppearanceSettingsPage::SelectBackgroundImage() {
   if (selected_filename.isEmpty()) return;
   background_image_filename_ = selected_filename;
   ui_->background_image_filename->setText(background_image_filename_);
+
+}
+
+void AppearanceSettingsPage::UpdateBackgroundImageControls() {
+
+  const bool fallback_selected = ui_->use_default_background->isChecked() || ui_->use_strawbs_background->isChecked() || ui_->use_custom_background_image->isChecked();
+  ui_->checkbox_background_image_album_cover_when_playing->setEnabled(fallback_selected);
+  ui_->widget_background_image_options->setEnabled(ui_->use_custom_background_image->isChecked() || ui_->use_album_cover_background->isChecked() || (fallback_selected && ui_->checkbox_background_image_album_cover_when_playing->isChecked()));
 
 }
 

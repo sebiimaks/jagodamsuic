@@ -82,6 +82,7 @@ constexpr char kPlaylistPlayingSongColor[] = "playlist_playing_song_color";
 
 constexpr char kBackgroundImageType[] = "background_image_type";
 constexpr char kBackgroundImageFilename[] = "background_image_file";
+constexpr char kBackgroundImageAlbumCoverWhenPlaying[] = "background_image_album_cover_when_playing";
 constexpr char kBackgroundImagePosition[] = "background_image_position";
 constexpr char kBackgroundImageMaxSize[] = "background_image_max_size";
 constexpr char kBackgroundImageStretch[] = "background_image_stretch";
@@ -100,13 +101,14 @@ constexpr bool kDefaultDarkMode = false;
 constexpr bool kDefaultSystemIcons = false;
 constexpr bool kDefaultUseCustomColorSet = false;
 constexpr ColorPreset kDefaultColorPreset = ColorPreset::Warm;
-// RGB of the default accent, a berry red.
-constexpr unsigned int kDefaultAccentColor = 0xC8264A;
+// RGB of the default accent, a blueberry indigo.
+constexpr unsigned int kDefaultAccentColor = 0x4F5BD5;
 constexpr RowDensity kDefaultRowDensity = RowDensity::Regular;
 constexpr bool kDefaultShowFormatBadge = true;
 constexpr bool kDefaultShowAnalyzer = false;
 
 constexpr BackgroundImageType kDefaultBackgroundImageType = BackgroundImageType::Default;
+constexpr bool kDefaultBackgroundImageAlbumCoverWhenPlaying = false;
 constexpr BackgroundImagePosition kDefaultBackgroundImagePosition = BackgroundImagePosition::BottomRight;
 constexpr int kDefaultBackgroundImageMaxSize = 0;
 constexpr bool kDefaultBackgroundImageStretch = false;

@@ -75,6 +75,9 @@ CollectionTreeView::CollectionTreeView(QWidget *parent, const int total_song_cou
       restoring_focus_(false),
       timer_restore_focus_(new QTimer(this)) {
 
+  // The picture for an empty collection is made at twice the size it's shown at.
+  nomusic_.setDevicePixelRatio(2.0);
+
   setItemDelegate(new CollectionItemDelegate(this));
   setAttribute(Qt::WA_MacShowFocusRect, false);
   setHeaderHidden(true);
@@ -135,8 +138,9 @@ void CollectionTreeView::paintEvent(QPaintEvent *event) {
     QPainter p(viewport());
     const QRect rect(viewport()->rect());
 
-    // Draw the confused strawberry
-    const QRect image_rect((rect.width() - nomusic_.width()) / 2, 50, nomusic_.width(), nomusic_.height());
+    // Draw the confused blueberry, the picture is twice its size for high resolution screens.
+    const QSize image_size = nomusic_.deviceIndependentSize().toSize();
+    const QRect image_rect((rect.width() - image_size.width()) / 2, 50, image_size.width(), image_size.height());
     p.drawPixmap(image_rect, nomusic_);
 
     // Draw the title text

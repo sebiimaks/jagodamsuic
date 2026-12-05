@@ -82,7 +82,7 @@ class OSDBase : public QObject {
     Message
   };
   void ShowPlaying(const Song &song, const QUrl &cover_url, const QImage &image, const bool preview = false);
-  void ShowMessage(const QString &summary, const QString &message = QString(), const QString &icon = QStringLiteral("strawberry"), const QImage &image = QImage());
+  void ShowMessage(const QString &summary, const QString &message = QString(), const QString &icon = QStringLiteral("jagoda"), const QImage &image = QImage());
   QString ReplaceMessage(const MessageType type, const QString &message, const Song &song);
   // Returns the type of notification the next message is shown with, which is used to escape the message for it.
   OSDSettings::Type ShownType() const;

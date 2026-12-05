@@ -8,7 +8,7 @@ assignees: ''
 ---
 
 - [ ] I have checked the [FAQ](https://wiki.strawberrymusicplayer.org/wiki/FAQ) for answers.
-- [ ] I have checked the [Changelog](https://github.com/strawberrymusicplayer/strawberry/blob/master/Changelog) that the issue is not already fixed. 
+- [ ] I have checked the [Changelog](https://github.com/sebiimaks/jagodamsuic/blob/master/Changelog) that the issue is not already fixed. 
 - [ ] I believe this issue is a bug, and not a general technical issue, question or feature requests that can be discussed on the [forum](https://forum.strawberrymusicplayer.org/). 
 
 **Describe the bug**
@@ -25,7 +25,7 @@ If applicable, add screenshots to help explain your problem.
 
 **System Information:**
  - Operating system:
- - Strawberry Version:
+ - Jagoda Version:
 
 **Additional context**
 Add any other context about the problem here.

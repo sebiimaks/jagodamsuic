@@ -32,6 +32,7 @@
 #include <QRadioButton>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QLineEdit>
 
 #include "includes/shared_ptr.h"
 #include "core/settings.h"
@@ -310,6 +311,77 @@ TEST_F(AppearanceSettingsPageTest, ApplySavesWarmColorPreset) {
   EXPECT_EQ(static_cast<int>(AppearanceSettings::ColorPreset::Warm), s.value(QLatin1String(AppearanceSettings::kColorPreset), -1).toInt());
   EXPECT_FALSE(s.value(QLatin1String(AppearanceSettings::kUseCustomColorSet), true).toBool());
   s.endGroup();
+
+}
+
+TEST_F(AppearanceSettingsPageTest, AlbumCoverDuringPlaybackPreservesTheCustomFallback) {
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  QCheckBox *album_cover = page.findChild<QCheckBox*>(u"checkbox_background_image_album_cover_when_playing"_s);
+  QRadioButton *custom_image = page.findChild<QRadioButton*>(u"use_custom_background_image"_s);
+  QLineEdit *filename = page.findChild<QLineEdit*>(u"background_image_filename"_s);
+  ASSERT_NE(nullptr, album_cover);
+  ASSERT_NE(nullptr, custom_image);
+  ASSERT_NE(nullptr, filename);
+  EXPECT_FALSE(album_cover->isChecked());
+  custom_image->setChecked(true);
+  filename->setText(u"/pictures/background.png"_s);
+  album_cover->setChecked(true);
+  page.Apply();
+
+  // Cancel an unapplied change, then reopen: the fallback and the applied playback option remain saved.
+  album_cover->setChecked(false);
+  page.Reject();
+  AppearanceSettingsPage reopened(nullptr, appearance_);
+  EXPECT_TRUE(reopened.findChild<QCheckBox*>(u"checkbox_background_image_album_cover_when_playing"_s)->isChecked());
+  EXPECT_TRUE(reopened.findChild<QRadioButton*>(u"use_custom_background_image"_s)->isChecked());
+  EXPECT_EQ(u"/pictures/background.png"_s, reopened.findChild<QLineEdit*>(u"background_image_filename"_s)->text());
+
+}
+
+TEST_F(AppearanceSettingsPageTest, AlbumCoverOptionEnablesControlsForStaticBackgrounds) {
+
+  AppearanceSettingsPage page(nullptr, appearance_);
+  QCheckBox *album_cover = page.findChild<QCheckBox*>(u"checkbox_background_image_album_cover_when_playing"_s);
+  QWidget *options = page.findChild<QWidget*>(u"widget_background_image_options"_s);
+  ASSERT_NE(nullptr, album_cover);
+  ASSERT_NE(nullptr, options);
+
+  for (const QString &name : { u"use_default_background"_s, u"use_strawbs_background"_s, u"use_custom_background_image"_s }) {
+    QRadioButton *choice = page.findChild<QRadioButton*>(name);
+    ASSERT_NE(nullptr, choice);
+    choice->setChecked(true);
+    album_cover->setChecked(false);
+    EXPECT_TRUE(album_cover->isEnabled());
+    EXPECT_EQ(name == u"use_custom_background_image"_s, options->isEnabled());
+    album_cover->setChecked(true);
+    EXPECT_TRUE(options->isEnabled());
+  }
+
+  page.findChild<QRadioButton*>(u"use_no_background"_s)->setChecked(true);
+  EXPECT_FALSE(album_cover->isEnabled());
+  EXPECT_FALSE(options->isEnabled());
+  page.findChild<QRadioButton*>(u"use_album_cover_background"_s)->setChecked(true);
+  EXPECT_FALSE(album_cover->isEnabled());
+  EXPECT_TRUE(options->isEnabled());
+
+}
+
+TEST_F(AppearanceSettingsPageTest, ExistingAlbumOnlyBackgroundRemainsAlbumOnly) {
+
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, 3);
+  }
+  AppearanceSettingsPage page(nullptr, appearance_);
+  EXPECT_TRUE(page.findChild<QRadioButton*>(u"use_album_cover_background"_s)->isChecked());
+  EXPECT_FALSE(page.findChild<QCheckBox*>(u"checkbox_background_image_album_cover_when_playing"_s)->isChecked());
+  page.Save();
+  Settings s;
+  s.beginGroup(AppearanceSettings::kSettingsGroup);
+  EXPECT_EQ(3, s.value(AppearanceSettings::kBackgroundImageType).toInt());
+  EXPECT_FALSE(s.value(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying).toBool());
 
 }
 

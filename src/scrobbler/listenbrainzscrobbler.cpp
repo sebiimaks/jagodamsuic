@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <utility>
 
+#include <QGuiApplication>
 #include <QCoreApplication>
 #include <QVariant>
 #include <QByteArray>
@@ -271,9 +272,9 @@ QJsonObject ListenBrainzScrobbler::JsonTrackMetadata(const ScrobbleMetadata &met
     object_additional_info.insert("tracknumber"_L1, metadata.track);
   }
 
-  object_additional_info.insert("media_player"_L1, QCoreApplication::applicationName());
+  object_additional_info.insert("media_player"_L1, QGuiApplication::applicationDisplayName());
   object_additional_info.insert("media_player_version"_L1, QCoreApplication::applicationVersion());
-  object_additional_info.insert("submission_client"_L1, QCoreApplication::applicationName());
+  object_additional_info.insert("submission_client"_L1, QGuiApplication::applicationDisplayName());
   object_additional_info.insert("submission_client_version"_L1, QCoreApplication::applicationVersion());
 
   QStringList artist_mbids_list;

@@ -18,7 +18,7 @@
   </property>
   <property name="windowIcon">
    <iconset resource="../../data/icons.qrc">
-    <normaloff>:/icons/64x64/strawberry.png</normaloff>:/icons/64x64/strawberry.png</iconset>
+    <normaloff>:/icons/64x64/jagoda.png</normaloff>:/icons/64x64/jagoda.png</iconset>
   </property>
   <property name="styleSheet">
    <string notr="true">#line {
@@ -40,7 +40,7 @@
        <item>
         <widget class="QLabel" name="label_icon">
          <property name="pixmap">
-          <pixmap resource="../../data/icons.qrc">:/icons/64x64/strawberry.png</pixmap>
+          <pixmap resource="../../data/icons.qrc">:/icons/64x64/jagoda.png</pixmap>
          </property>
          <property name="scaledContents">
           <bool>false</bool>

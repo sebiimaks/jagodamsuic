@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Strawberry Music Player</string>
+   <string>Jagoda</string>
   </property>
   <widget class="QWidget" name="centralWidget">
    <layout class="QVBoxLayout" name="layout_centralWidget">
@@ -571,10 +571,10 @@
   <action name="action_about_strawberry">
    <property name="icon">
     <iconset resource="../../data/icons.qrc">
-     <normaloff>:/icons/64x64/strawberry.png</normaloff>:/icons/64x64/strawberry.png</iconset>
+     <normaloff>:/icons/64x64/jagoda.png</normaloff>:/icons/64x64/jagoda.png</iconset>
    </property>
    <property name="text">
-    <string>&amp;About Strawberry</string>
+    <string>&amp;About Jagoda</string>
    </property>
    <property name="shortcut">
     <string>F1</string>

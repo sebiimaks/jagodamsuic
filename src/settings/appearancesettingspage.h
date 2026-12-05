@@ -61,6 +61,7 @@ class AppearanceSettingsPage : public SettingsPage {
   void SetDarkColors();
   void ResetToDefaultColors();
   void SelectBackgroundImage();
+  void UpdateBackgroundImageControls();
   void BackgroundImageBlurLevelChanged(const int value);
   void BackgroundImageOpacityLevelChanged(const int percent);
   void SelectAccentColor();
