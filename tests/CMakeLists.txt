@@ -20,9 +20,11 @@ target_include_directories(test_utils PRIVATE
   ${CMAKE_BINARY_DIR}/src
   ${CMAKE_SOURCE_DIR}/src
 )
-target_link_libraries(test_utils PRIVATE
+target_link_libraries(test_utils PUBLIC
   GTest::gtest
   GTest::gmock
+)
+target_link_libraries(test_utils PRIVATE
   Qt${QT_VERSION_MAJOR}::Core
   Qt${QT_VERSION_MAJOR}::Widgets
   Qt${QT_VERSION_MAJOR}::Network
@@ -38,6 +40,8 @@ target_include_directories(test_main PRIVATE
   ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(test_main PRIVATE
+  GTest::gtest
+  GTest::gmock
   ${CMAKE_THREAD_LIBS_INIT}
   PkgConfig::GLIB
   PkgConfig::GOBJECT
@@ -53,6 +57,8 @@ target_include_directories(test_gui_main PRIVATE
   ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(test_gui_main PRIVATE
+  GTest::gtest
+  GTest::gmock
   ${CMAKE_THREAD_LIBS_INIT}
   PkgConfig::GLIB
   PkgConfig::GOBJECT
