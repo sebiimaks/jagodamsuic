@@ -20,9 +20,11 @@ target_include_directories(test_utils PRIVATE
   ${CMAKE_BINARY_DIR}/src
   ${CMAKE_SOURCE_DIR}/src
 )
-target_link_libraries(test_utils PRIVATE
+target_link_libraries(test_utils PUBLIC
   GTest::gtest
   GTest::gmock
+)
+target_link_libraries(test_utils PRIVATE
   Qt${QT_VERSION_MAJOR}::Core
   Qt${QT_VERSION_MAJOR}::Widgets
   Qt${QT_VERSION_MAJOR}::Network
@@ -38,6 +40,8 @@ target_include_directories(test_main PRIVATE
   ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(test_main PRIVATE
+  GTest::gtest
+  GTest::gmock
   ${CMAKE_THREAD_LIBS_INIT}
   PkgConfig::GLIB
   PkgConfig::GOBJECT
@@ -53,6 +57,8 @@ target_include_directories(test_gui_main PRIVATE
   ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(test_gui_main PRIVATE
+  GTest::gtest
+  GTest::gmock
   ${CMAKE_THREAD_LIBS_INIT}
   PkgConfig::GLIB
   PkgConfig::GOBJECT
@@ -108,6 +114,7 @@ add_test_file(src/scopedtransaction_test.cpp false)
 add_test_file(src/networkproxyfactory_test.cpp false)
 add_test_file(src/threadsafenetworkdiskcache_test.cpp false)
 add_test_file(src/networkaccessmanager_test.cpp false)
+add_test_file(src/oauthenticator_test.cpp true)
 add_test_file(src/temporaryfile_test.cpp false)
 add_test_file(src/transcoder_test.cpp false)
 add_test_file(src/transcoderoptions_test.cpp true)
@@ -131,8 +138,8 @@ add_test_file(src/gstengine_test.cpp false)
 add_test_file(src/gstenginepipeline_test.cpp false)
 add_test_file(src/gstpadutils_test.cpp false)
 add_test_file(src/streammetadataparser_test.cpp false)
-add_test_file(src/tagreader_test.cpp false)
-add_test_file(src/tagreaderfilelocks_test.cpp false)
+add_test_file(src/tagger_test.cpp false)
+add_test_file(src/taggerfilelocks_test.cpp false)
 add_test_file(src/collectionbackend_test.cpp false)
 add_test_file(src/collectionwatcher_test.cpp false)
 add_test_file(src/collectionmodel_test.cpp true)
@@ -152,6 +159,7 @@ add_test_file(src/playlisttabbar_test.cpp true)
 add_test_file(src/songplaylistitem_test.cpp false)
 add_test_file(src/songloader_test.cpp false)
 add_test_file(src/smartplaylistsearch_test.cpp false)
+add_test_file(src/smartplaylistsmodel_test.cpp true)
 add_test_file(src/smartplaylistsearchpreview_test.cpp true)
 add_test_file(src/smartplaylistsearchtermwidget_test.cpp true)
 add_test_file(src/playlistquerygenerator_test.cpp false)
@@ -171,6 +179,7 @@ add_test_file(src/lyricsfetcher_test.cpp false)
 add_test_file(src/lyricssearchdialog_test.cpp true)
 add_test_file(src/songeditor_test.cpp true)
 add_test_file(src/resizabletextedit_test.cpp true)
+add_test_file(src/streamingservices_test.cpp false)
 add_test_file(src/boomanalyzer_test.cpp true)
 add_test_file(src/transcodedialog_test.cpp true)
 add_test_file(src/trackslider_test.cpp true)
@@ -198,6 +207,7 @@ add_test_file(src/albumcoversearcher_test.cpp true)
 add_test_file(src/groupediconview_test.cpp true)
 add_test_file(src/albumcovermanager_test.cpp true)
 add_test_file(src/coverfromurldialog_test.cpp true)
+add_test_file(src/albumcoverfetcher_test.cpp false)
 add_test_file(src/coverprovidercancel_test.cpp false)
 add_test_file(src/scrobblercache_test.cpp false)
 add_test_file(src/audioscrobbler_test.cpp false)
@@ -205,6 +215,7 @@ add_test_file(src/listenbrainzscrobbler_test.cpp false)
 add_test_file(src/lastfmscrobbler_test.cpp false)
 add_test_file(src/radioservices_test.cpp true)
 add_test_file(src/radioview_test.cpp true)
+add_test_file(src/radiobrowsersearchview_test.cpp true)
 add_test_file(src/errordialog_test.cpp true)
 add_test_file(src/osdpretty_test.cpp true)
 if(LINUX)
@@ -212,12 +223,19 @@ if(LINUX)
 endif()
 if(HAVE_ALSA)
   add_test_file(src/alsaaudiodevicelister_test.cpp false)
+  add_test_file(src/alsapcmaudiodevicelister_test.cpp false)
 endif()
 
 if(HAVE_MPRIS2)
   add_test_file(src/mpris2_test.cpp false)
   target_link_libraries(mpris2_test PRIVATE Qt${QT_VERSION_MAJOR}::DBus)
 endif()
+
+add_test_file(src/credentialsmanager_test.cpp false)
+if(HAVE_SUBSONIC OR HAVE_JELLYFIN)
+  add_test_file(src/passwordsettingspage_test.cpp true)
+endif()
+
 if(HAVE_MOODBAR)
   add_test_file(src/moodbarbuilder_test.cpp false)
   add_test_file(src/moodbarloader_test.cpp false)
@@ -243,10 +261,16 @@ endif()
 if(HAVE_PLEX)
   add_test_file(src/plexrequest_test.cpp false)
 endif()
+if(HAVE_JELLYFIN)
+  add_test_file(src/jellyfinservice_test.cpp true)
+endif()
 if(HAVE_SUBSONIC)
   add_test_file(src/subsonicscrobbler_test.cpp false)
   add_test_file(src/subsonicbaserequest_test.cpp false)
   add_test_file(src/subsonicservice_test.cpp true)
+endif()
+if(HAVE_QOBUZ)
+  add_test_file(src/qobuzbaserequest_test.cpp true)
 endif()
 if(HAVE_TIDAL OR HAVE_QOBUZ OR HAVE_SPOTIFY)
   add_test_file(src/streamingrequest_test.cpp true)
@@ -260,6 +284,10 @@ if(HAVE_DISCORD_RPC)
 endif()
 if(MSVC)
   add_test_file(src/winsystemmediatransportcontrols_test.cpp false)
+endif()
+if(NOT APPLE)
+  add_test_file(src/systemtrayicon_test.cpp true)
+  add_test_file(src/behavioursettingspage_test.cpp true)
 endif()
 if(HAVE_GLOBALSHORTCUTS)
   add_test_file(src/globalshortcutgrabber_test.cpp true)

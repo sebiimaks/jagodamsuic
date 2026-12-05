@@ -57,8 +57,8 @@ namespace {
 constexpr char kCueTrackTag[] = "#EXTSTRAWBERRYTRACK:";
 }  // namespace
 
-M3UParser::M3UParser(const SharedPtr<TagReaderClient> tagreader_client, const SharedPtr<CollectionBackendInterface> collection_backend, QObject *parent)
-    : ParserBase(tagreader_client, collection_backend, parent) {}
+M3UParser::M3UParser(const SharedPtr<TaggerClient> tagger_client, const SharedPtr<CollectionBackendInterface> collection_backend, QObject *parent)
+    : ParserBase(tagger_client, collection_backend, parent) {}
 
 ParserBase::LoadResult M3UParser::Load(QIODevice *device, const QString &playlist_path, const QDir &dir, const bool collection_lookup) const {
 
@@ -330,7 +330,8 @@ void M3UParser::Save(const QString &playlist_name, const SongList &songs, QIODev
       continue;
     }
     if (write_metadata || (song.is_stream() && !song.is_radio())) {
-      const QString meta = QStringLiteral("#EXTINF:%1,%2\n").arg(song.length_nanosec() / kNsecPerSec).arg(ExtInfTrackInfo(song.artist(), song.title()));
+      // A line break would end the line, the rest of the title would be read as the location of the song.
+      const QString meta = QStringLiteral("#EXTINF:%1,%2\n").arg(song.length_nanosec() / kNsecPerSec).arg(ExtInfTrackInfo(WithoutLineBreaks(song.artist()), WithoutLineBreaks(song.title())));
       // The metadata replaces the song's metadata when loading, so skip metadata that would be loaded changed, because Latin-1 can't represent it, or it's read back as UTF-8.
       if (utf8 || (IsLatin1(meta) && !Latin1IsReadAsUtf8(meta))) {
         device->write(encode(meta));
@@ -343,7 +344,8 @@ void M3UParser::Save(const QString &playlist_name, const SongList &songs, QIODev
     }
     QString location = URLOrFilename(song.url(), dir, path_type);
     // Latin-1 can't represent every character, and Latin-1 that is also valid UTF-8 is read back as UTF-8, so percent encode those locations, so they can still be found.
-    if (!utf8 && (!IsLatin1(location) || Latin1IsReadAsUtf8(location))) {
+    // A file name can also have a line break, which would end the line, so percent encode it, so it's on one line.
+    if (HasLineBreak(location) || (!utf8 && (!IsLatin1(location) || Latin1IsReadAsUtf8(location)))) {
       if (song.url().isLocalFile() && !QDir::isAbsolutePath(location)) {
         // Keep a relative path relative, as a relative URL, it's decoded by DecodeLocation() when loading.
         // DecodeLocation() prefers a file named like the encoded location, so then use the URL of the file.

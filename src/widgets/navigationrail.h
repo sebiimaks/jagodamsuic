@@ -57,6 +57,9 @@ class NavigationRail : public QTabBar {
   // The tabs of the streaming services form a second group, separated from the first by a line.
   void SetSecondGroup(FancyTabData *tab, const bool second_group);
 
+  // Removes the tab and the badge/group information belonging to it.
+  void RemoveTab(FancyTabData *tab);
+
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
 

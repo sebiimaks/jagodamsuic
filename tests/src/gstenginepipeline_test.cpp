@@ -21,6 +21,7 @@
 
 #include <gst/gst.h>
 
+#include <thread>
 #include <initializer_list>
 #include <utility>
 
@@ -42,6 +43,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QList>
+#include <QMutex>
 #include <QMutexLocker>
 #include <QTimeLine>
 #include <QEasingCurve>
@@ -140,6 +142,21 @@ class GstEnginePipelineTest {
     pipeline.stream_url_ = stream_url;
   }
 
+  // Connects a handler to a signal of the playbin, the handler runs after the handler of the pipeline, which was connected first.
+  // The pipeline doesn't disconnect it, so the data must be kept until the pipeline is deleted.
+  static void ConnectPlaybinSignal(GstEnginePipeline &pipeline, const char *signal_name, GCallback callback, gpointer data) {
+    g_signal_connect(G_OBJECT(pipeline.pipeline_), signal_name, callback, data);
+  }
+
+  static QMutex *MutexNextUrl(GstEnginePipeline &pipeline) {
+    return &pipeline.mutex_next_url_;
+  }
+
+  // Marks the current stream as about to finish, like the about-to-finish callback does, which ignores it at the start of the stream, where playbin3 can emit it for short files.
+  static void SetAboutToFinish(GstEnginePipeline &pipeline) {
+    pipeline.about_to_finish_ = true;
+  }
+
   // Prepares next-track URLs and the GStreamer URI under the next-URL mutex, then marks the URI pending for stream-start promotion.
   // This simulates queued gapless state without preloading a pipeline or starting playback.
   static void SetNextUrlsAndMarkSet(GstEnginePipeline &pipeline, const QUrl &media_url, const QUrl &stream_url) {
@@ -154,6 +171,14 @@ class GstEnginePipelineTest {
 };
 
 namespace {
+
+// These tests exercise our state, warm-up and fading logic with a real audio pipeline.
+// Use playbin, like GstEngineFadingTest: playbin3 can drop the first data during preroll or deadlock during next-stream teardown, before these assertions run.
+// Tests that only inspect metadata or a property setter do not need this setup.
+void ConfigurePlaybackPipeline(GstEnginePipeline &pipeline) {
+  pipeline.set_playbin3_enabled(false);
+  pipeline.set_output_device(u"fakesink"_s, QVariant());
+}
 
 // Processes Qt events, and the default GLib context, which receives the pipeline bus messages, Qt only processes it when it uses the GLib event dispatcher.
 void ProcessEvents() {
@@ -863,7 +888,7 @@ TEST(GstEnginePipelineTest, PauseDuringDeviceWarmupHoldsPlayback) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(500, 500);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -898,7 +923,7 @@ TEST(GstEnginePipelineTest, PauseDuringDirectStartHoldsPlayback) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(0, 0);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -929,7 +954,7 @@ TEST(GstEnginePipelineTest, PlayPendingUntilPlaying) {
 
   for (const int device_warmup_duration_ms : {0, 300}) {
     GstEnginePipeline pipeline;
-    pipeline.set_output_device(u"fakesink"_s, QVariant());
+    ConfigurePlaybackPipeline(pipeline);
     pipeline.set_device_warmup_duration_ms(device_warmup_duration_ms, device_warmup_duration_ms);
     QString error;
     ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -957,7 +982,7 @@ TEST(GstEnginePipelineTest, UnpauseBeforePauseIsAppliedResumesPlayback) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(0, 0);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1020,7 +1045,7 @@ TEST(GstEnginePipelineTest, SupersededPlayingRequestIsNotPending) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(0, 0);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1045,7 +1070,7 @@ TEST(GstEnginePipelineTest, StaleStateMessagesKeepPlaybackPending) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(0, 0);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1096,7 +1121,7 @@ TEST(GstEnginePipelineTest, CancelledWarmupIsNotPending) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(2000, 2000);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1133,7 +1158,7 @@ TEST(GstEnginePipelineTest, WarmupIsPendingWhileBuffering) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_device_warmup_duration_ms(2000, 2000);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1163,7 +1188,7 @@ TEST(GstEnginePipelineTest, WarmupAfterQuickUnpauseResumesPlayback) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   // The warm-up timers don't elapse during the test, the test elapses the warm-up itself, so it controls the order of the state messages.
   pipeline.set_device_warmup_duration_ms(600000, 600000);
   QString error;
@@ -1245,7 +1270,7 @@ TEST(GstEnginePipelineTest, FailedStartupSeekStartsPlayback) {
     const QByteArray gst_url = "fd://" + QByteArray::number(pipe_fds[0]);
     const QUrl url(QString::fromLatin1(gst_url));
     GstEnginePipeline pipeline;
-    pipeline.set_output_device(u"fakesink"_s, QVariant());
+    ConfigurePlaybackPipeline(pipeline);
     pipeline.set_device_warmup_duration_ms(0, 0);
     QString error;
     ASSERT_TRUE(pipeline.InitFromUrl(url, url, gst_url, 0, 0, 0.0, error)) << error.toStdString();
@@ -1281,7 +1306,7 @@ TEST(GstEnginePipelineTest, FaderContinuesFromFaderNotRunningYet) {
   const QUrl url = QUrl::fromLocalFile(res.fileName());
 
   GstEnginePipeline pipeline;
-  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline);
   pipeline.set_fading_enabled(true);
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
@@ -1298,13 +1323,83 @@ TEST(GstEnginePipelineTest, FaderContinuesFromFaderNotRunningYet) {
 
   // The other way around, a fade-in replacing a fade-out which is not running yet continues from full volume.
   GstEnginePipeline pipeline_fadeout;
-  pipeline_fadeout.set_output_device(u"fakesink"_s, QVariant());
+  ConfigurePlaybackPipeline(pipeline_fadeout);
   pipeline_fadeout.set_fading_enabled(true);
   ASSERT_TRUE(pipeline_fadeout.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
   GstEnginePipelineTest::StartFader(pipeline_fadeout, 2000, QTimeLine::Direction::Backward);
   EXPECT_DOUBLE_EQ(1.0, GstEnginePipelineTest::FaderVolume(pipeline_fadeout));
   GstEnginePipelineTest::StartFader(pipeline_fadeout, 2000, QTimeLine::Direction::Forward);
   EXPECT_DOUBLE_EQ(1.0, GstEnginePipelineTest::FaderVolume(pipeline_fadeout));
+
+}
+
+// GObject emits notify::uri synchronously from g_object_set(), so the callback tests the lock scope without starting a decoder or racing next-stream teardown.
+struct NextUrlPropertyChange {
+  QMutex *mutex_next_url = nullptr;
+  std::thread::id caller_thread_id;
+  int notifications = 0;
+  int unlocked_notifications = 0;
+  bool synchronous = true;
+  QByteArray uri;
+};
+
+void NextUrlNotifyCallback(GObject *playbin, GParamSpec *property, gpointer data) {
+
+  Q_UNUSED(property)
+
+  NextUrlPropertyChange *change = reinterpret_cast<NextUrlPropertyChange*>(data);
+  ++change->notifications;
+  change->synchronous &= std::this_thread::get_id() == change->caller_thread_id;
+  // No streaming threads are running in NULL, so failure means the setter's caller still holds this non-recursive mutex.
+  // Do not deadlock the test on it.
+  if (change->mutex_next_url->tryLock()) {
+    change->mutex_next_url->unlock();
+    ++change->unlocked_notifications;
+  }
+  gchar *uri = nullptr;
+  g_object_get(playbin, "uri", &uri, nullptr);
+  change->uri = QByteArray(uri);
+  g_free(uri);
+
+}
+
+// Setting the next URI can synchronously call back into the application.
+// Holding mutex_next_url_ across g_object_set() inverted the URL locks in source-setup.
+// A live playbin3 handoff followed by destruction also hits a GStreamer teardown race; observing the real property setter in NULL isolates our lock contract.
+TEST(GstEnginePipelineTest, NextUrlIsSetWithoutHoldingNextUrlLock) {
+
+  GstStartup::Initialize();
+
+  TemporaryResource res(u":/audio/strawberry.wav"_s);
+  TemporaryResource next_res(u":/audio/strawberry.wav"_s);
+  ASSERT_TRUE(QFile::exists(res.fileName()));
+  ASSERT_TRUE(QFile::exists(next_res.fileName()));
+  const QUrl url = QUrl::fromLocalFile(res.fileName());
+  const QUrl next_url = QUrl::fromLocalFile(next_res.fileName());
+
+  for (const bool playbin3_enabled : {false, true}) {
+    SCOPED_TRACE(playbin3_enabled ? "playbin3 when supported" : "playbin");
+    // Declared before the pipeline so the callback data outlives its signal connection.
+    NextUrlPropertyChange change;
+    GstEnginePipeline pipeline;
+    pipeline.set_output_device(u"fakesink"_s, QVariant());
+    pipeline.set_playbin3_enabled(playbin3_enabled);
+    QString error;
+    ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
+
+    change.mutex_next_url = GstEnginePipelineTest::MutexNextUrl(pipeline);
+    change.caller_thread_id = std::this_thread::get_id();
+    GstEnginePipelineTest::ConnectPlaybinSignal(pipeline, "notify::uri", G_CALLBACK(NextUrlNotifyCallback), &change);
+
+    GstEnginePipelineTest::SetAboutToFinish(pipeline);
+    pipeline.PrepareNextUrl(next_url, next_url, next_url.toEncoded(), 0, 0);
+
+    ASSERT_GT(change.notifications, 0);
+    EXPECT_TRUE(change.synchronous);
+    EXPECT_EQ(change.notifications, change.unlocked_notifications);
+    EXPECT_EQ(next_url.toEncoded(), change.uri);
+    EXPECT_EQ(GST_STATE_NULL, pipeline.state());
+  }
 
 }
 

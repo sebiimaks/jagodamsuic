@@ -55,7 +55,7 @@
 #include "playlist/playlistitem.h"
 #include "playlist/playlistmanager.h"
 #include "playlist/playlistsequence.h"
-#include "tagreader/tagreaderclient.h"
+#include "tagger/taggerclient.h"
 #include "mock_settingsprovider.h"
 
 using std::make_shared;
@@ -124,17 +124,17 @@ class TestEngine : public EngineBase {
 class PlayerTest : public ::testing::Test {
  protected:
   PlayerTest()
-      : tagreader_client_(new TagReaderClient()),
-        tagreader_client_thread_(new QThread()),
+      : tagger_client_(new TaggerClient()),
+        tagger_client_thread_(new QThread()),
         sequence_(nullptr, new DummySettingsProvider) {
-    tagreader_client_->moveToThread(tagreader_client_thread_);
-    tagreader_client_thread_->start();
+    tagger_client_->moveToThread(tagger_client_thread_);
+    tagger_client_thread_->start();
   }
 
   ~PlayerTest() override {
-    tagreader_client_thread_->exit();
-    tagreader_client_thread_->wait(5000);
-    delete tagreader_client_thread_;
+    tagger_client_thread_->exit();
+    tagger_client_thread_->wait(5000);
+    delete tagger_client_thread_;
   }
 
   void SetUp() override {
@@ -148,10 +148,10 @@ class PlayerTest : public ::testing::Test {
     database_ = make_shared<Database>(nullptr, nullptr, temp_dir_.filePath(u"strawberry.db"_s));
     collection_backend_ = make_shared<CollectionBackend>();
     collection_backend_->Init(database_, task_manager_, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
-    playlist_backend_ = make_shared<PlaylistBackend>(database_, tagreader_client_, collection_backend_);
-    current_albumcover_loader_ = make_shared<CurrentAlbumCoverLoader>(make_shared<AlbumCoverLoader>(tagreader_client_));
+    playlist_backend_ = make_shared<PlaylistBackend>(database_, tagger_client_, collection_backend_);
+    current_albumcover_loader_ = make_shared<CurrentAlbumCoverLoader>(make_shared<AlbumCoverLoader>(tagger_client_));
 
-    playlist_manager_ = make_shared<PlaylistManager>(task_manager_, tagreader_client_, url_handlers_, playlist_backend_, collection_backend_, current_albumcover_loader_);
+    playlist_manager_ = make_shared<PlaylistManager>(task_manager_, tagger_client_, url_handlers_, playlist_backend_, collection_backend_, current_albumcover_loader_);
     playlist_manager_->Init(&sequence_, &playlist_container_);
     player_ = make_shared<Player>(task_manager_, url_handlers_, playlist_manager_);
 
@@ -212,6 +212,9 @@ class PlayerTest : public ::testing::Test {
 
   bool PlaysPaused() const { return player_->pause_; }
 
+  bool IsLoading(const QUrl &url) const { return player_->loading_async_.contains(url); }
+  QUrl CurrentTrackLoadingUrl() const { return player_->current_track_loading_url_; }
+
   // Previous restarts the current track when the last press is older than two seconds.
   void UseRestartBehaviourWithLastPressed(const QDateTime &last_pressed) {
     player_->engine_ = make_shared<TestEngine>();
@@ -255,8 +258,8 @@ class PlayerTest : public ::testing::Test {
 
   QTemporaryDir temp_dir_;
   TestUrlHandler url_handler_;
-  SharedPtr<TagReaderClient> tagreader_client_;
-  QThread *tagreader_client_thread_;
+  SharedPtr<TaggerClient> tagger_client_;
+  QThread *tagger_client_thread_;
   PlaylistSequence sequence_;
   PlaylistContainer playlist_container_;
   SharedPtr<TaskManager> task_manager_;
@@ -291,6 +294,25 @@ TEST_F(PlayerTest, EndOfPreviousTrackDoesNotSkipLoadingTrack) {
   EXPECT_EQ(1, playlist_manager_->active()->current_row());
   EXPECT_TRUE(player_->GetCurrentItem());
   EXPECT_TRUE(url_handler_.started_urls.isEmpty());
+
+}
+
+// Regression test: a URL which was loading when its URL handler was unregistered, like when the streaming service was disabled, was never loaded again, since the URL handler didn't complete the load anymore.
+TEST_F(PlayerTest, UnregisteredUrlHandlerDoesNotKeepUrlLoading) {
+
+  PlayTrackLoadingAsynchronously(1);
+  const QUrl url(u"test:second"_s);
+  ASSERT_TRUE(IsLoading(url));
+
+  url_handlers_->Unregister(&url_handler_);
+  EXPECT_FALSE(IsLoading(url));
+  EXPECT_TRUE(CurrentTrackLoadingUrl().isEmpty());
+
+  // The URL is loaded again when the URL handler is registered again.
+  url_handlers_->Register(&url_handler_);
+  url_handler_.started_urls.clear();
+  PlayTrackLoadingAsynchronously(1);
+  EXPECT_EQ(QList<QUrl>() << url, url_handler_.started_urls);
 
 }
 

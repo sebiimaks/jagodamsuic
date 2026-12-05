@@ -106,6 +106,23 @@ void NavigationRail::SetSecondGroup(FancyTabData *tab, const bool second_group) 
 
 }
 
+void NavigationRail::RemoveTab(FancyTabData *tab) {
+
+  for (int index = 0; index < count(); ++index) {
+    if (tab_data(index) == tab) {
+      removeTab(index);
+      break;
+    }
+  }
+  badges_.remove(tab);
+  second_group_.remove(tab);
+  hover_index_ = -1;
+  UpdateTabSizes();
+  updateGeometry();
+  update();
+
+}
+
 bool NavigationRail::StartsSecondGroup(const int index) const {
 
   if (!second_group_.value(tab_data(index), false)) return false;

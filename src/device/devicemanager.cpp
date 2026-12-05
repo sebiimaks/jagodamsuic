@@ -95,13 +95,13 @@ const int DeviceManager::kDeviceIconOverlaySize = 16;
 
 DeviceManager::DeviceManager(const SharedPtr<TaskManager> task_manager,
                              const SharedPtr<Database> database,
-                             const SharedPtr<TagReaderClient> tagreader_client,
+                             const SharedPtr<TaggerClient> tagger_client,
                              const SharedPtr<AlbumCoverLoader> albumcover_loader,
                              QObject *parent)
     : SimpleTreeModel<DeviceInfo>(new DeviceInfo(this), parent),
       task_manager_(task_manager),
       database_(database),
-      tagreader_client_(tagreader_client),
+      tagger_client_(tagger_client),
       albumcover_loader_(albumcover_loader),
       not_connected_overlay_(IconLoader::Load(u"edit-delete"_s)) {
 
@@ -285,6 +285,7 @@ void DeviceManager::AddDevicesFromDB(const DeviceDatabaseBackend::DeviceList &de
       device_info->friendly_name_ = device.friendly_name_;
       device_info->transcode_mode_ = device.transcode_mode_;
       device_info->transcode_format_ = device.transcode_format_;
+      device_info->albumcover_options_ = device.albumcover_options_;
       device_info->icon_name_ = device.icon_name_;
       device_info->InitIcon();
       const QModelIndex idx = ItemToIndex(device_info);
@@ -416,6 +417,15 @@ QVariant DeviceManager::data(const QModelIndex &idx, int role) const {
 
     case Role_TranscodeFormat:
       return static_cast<int>(device_info->transcode_format_);
+
+    case Role_AlbumCoverCopy:
+      return device_info->albumcover_options_.copy;
+
+    case Role_AlbumCoverType:
+      return static_cast<int>(device_info->albumcover_options_.type);
+
+    case Role_AlbumCoverMaxSize:
+      return device_info->albumcover_options_.max_size;
 
     case Role_SongCount:
       if (!device_info->device_) return QVariant();
@@ -732,7 +742,7 @@ SharedPtr<ConnectedDevice> DeviceManager::Connect(DeviceInfo *device_info) {
       Q_ARG(DeviceManager*, this),
       Q_ARG(SharedPtr<TaskManager>, task_manager_),
       Q_ARG(SharedPtr<Database>, database_),
-      Q_ARG(SharedPtr<TagReaderClient>, tagreader_client_),
+      Q_ARG(SharedPtr<TaggerClient>, tagger_client_),
       Q_ARG(SharedPtr<AlbumCoverLoader>, albumcover_loader_),
       Q_ARG(int, device_info->database_id_),
       Q_ARG(bool, first_time));
@@ -956,7 +966,7 @@ void DeviceManager::RemoveFromDB(DeviceInfo *device_info, const QModelIndex &idx
 
 }
 
-void DeviceManager::SetDeviceOptions(const QModelIndex &idx, const QString &friendly_name, const QString &icon_name, const MusicStorage::TranscodeMode mode, const Song::FileType format) {
+void DeviceManager::SetDeviceOptions(const QModelIndex &idx, const QString &friendly_name, const QString &icon_name, const MusicStorage::TranscodeMode mode, const Song::FileType format, const MusicStorage::AlbumCoverOptions &albumcover_options) {
 
   if (!idx.isValid()) return;
 
@@ -967,11 +977,12 @@ void DeviceManager::SetDeviceOptions(const QModelIndex &idx, const QString &frie
   device_info->LoadIcon(QVariantList() << icon_name, friendly_name);
   device_info->transcode_mode_ = mode;
   device_info->transcode_format_ = format;
+  device_info->albumcover_options_ = albumcover_options;
 
   Q_EMIT dataChanged(idx, idx);
 
   if (device_info->database_id_ != -1) {
-    backend_->SetDeviceOptions(device_info->database_id_, friendly_name, icon_name, mode, format);
+    backend_->SetDeviceOptions(device_info->database_id_, friendly_name, icon_name, mode, format, albumcover_options);
   }
 
 }

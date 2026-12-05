@@ -25,6 +25,7 @@
 
 #include <QWidget>
 #include <QCoreApplication>
+#include <QApplication>
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QLineEdit>
@@ -38,6 +39,7 @@
 #include <QStackedWidget>
 #include <QSignalSpy>
 #include <QKeyEvent>
+#include <QPointer>
 
 #include "core/settings.h"
 #include "core/iconloader.h"
@@ -136,6 +138,171 @@ TEST_F(SidebarWidgetTest, DisableAndEnableTab) {
   // Enabling a tab which is already there changes nothing.
   ASSERT_TRUE(sidebar_->EnableTab(views_.queue));
   EXPECT_EQ(4, sidebar_->count());
+
+}
+
+TEST_F(SidebarWidgetTest, RemoveTabDetachesTheViewAndItsHeader) {
+
+  QWidget *view = views_.tidal;
+  QPointer<QWidget> page = view->parentWidget();
+  QPointer<FancyTabData> tab = sidebar_->rail()->tab_data(sidebar_->IndexOfTab(view));
+  FancyTabData *removed_tab = tab.data();
+  QPointer<QToolButton> header = new QToolButton;
+  sidebar_->SetHeaderWidget(view, header);
+  sidebar_->SetBadge(view, 7);
+
+  ASSERT_TRUE(sidebar_->RemoveTab(view));
+  std::unique_ptr<QWidget> detached_view(view);
+  EXPECT_EQ(nullptr, view->parentWidget());
+  EXPECT_TRUE(view->isHidden());
+  EXPECT_TRUE(page.isNull());
+  EXPECT_TRUE(tab.isNull());
+  EXPECT_EQ(view, header->parentWidget());
+  EXPECT_TRUE(header->isHidden());
+  EXPECT_EQ(0, sidebar_->rail()->badge(removed_tab));
+  EXPECT_EQ(3, sidebar_->count());
+  EXPECT_EQ(3, Stack()->count());
+  EXPECT_EQ(-1, sidebar_->IndexOfTab(view));
+  EXPECT_FALSE(sidebar_->EnableTab(view));
+  EXPECT_FALSE(sidebar_->RemoveTab(view));
+
+  detached_view.reset();
+  EXPECT_TRUE(header.isNull());
+
+}
+
+TEST_F(SidebarWidgetTest, RemovingCurrentTabSkipsUnavailablePages) {
+
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.files));
+  QToolButton *header = new QToolButton;
+  sidebar_->SetHeaderWidget(views_.files, header);
+  sidebar_->SetTabVisible(views_.queue, false);
+  sidebar_->rail()->setTabEnabled(sidebar_->IndexOfTab(views_.tidal), false);
+  sidebar_->SetDrawerVisible(false);
+  QSignalSpy toggled(sidebar_.get(), &SidebarWidget::DrawerToggleRequested);
+
+  ASSERT_TRUE(sidebar_->RemoveTab(views_.files));
+  std::unique_ptr<QWidget> detached_view(views_.files);
+  EXPECT_EQ(sidebar_->IndexOfTab(views_.collection), sidebar_->currentIndex());
+  EXPECT_EQ(views_.collection->parentWidget(), Stack()->currentWidget());
+  QLabel *title = sidebar_->findChild<QLabel*>(u"sidebar_title"_s);
+  ASSERT_NE(nullptr, title);
+  EXPECT_EQ(u"Collection"_s, title->text());
+  EXPECT_FALSE(title->isHidden());
+  EXPECT_TRUE(header->isHidden());
+  EXPECT_FALSE(sidebar_->drawer_visible());
+  EXPECT_TRUE(toggled.isEmpty());
+
+}
+
+TEST_F(SidebarWidgetTest, HiddenAndDisabledTabsCanBeRemoved) {
+
+  sidebar_->SetTabVisible(views_.tidal, false);
+  ASSERT_TRUE(sidebar_->RemoveTab(views_.tidal));
+  std::unique_ptr<QWidget> detached_tidal(views_.tidal);
+  ASSERT_TRUE(sidebar_->DisableTab(views_.files));
+  ASSERT_TRUE(sidebar_->RemoveTab(views_.files));
+  std::unique_ptr<QWidget> detached_files(views_.files);
+  EXPECT_EQ(2, sidebar_->count());
+  EXPECT_EQ(2, Stack()->count());
+  EXPECT_EQ(views_.collection->parentWidget(), Stack()->currentWidget());
+
+}
+
+TEST_F(SidebarWidgetTest, RemovingTheLastTabAllowsAddingItAgain) {
+
+  SidebarWidget sidebar;
+  QWidget *view = new QLabel(u"Service"_s);
+  sidebar.AddTab(view, u"service"_s, QIcon(), u"Service"_s, SidebarWidget::TabGroup::Streaming);
+  ASSERT_TRUE(sidebar.EnableTab(view));
+  ASSERT_TRUE(sidebar.RemoveTab(view));
+  EXPECT_EQ(0, sidebar.count());
+  EXPECT_EQ(-1, sidebar.currentIndex());
+  QStackedWidget *stack = sidebar.findChild<QStackedWidget*>();
+  ASSERT_NE(nullptr, stack);
+  EXPECT_EQ(0, stack->count());
+  EXPECT_TRUE(stack->isHidden());
+  EXPECT_TRUE(sidebar.findChild<QLabel*>(u"sidebar_title"_s)->text().isEmpty());
+
+  sidebar.AddTab(view, u"service"_s, QIcon(), u"Service"_s, SidebarWidget::TabGroup::Streaming);
+  ASSERT_TRUE(sidebar.EnableTab(view));
+  EXPECT_EQ(0, sidebar.currentIndex());
+  EXPECT_EQ(view->parentWidget(), stack->currentWidget());
+  EXPECT_FALSE(stack->isHidden());
+  EXPECT_FALSE(view->isHidden());
+  EXPECT_EQ(0, sidebar.rail()->badge(sidebar.rail()->tab_data(0)));
+
+}
+
+TEST_F(SidebarWidgetTest, RemovingTabsUpdatesTheStreamingDivider) {
+
+  QWidget *qobuz = new QLabel(u"Qobuz"_s);
+  sidebar_->AddTab(qobuz, u"qobuz"_s, QIcon(), u"Qobuz"_s, SidebarWidget::TabGroup::Streaming);
+  ASSERT_TRUE(sidebar_->EnableTab(qobuz));
+  NavigationRail *rail = sidebar_->rail();
+  ASSERT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar_->IndexOfTab(qobuz)).height());
+  ASSERT_TRUE(sidebar_->RemoveTab(views_.tidal));
+  EXPECT_EQ(NavigationRail::kTabHeight + NavigationRail::kDividerSpace, rail->tabRect(sidebar_->IndexOfTab(qobuz)).height());
+  EXPECT_TRUE(rail->tabRect(sidebar_->IndexOfTab(qobuz)).contains(rail->ButtonRect(sidebar_->IndexOfTab(qobuz))));
+
+  // Re-enabling a service appends it, with no stale badge or extra divider.
+  sidebar_->AddTab(views_.tidal, u"tidal"_s, QIcon(), u"Tidal"_s, SidebarWidget::TabGroup::Streaming);
+  ASSERT_TRUE(sidebar_->EnableTab(views_.tidal));
+  EXPECT_EQ(4, sidebar_->IndexOfTab(views_.tidal));
+  EXPECT_EQ(NavigationRail::kTabHeight, rail->tabRect(sidebar_->IndexOfTab(views_.tidal)).height());
+  EXPECT_EQ(0, rail->badge(rail->tab_data(sidebar_->IndexOfTab(views_.tidal))));
+
+}
+
+TEST_F(SidebarWidgetTest, RemainingOrderAndSelectionAreSavedAfterRemoval) {
+
+  sidebar_->rail()->moveTab(sidebar_->IndexOfTab(views_.files), 0);
+  sidebar_->rail()->moveTab(sidebar_->IndexOfTab(views_.tidal), 1);
+  sidebar_->setCurrentIndex(sidebar_->IndexOfTab(views_.queue));
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+  ASSERT_TRUE(sidebar_->RemoveTab(views_.tidal));
+  std::unique_ptr<QWidget> detached_view(views_.tidal);
+  sidebar_->SaveSettings(QLatin1String(kSettingsGroup));
+
+  Settings settings;
+  settings.beginGroup(QLatin1String(kSettingsGroup));
+  EXPECT_FALSE(settings.contains(u"tab_tidal"_s));
+  const int selected_index = settings.value(SidebarWidget::kCurrentTab).toInt();
+  settings.endGroup();
+  Views restored_views;
+  std::unique_ptr<SidebarWidget> restored = CreateSidebar(&restored_views);
+  restored->setCurrentIndex(selected_index);
+  EXPECT_EQ(0, restored->IndexOfTab(restored_views.files));
+  EXPECT_EQ(1, restored->IndexOfTab(restored_views.collection));
+  EXPECT_EQ(2, restored->IndexOfTab(restored_views.queue));
+  EXPECT_EQ(restored->IndexOfTab(restored_views.queue), restored->currentIndex());
+  EXPECT_EQ(3, restored->IndexOfTab(restored_views.tidal));
+
+}
+
+TEST_F(SidebarWidgetTest, RemovingTheFocusedPageReturnsFocusToTheRail) {
+
+  QWidget window;
+  window.resize(1100, 600);
+  auto *layout = new QHBoxLayout(&window);
+  auto *sidebar = new SidebarWidget(&window);
+  layout->addWidget(sidebar);
+  auto *first = new QLineEdit;
+  auto *second = new QLineEdit;
+  sidebar->AddTab(first, u"first"_s, QIcon(), u"First"_s);
+  sidebar->AddTab(second, u"second"_s, QIcon(), u"Second"_s, SidebarWidget::TabGroup::Streaming);
+  sidebar->LoadSettings(QLatin1String(kSettingsGroup));
+  sidebar->setCurrentIndex(sidebar->IndexOfTab(second));
+  window.show();
+  ASSERT_TRUE(QTest::qWaitForWindowExposed(&window));
+  window.activateWindow();
+  second->setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([second]() { return second->hasFocus(); }));
+
+  ASSERT_TRUE(sidebar->RemoveTab(second));
+  std::unique_ptr<QWidget> detached_view(second);
+  EXPECT_TRUE(sidebar->rail()->hasFocus());
+  EXPECT_EQ(sidebar->IndexOfTab(first), sidebar->currentIndex());
 
 }
 
