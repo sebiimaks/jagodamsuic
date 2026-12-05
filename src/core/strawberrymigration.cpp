@@ -157,8 +157,17 @@ bool MoveDirectoryContents(const QString &source, const QString &destination) {
   }
 
   // Failed enumeration can look like an empty folder. Do not report completion
-  // unless the source really is empty and can be removed.
-  if (!QDir().rmdir(source)) success = false;
+  // unless the source really is empty and can be removed. For a root symlink,
+  // remove only the link after verifying the target, leaving its empty directory.
+  if (QFileInfo(source).isSymLink()) {
+    const QDir directory(source);
+    if (!success || !directory.isReadable() ||
+        !directory.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System) ||
+        !QFile::remove(source)) success = false;
+  }
+  else if (!QDir().rmdir(source)) {
+    success = false;
+  }
 
   return success;
 

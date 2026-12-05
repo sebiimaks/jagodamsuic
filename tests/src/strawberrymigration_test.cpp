@@ -731,6 +731,42 @@ TEST_F(StrawberryMigrationTest, EmptyMalformedSettingsStillStopStartupWithoutBei
 
 }
 
+TEST_F(StrawberryMigrationTest, MovesThroughSourceDirectorySymlinksWithoutRemovingTheirTargets) {
+
+  const QString data_target = temp_dir_.filePath(u"external-data"_s);
+  const QString cache_target = temp_dir_.filePath(u"external-cache"_s);
+  const QString old_cover = strawberry_folders_.data + u"/collectionalbumcovers/a.jpg"_s;
+  ASSERT_TRUE(Exec(data_target + u"/strawberry.db"_s, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', %1);"_s.arg(SqlString(EncodedUrl(old_cover)))));
+  WriteFile(data_target + u"/collectionalbumcovers/a.jpg"_s, "cover");
+  WriteFile(cache_target + u"/pending-scrobbles"_s, "pending plays");
+  ASSERT_TRUE(QDir().mkpath(QFileInfo(strawberry_folders_.data).absolutePath()));
+  ASSERT_TRUE(QDir().mkpath(QFileInfo(strawberry_folders_.cache).absolutePath()));
+  if (!QFile::link(data_target, strawberry_folders_.data) ||
+      !QFile::link(cache_target, strawberry_folders_.cache) ||
+      !QFileInfo(strawberry_folders_.data).isSymLink() ||
+      !QFileInfo(strawberry_folders_.cache).isSymLink() ||
+      !QFileInfo(strawberry_folders_.data).isDir() ||
+      !QFileInfo(strawberry_folders_.cache).isDir()) {
+    GTEST_SKIP() << "Directory symbolic links are not available on this platform";
+  }
+  ASSERT_TRUE(QDir().mkpath(jagoda_folders_.data));
+  ASSERT_TRUE(QDir().mkpath(jagoda_folders_.cache));
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ("cover", ReadFile(jagoda_folders_.data + u"/collectionalbumcovers/a.jpg"_s));
+  EXPECT_EQ("pending plays", ReadFile(jagoda_folders_.cache + u"/pending-scrobbles"_s));
+  EXPECT_TRUE(QFileInfo(data_target).isDir());
+  EXPECT_TRUE(QFileInfo(cache_target).isDir());
+  EXPECT_TRUE(QDir(data_target).isEmpty());
+  EXPECT_TRUE(QDir(cache_target).isEmpty());
+  EXPECT_FALSE(QFileInfo(strawberry_folders_.data).isSymLink());
+  EXPECT_FALSE(QFileInfo(strawberry_folders_.cache).isSymLink());
+
+}
+
 // StrawberryMigration::Migrate() moves the real settings and folders, found with the application's names.
 // The test main keeps the settings in a temporary folder, and on Linux and BSD the data and cache folders too, but on macOS they're only in a temporary folder when the home folder is.
 // So the tests check every place is in a temporary folder first, and are skipped otherwise, since they would move the files of the user running them.
