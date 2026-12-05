@@ -237,8 +237,8 @@ int main(int argc, char *argv[]) {
     case StrawberryMigration::Result::PartlyMoved:{
       const StrawberryMigration::Folders strawberry_folders = StrawberryMigration::StrawberryFolders();
       const QString folders = QStringList({ QDir::toNativeSeparators(strawberry_folders.data), QDir::toNativeSeparators(strawberry_folders.cache) }).join(u'\n');
-      QMessageBox::warning(nullptr, u"Jagoda"_s, u"Some of Strawberry's settings or files couldn't be moved to Jagoda, so they are still in Strawberry's folders:\n\n%1"_s.arg(folders));
-      break;
+      QMessageBox::warning(nullptr, u"Jagoda"_s, u"The migration from Strawberry could not be completed. Jagoda will close without opening the collection. Check the log and the permissions or conflicting files in the data folders, then start Jagoda again to retry.\n\nStrawberry's original folders:\n%1"_s.arg(folders));
+      return 1;
     }
     case StrawberryMigration::Result::StrawberryRunning:
       QMessageBox::information(nullptr, u"Jagoda"_s, u"Jagoda takes over Strawberry's settings and collection when it starts for the first time. Quit Strawberry, then start Jagoda again."_s);

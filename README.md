@@ -123,4 +123,7 @@ Also install GStreamer plugins **base**, **good**, and optionally **bad**, **ugl
 The program is installed as `jagoda`, and on macOS it's `Jagoda.app`.
 
 When Jagoda starts for the first time, it moves Strawberry's settings, collection and caches to its own folders, so an existing Strawberry setup carries over, and Strawberry starts empty afterwards.
+Quit Strawberry before starting the move. If a transfer cannot finish, Jagoda closes and retries it on the next start, keeping the migration state until all files and settings have been transferred.
 Passwords saved in the keyring aren't moved, so services that use them need logging into again.
+
+In **Settings → Appearance → Background image**, choose a built-in background or a custom image and enable **Show album cover while playing** to use album artwork during playback. Pausing keeps the cover visible; stopping playback or playing a track without artwork restores your chosen background.

@@ -27,6 +27,9 @@
 
 #include <QCoreApplication>
 #include <QByteArray>
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QList>
 #include <QPair>
 #include <QDir>
@@ -34,8 +37,10 @@
 #include <QFileInfo>
 #include <QFileInfoList>
 #include <QSettings>
+#include <QSaveFile>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryFile>
 #include <QUrl>
 
 #include <kdsingleapplication.h>
@@ -55,6 +60,8 @@ namespace {
 
 constexpr char kStrawberryDatabaseFilename[] = "strawberry.db";
 constexpr char kJagodaDatabaseFilename[] = "jagoda.db";
+constexpr char kMigrationPending[] = "_StrawberryMigration/in_progress";
+constexpr char kDatabaseStateSuffix[] = ".migration";
 
 // The rollback journal or write-ahead log of a database can hold changes which aren't in the database file yet, so they go with it.
 constexpr const char *kDatabaseJournalSuffixes[] = { "-journal", "-wal", "-shm" };
@@ -116,16 +123,12 @@ bool HasSettings(QSettings &settings) {
 
 }
 
-bool StrawberryIsRunning() {
-
-  // Strawberry holds the lock and the socket a second start of it would hand over to.
-  KDSingleApplication strawberry(u"strawberry"_s, KDSingleApplication::Option::IncludeUsernameInSocketName);
-  return !strawberry.isPrimaryInstance();
-
-}
-
 bool MoveDirectoryContents(const QString &source, const QString &destination) {
 
+  if (!QDir(source).isReadable()) {
+    qLog(Error) << "Could not read" << source;
+    return false;
+  }
   if (!QDir().mkpath(destination)) {
     qLog(Error) << "Could not create" << destination;
     return false;
@@ -153,8 +156,9 @@ bool MoveDirectoryContents(const QString &source, const QString &destination) {
     }
   }
 
-  // The folder is only removed when everything in it was moved.
-  QDir().rmdir(source);
+  // Failed enumeration can look like an empty folder. Do not report completion
+  // unless the source really is empty and can be removed.
+  if (!QDir().rmdir(source)) success = false;
 
   return success;
 
@@ -164,32 +168,164 @@ QString QuotedIdentifier(const QString &identifier) {
   return u'"' + QString(identifier).replace(u'"', "\"\""_L1) + u'"';
 }
 
-QStringList DatabaseTables(sqlite3 *connection) {
+QStringList DatabaseTables(sqlite3 *connection, bool &success) {
 
   QStringList tables;
   sqlite3_stmt *statement = nullptr;
-  if (sqlite3_prepare_v2(connection, "SELECT name FROM sqlite_master WHERE type = 'table'", -1, &statement, nullptr) == SQLITE_OK) {
-    while (sqlite3_step(statement) == SQLITE_ROW) {
+  success = sqlite3_prepare_v2(connection, "SELECT name FROM sqlite_master WHERE type = 'table'", -1, &statement, nullptr) == SQLITE_OK;
+  if (success) {
+    int result = SQLITE_OK;
+    while ((result = sqlite3_step(statement)) == SQLITE_ROW) {
       tables << QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)));
     }
+    success = result == SQLITE_DONE;
   }
   sqlite3_finalize(statement);
   return tables;
 
 }
 
-QStringList TableColumns(sqlite3 *connection, const QString &table) {
+QStringList TableColumns(sqlite3 *connection, const QString &table, bool &success) {
 
   QStringList columns;
   const QByteArray sql = u"PRAGMA table_info(%1)"_s.arg(QuotedIdentifier(table)).toUtf8();
   sqlite3_stmt *statement = nullptr;
-  if (sqlite3_prepare_v2(connection, sql.constData(), -1, &statement, nullptr) == SQLITE_OK) {
-    while (sqlite3_step(statement) == SQLITE_ROW) {
+  success = sqlite3_prepare_v2(connection, sql.constData(), -1, &statement, nullptr) == SQLITE_OK;
+  if (success) {
+    int result = SQLITE_OK;
+    while ((result = sqlite3_step(statement)) == SQLITE_ROW) {
       columns << QString::fromUtf8(reinterpret_cast<const char*>(sqlite3_column_text(statement, 1)));
     }
+    success = result == SQLITE_DONE;
   }
   sqlite3_finalize(statement);
   return columns;
+
+}
+
+QByteArray FileDigest(const QString &filename) {
+
+  QFile file(filename);
+  if (!file.open(QIODevice::ReadOnly)) return QByteArray();
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  if (!hash.addData(&file)) return QByteArray();
+  return hash.result().toHex();
+
+}
+
+// The source may have been opened by Strawberry between attempts. Include its journals,
+// since a WAL can change without changing the main database file.
+QByteArray SourceDigest(const QString &filename) {
+
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  QStringList suffixes{ QString() };
+  for (const char *suffix : kDatabaseJournalSuffixes) suffixes << QLatin1String(suffix);
+  for (const QString &suffix : std::as_const(suffixes)) {
+    const QString part = filename + suffix;
+    if (!QFileInfo::exists(part)) {
+      hash.addData(QByteArray("missing"));
+      continue;
+    }
+    const QByteArray digest = FileDigest(part);
+    if (digest.isEmpty()) return QByteArray();
+    hash.addData(digest);
+  }
+  return hash.result().toHex();
+
+}
+
+bool HasJournal(const QString &filename) {
+
+  for (const char *suffix : kDatabaseJournalSuffixes) {
+    if (QFileInfo::exists(filename + QLatin1String(suffix))) return true;
+  }
+  return false;
+
+}
+
+bool ReadDatabaseState(const QString &filename, QJsonObject &state) {
+
+  QFile file(filename);
+  if (!file.open(QIODevice::ReadOnly)) return false;
+  const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+  if (!document.isObject()) return false;
+  state = document.object();
+  return state.value(u"version"_s).toInt() == 1 &&
+         !state.value(u"source"_s).toString().isEmpty() &&
+         !state.value(u"staging"_s).toString().isEmpty() &&
+         state.value(u"source_digest"_s).toString().size() == 64 &&
+         state.value(u"snapshot_digest"_s).toString().size() == 64;
+
+}
+
+bool WriteDatabaseState(const QString &filename, const QJsonObject &state) {
+
+  QSaveFile file(filename);
+  const QByteArray data = QJsonDocument(state).toJson(QJsonDocument::Compact);
+  return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+
+}
+
+bool SnapshotDatabase(const QString &source, const QString &destination) {
+
+  sqlite3 *source_connection = nullptr;
+  sqlite3 *destination_connection = nullptr;
+  // Open at the original name: SQLite must recover its hot journal or committed WAL
+  // before copying. The backup API produces a standalone, consistent database.
+  bool success = sqlite3_open_v2(source.toUtf8().constData(), &source_connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK &&
+                 sqlite3_open_v2(destination.toUtf8().constData(), &destination_connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK;
+  if (success) {
+    sqlite3_busy_timeout(source_connection, 5000);
+    sqlite3_backup *backup = sqlite3_backup_init(destination_connection, "main", source_connection, "main");
+    success = backup && sqlite3_backup_step(backup, -1) == SQLITE_DONE;
+    if (backup && sqlite3_backup_finish(backup) != SQLITE_OK) success = false;
+    if (success) success = sqlite3_exec(destination_connection, "PRAGMA journal_mode=DELETE", nullptr, nullptr, nullptr) == SQLITE_OK;
+  }
+  if (!success) qLog(Error) << "Could not snapshot" << source;
+  if (destination_connection && sqlite3_close(destination_connection) != SQLITE_OK) success = false;
+  if (source_connection && sqlite3_close(source_connection) != SQLITE_OK) success = false;
+  return success;
+
+}
+
+bool MoveCollectionDatabase(const Folders &source, const Folders &destination) {
+
+  const QString state_filename = destination.data + u'/' + QLatin1String(kJagodaDatabaseFilename) + QLatin1String(kDatabaseStateSuffix);
+  const QStringList directories{ source.database, source.data, destination.data };
+  for (const QString &directory : directories) {
+    if (QFileInfo(directory).exists() && (!QFileInfo(directory).isDir() || !QDir(directory).isReadable())) return false;
+  }
+  QString source_directory;
+  if (QFileInfo::exists(state_filename)) {
+    QJsonObject state;
+    if (!ReadDatabaseState(state_filename, state)) return false;
+    const QString filename = state.value(u"source"_s).toString();
+    for (const QString &directory : directories) {
+      if (filename == QFileInfo(directory + u'/' + QLatin1String(kStrawberryDatabaseFilename)).absoluteFilePath()) source_directory = directory;
+    }
+    if (source_directory.isEmpty()) return false;
+  }
+  else {
+    QString canonical_source;
+    for (const QString &directory : directories) {
+      const QFileInfo file(directory + u'/' + QLatin1String(kStrawberryDatabaseFilename));
+      if (!file.exists()) continue;
+      if (!canonical_source.isEmpty() && file.canonicalFilePath() != canonical_source) {
+        qLog(Error) << "More than one Strawberry collection exists; leaving both untouched";
+        return false;
+      }
+      canonical_source = file.canonicalFilePath();
+      source_directory = directory;
+    }
+    // An older interrupted rename can leave jagoda.db with strawberry.db-journal.
+    // Without our state record ownership is uncertain: never open that database.
+    for (const QString &directory : directories) {
+      if (HasJournal(directory + u'/' + QLatin1String(kStrawberryDatabaseFilename)) &&
+          !QFileInfo::exists(directory + u'/' + QLatin1String(kStrawberryDatabaseFilename))) return false;
+    }
+    if (source_directory.isEmpty()) return true;
+  }
+  return MoveDatabase(source_directory, destination.data, QStringList{ source.data, source.database });
 
 }
 
@@ -224,7 +360,9 @@ Result Migrate() {
     return Result::NothingToMove;
   }
 
-  if (StrawberryIsRunning()) {
+  // Keep Strawberry's lock for the entire migration, including database recovery.
+  KDSingleApplication strawberry(u"strawberry"_s, KDSingleApplication::Option::IncludeUsernameInSocketName);
+  if (!strawberry.isPrimaryInstance()) {
     qLog(Error) << "Strawberry is running, so its settings and collection can't be moved to Jagoda";
     return Result::StrawberryRunning;
   }
@@ -235,7 +373,7 @@ Result Migrate() {
 
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
   // The emptied settings file is removed with its folder, elsewhere the system keeps the settings.
-  if (!HasSettings(*strawberry_settings)) {
+  if (success && !HasSettings(*strawberry_settings)) {
     const QString settings_filename = strawberry_settings->fileName();
     strawberry_settings.reset();
     QFile::remove(settings_filename);
@@ -255,35 +393,39 @@ Result Migrate() {
 
 bool NeedsMove(QSettings &jagoda_settings, QSettings &strawberry_settings, const Folders &strawberry_folders) {
 
-  if (HasSettings(jagoda_settings)) {
+  const bool jagoda_has_settings = HasSettings(jagoda_settings);
+  if (jagoda_settings.status() != QSettings::NoError) return true;
+  if (jagoda_settings.value(QLatin1String(kMigrationPending), false).toBool()) {
+    return true;
+  }
+
+  if (jagoda_has_settings) {
     return false;
   }
 
-  return HasSettings(strawberry_settings) || QFileInfo::exists(strawberry_folders.data + u'/' + QLatin1String(kStrawberryDatabaseFilename)) || QFileInfo::exists(strawberry_folders.database + u'/' + QLatin1String(kStrawberryDatabaseFilename));
+  return HasSettings(strawberry_settings) || strawberry_settings.status() != QSettings::NoError || QFileInfo::exists(strawberry_folders.data + u'/' + QLatin1String(kStrawberryDatabaseFilename)) || QFileInfo::exists(strawberry_folders.database + u'/' + QLatin1String(kStrawberryDatabaseFilename));
 
 }
 
 bool Move(QSettings &strawberry_settings, const Folders &strawberry_folders, QSettings &jagoda_settings, const Folders &jagoda_folders) {
 
-  bool success = true;
+  // Parsing can return some keys while still reporting an error. Do not move files
+  // or clear the original settings until the complete source was read successfully.
+  strawberry_settings.allKeys();
+  if (strawberry_settings.status() != QSettings::NoError) return false;
+  jagoda_settings.allKeys();
+  if (jagoda_settings.status() != QSettings::NoError) return false;
 
-  if (!MoveDirectory(strawberry_folders.data, jagoda_folders.data)) {
-    success = false;
-  }
-  // After the data folder was moved, the database folder is left only where it's another folder.
-  if (strawberry_folders.database != strawberry_folders.data && !MoveDatabase(strawberry_folders.database, jagoda_folders.data)) {
-    success = false;
-  }
-  if (!MoveDatabase(jagoda_folders.data, jagoda_folders.data)) {
-    success = false;
-  }
-  if (!RewriteCoverUrls(jagoda_folders.data + u'/' + QLatin1String(kJagodaDatabaseFilename), QStringList() << strawberry_folders.data << strawberry_folders.database, jagoda_folders.data)) {
-    success = false;
-  }
+  // Settings may be copied before a crash, so their mere presence cannot mark completion.
+  jagoda_settings.setFallbacksEnabled(false);
+  jagoda_settings.setValue(QLatin1String(kMigrationPending), true);
+  jagoda_settings.sync();
+  if (jagoda_settings.status() != QSettings::NoError) return false;
 
-  if (!MoveDirectory(strawberry_folders.cache, jagoda_folders.cache)) {
-    success = false;
-  }
+  // Handle the database before generic file moves can separate it from its journal.
+  if (!MoveCollectionDatabase(strawberry_folders, jagoda_folders) ||
+      !MoveDirectory(strawberry_folders.data, jagoda_folders.data) ||
+      !MoveDirectory(strawberry_folders.cache, jagoda_folders.cache)) return false;
 
   // Strawberry's emptied folders are removed, with the folder named after it they're in, when nothing else is in it.
   for (const QString &folder : { strawberry_folders.data, strawberry_folders.database, strawberry_folders.cache }) {
@@ -291,11 +433,13 @@ bool Move(QSettings &strawberry_settings, const Folders &strawberry_folders, QSe
     QDir().rmdir(QFileInfo(folder).absolutePath());
   }
 
-  if (!MoveSettings(strawberry_settings, jagoda_settings)) {
-    success = false;
-  }
+  if (!MoveSettings(strawberry_settings, jagoda_settings)) return false;
 
-  return success;
+  const QString state_filename = jagoda_folders.data + u'/' + QLatin1String(kJagodaDatabaseFilename) + QLatin1String(kDatabaseStateSuffix);
+  if (QFileInfo::exists(state_filename) && !QFile::remove(state_filename)) return false;
+  jagoda_settings.remove(QLatin1String(kMigrationPending));
+  jagoda_settings.sync();
+  return jagoda_settings.status() == QSettings::NoError;
 
 }
 
@@ -303,9 +447,16 @@ bool MoveSettings(QSettings &source, QSettings &destination) {
 
   source.setFallbacksEnabled(false);
   destination.setFallbacksEnabled(false);
+  destination.allKeys();
+  if (destination.status() != QSettings::NoError) return false;
 
   const QStringList keys = source.allKeys();
+  if (source.status() != QSettings::NoError) {
+    qLog(Error) << "Could not read the settings from" << source.fileName();
+    return false;
+  }
   for (const QString &key : keys) {
+    if (key == QLatin1String(kMigrationPending)) continue;
     destination.setValue(key, source.value(key));
   }
   destination.sync();
@@ -332,6 +483,7 @@ bool MoveDirectory(const QString &source, const QString &destination) {
   if (!QFileInfo(source).isDir()) {
     return true;
   }
+  if (!QDir(source).isReadable()) return false;
 
   if (!QFileInfo::exists(destination)) {
     QDir().mkpath(QFileInfo(destination).absolutePath());
@@ -346,56 +498,67 @@ bool MoveDirectory(const QString &source, const QString &destination) {
 
 }
 
-bool MoveDatabase(const QString &source_directory, const QString &destination_directory) {
+bool MoveDatabase(const QString &source_directory, const QString &destination_directory, const QStringList &old_directories) {
 
-  const QString source = source_directory + u'/' + QLatin1String(kStrawberryDatabaseFilename);
-  if (!QFileInfo::exists(source)) {
-    return true;
-  }
-
+  const QString source = QFileInfo(source_directory + u'/' + QLatin1String(kStrawberryDatabaseFilename)).absoluteFilePath();
   const QString destination = destination_directory + u'/' + QLatin1String(kJagodaDatabaseFilename);
-  if (QFileInfo::exists(destination)) {
-    qLog(Error) << "Not moving" << source << "since" << destination << "exists";
-    return false;
+  const QString state_filename = destination + QLatin1String(kDatabaseStateSuffix);
+  QJsonObject state;
+  if (QFileInfo::exists(state_filename)) {
+    if (!ReadDatabaseState(state_filename, state) || state.value(u"source"_s).toString() != source) return false;
+    if (QFileInfo::exists(source) && SourceDigest(source) != state.value(u"source_digest"_s).toString().toLatin1()) {
+      qLog(Error) << "Strawberry's database changed since migration started; keeping both databases";
+      return false;
+    }
+  }
+  else {
+    if (!QFileInfo::exists(source)) return !HasJournal(source);
+    if (QFileInfo::exists(destination) || HasJournal(destination)) {
+      qLog(Error) << "Keeping the existing database or journal at" << destination;
+      return false;
+    }
+    if (!QDir().mkpath(destination_directory)) return false;
+
+    QTemporaryFile snapshot(destination_directory + u"/.jagoda-migration-XXXXXX"_s);
+    if (!snapshot.open()) return false;
+    snapshot.close();
+    if (!SnapshotDatabase(source, snapshot.fileName()) ||
+        !RewriteCoverUrls(snapshot.fileName(), old_directories, destination_directory)) return false;
+    const QByteArray source_digest = SourceDigest(source);
+    const QByteArray snapshot_digest = FileDigest(snapshot.fileName());
+    if (source_digest.isEmpty() || snapshot_digest.isEmpty()) return false;
+    state = QJsonObject{
+      { u"version"_s, 1 },
+      { u"source"_s, source },
+      { u"staging"_s, snapshot.fileName() },
+      { u"source_digest"_s, QString::fromLatin1(source_digest) },
+      { u"snapshot_digest"_s, QString::fromLatin1(snapshot_digest) }
+    };
+    if (!WriteDatabaseState(state_filename, state)) return false;
+    // Once the durable record exists, keep its snapshot across crashes and failures.
+    snapshot.setAutoRemove(false);
   }
 
-  // Without a database, a journal left in the destination belongs to nothing, and would be applied to the moved database.
+  const QByteArray expected = state.value(u"snapshot_digest"_s).toString().toLatin1();
+  if (!QFileInfo::exists(destination)) {
+    const QString staging = state.value(u"staging"_s).toString();
+    if (HasJournal(destination) || FileDigest(staging) != expected || !QFile::rename(staging, destination)) return false;
+  }
+  // Never adopt an unrelated destination, even when publication was interrupted.
+  if (HasJournal(destination) || FileDigest(destination) != expected) return false;
+
+  const QString backup_source = source + QLatin1String(kDatabaseBackupSuffix);
+  if (QFileInfo::exists(backup_source) && !QFile::rename(backup_source, destination + QLatin1String(kDatabaseBackupSuffix))) return false;
+
+  // The published snapshot contains recovered, committed data. Its original can now
+  // be removed, without ever putting an unpaired database into use.
+  if (QFileInfo::exists(source) && !QFile::remove(source)) return false;
   for (const char *suffix : kDatabaseJournalSuffixes) {
-    const QString stale_journal = destination + QLatin1String(suffix);
-    if (QFileInfo::exists(stale_journal)) {
-      qLog(Warning) << "Removing" << stale_journal << "which has no database";
-      QFile::remove(stale_journal);
-    }
+    const QString journal = source + QLatin1String(suffix);
+    if (QFileInfo::exists(journal) && !QFile::remove(journal)) return false;
   }
-
-  if (!QDir().mkpath(destination_directory) || !QFile::rename(source, destination)) {
-    qLog(Error) << "Could not move" << source << "to" << destination;
-    return false;
-  }
-  qLog(Info) << "Moved" << source << "to" << destination;
-
-  QStringList suffixes;
-  for (const char *suffix : kDatabaseJournalSuffixes) {
-    suffixes << QLatin1String(suffix);
-  }
-  suffixes << QLatin1String(kDatabaseBackupSuffix);
-
-  bool success = true;
-  for (const QString &suffix : std::as_const(suffixes)) {
-    const QString suffix_source = source + suffix;
-    if (!QFileInfo::exists(suffix_source)) continue;
-    const QString suffix_destination = destination + suffix;
-    if (QFileInfo::exists(suffix_destination)) {
-      qLog(Warning) << "Not moving" << suffix_source << "since" << suffix_destination << "exists";
-      success = false;
-    }
-    else if (!QFile::rename(suffix_source, suffix_destination)) {
-      qLog(Error) << "Could not move" << suffix_source << "to" << suffix_destination;
-      success = false;
-    }
-  }
-
-  return success;
+  qLog(Info) << "Migrated" << source << "to" << destination;
+  return true;
 
 }
 
@@ -428,7 +591,7 @@ bool RewriteCoverUrls(const QString &database_filename, const QStringList &old_d
   }
 
   sqlite3 *connection = nullptr;
-  if (sqlite3_open_v2(QFile::encodeName(database_filename).constData(), &connection, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+  if (sqlite3_open_v2(database_filename.toUtf8().constData(), &connection, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
     qLog(Error) << "Could not open" << database_filename << sqlite3_errmsg(connection);
     sqlite3_close(connection);
     return false;
@@ -438,10 +601,10 @@ bool RewriteCoverUrls(const QString &database_filename, const QStringList &old_d
   int rows = 0;
 
   // The songs of the collection, the streaming services and the devices, and the playlist items, all have the cover columns.
-  const QStringList tables = DatabaseTables(connection);
+  const QStringList tables = success ? DatabaseTables(connection, success) : QStringList();
   for (const QString &table : tables) {
     if (!success) break;
-    const QStringList columns = TableColumns(connection, table);
+    const QStringList columns = TableColumns(connection, table, success);
     for (const char *column : kCoverColumns) {
       if (!success) break;
       if (!columns.contains(QLatin1String(column))) continue;

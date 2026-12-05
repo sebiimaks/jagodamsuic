@@ -42,7 +42,7 @@ enum class Result {
   // Jagoda has settings already, or Strawberry has nothing to move.
   NothingToMove,
   Moved,
-  // Something was left in Strawberry's places, the log says what.
+  // The migration is incomplete. Quit without opening the collection, and retry next start.
   PartlyMoved,
   // Strawberry is running, so its files can't be moved yet, and Jagoda should quit.
   StrawberryRunning
@@ -59,7 +59,8 @@ Result Migrate();
 // Whether Jagoda starts for the first time, and Strawberry has settings or a collection to move.
 bool NeedsMove(QSettings &jagoda_settings, QSettings &strawberry_settings, const Folders &strawberry_folders);
 
-// Moves the folders, then the settings, since Jagoda having settings means the move is done.
+// Persists a pending marker, migrates the database and folders, then transfers settings.
+// The marker keeps interrupted migrations retryable even if settings were already copied.
 // Returns false when something was left in Strawberry's places.
 bool Move(QSettings &strawberry_settings, const Folders &strawberry_folders, QSettings &jagoda_settings, const Folders &jagoda_folders);
 
@@ -68,8 +69,10 @@ bool MoveSettings(QSettings &source, QSettings &destination);
 // Renames the folder in one step, or moves what's in it file by file, keeping files the destination has already.
 bool MoveDirectory(const QString &source, const QString &destination);
 
-// Moves Strawberry's database and the files that go with it, so they're called like Jagoda's.
-bool MoveDatabase(const QString &source_directory, const QString &destination_directory);
+// Recovers the original database with its journals, then publishes a standalone SQLite
+// snapshot. A state file proves ownership on retry; unrelated destination files are kept.
+// Optional cover prefixes are rewritten in the snapshot before it is published.
+bool MoveDatabase(const QString &source_directory, const QString &destination_directory, const QStringList &old_directories = QStringList());
 
 // The database refers to the album covers it saved by their full path, which changes with the data folder.
 bool RewriteCoverUrls(const QString &database_filename, const QStringList &old_directories, const QString &new_directory);

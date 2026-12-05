@@ -21,14 +21,18 @@
 
 #include "gtest_include.h"
 
+#include <memory>
 #include <sqlite3.h>
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -67,7 +71,7 @@ bool Exec(const QString &database_filename, const QString &sql) {
 
   if (!QDir().mkpath(QFileInfo(database_filename).absolutePath())) return false;
   sqlite3 *connection = nullptr;
-  const bool success = sqlite3_open(QFile::encodeName(database_filename).constData(), &connection) == SQLITE_OK && sqlite3_exec(connection, sql.toUtf8().constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
+  const bool success = sqlite3_open(database_filename.toUtf8().constData(), &connection) == SQLITE_OK && sqlite3_exec(connection, sql.toUtf8().constData(), nullptr, nullptr, nullptr) == SQLITE_OK;
   sqlite3_close(connection);
   return success;
 
@@ -78,7 +82,7 @@ QStringList Values(const QString &database_filename, const char *sql) {
 
   QStringList values;
   sqlite3 *connection = nullptr;
-  if (sqlite3_open_v2(QFile::encodeName(database_filename).constData(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+  if (sqlite3_open_v2(database_filename.toUtf8().constData(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
     sqlite3_stmt *statement = nullptr;
     if (sqlite3_prepare_v2(connection, sql, -1, &statement, nullptr) == SQLITE_OK) {
       while (sqlite3_step(statement) == SQLITE_ROW) {
@@ -102,6 +106,59 @@ QString EncodedUrl(const QString &filename) {
 }
 
 constexpr char kSongsTable[] = "CREATE TABLE songs (url TEXT NOT NULL, art_automatic TEXT, art_manual TEXT);";
+constexpr char kPendingSetting[] = "_StrawberryMigration/in_progress";
+
+using SqliteHandle = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+
+SqliteHandle OpenDatabase(const QString &filename) {
+  sqlite3 *connection = nullptr;
+  const int result = sqlite3_open(filename.toUtf8().constData(), &connection);
+  SqliteHandle handle(connection, &sqlite3_close);
+  if (result != SQLITE_OK) handle.reset();
+  return handle;
+}
+
+// Copy a real crash image while the writer is alive; closing it afterwards only
+// recovers/checkpoints the writer's files, leaving our isolated snapshot unchanged.
+void MakeJournalSnapshot(const QString &filename, const bool wal) {
+
+  ASSERT_TRUE(QDir().mkpath(QFileInfo(filename).absolutePath()));
+  QTemporaryDir writer_directory;
+  ASSERT_TRUE(writer_directory.isValid());
+  const QString writer_filename = writer_directory.filePath(u"writer.db"_s);
+  auto writer = OpenDatabase(writer_filename);
+  ASSERT_NE(nullptr, writer.get());
+  const char *sql = wal
+      ? "CREATE TABLE songs (art_manual TEXT, payload TEXT); PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO songs VALUES ('file:///old/cover.jpg', 'committed');"
+      : "PRAGMA cache_size=10; CREATE TABLE songs (art_manual TEXT, payload TEXT); WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<200) INSERT INTO songs SELECT 'file:///old/cover.jpg', printf('%01000d',1) FROM c; BEGIN; UPDATE songs SET payload=printf('%01000d',2);";
+  ASSERT_EQ(SQLITE_OK, sqlite3_exec(writer.get(), sql, nullptr, nullptr, nullptr));
+  ASSERT_EQ(SQLITE_OK, sqlite3_db_cacheflush(writer.get()));
+  ASSERT_TRUE(QFile::copy(writer_filename, filename));
+  const QString suffix = wal ? u"-wal"_s : u"-journal"_s;
+  ASSERT_TRUE(QFile::copy(writer_filename + suffix, filename + suffix));
+
+}
+
+int settings_writes_before_failure = -1;
+
+bool ReadTestSettings(QIODevice &device, QSettings::SettingsMap &settings) {
+  QDataStream stream(&device);
+  stream >> settings;
+  return stream.status() == QDataStream::Ok;
+}
+
+bool WriteTestSettings(QIODevice &device, const QSettings::SettingsMap &settings) {
+  if (settings_writes_before_failure == 0) return false;
+  if (settings_writes_before_failure > 0) --settings_writes_before_failure;
+  QDataStream stream(&device);
+  stream << settings;
+  return stream.status() == QDataStream::Ok;
+}
+
+QSettings::Format TestSettingsFormat() {
+  static const QSettings::Format format = QSettings::registerFormat(u"migration-test"_s, ReadTestSettings, WriteTestSettings);
+  return format;
+}
 
 class StrawberryMigrationTest : public ::testing::Test {
  protected:
@@ -119,6 +176,8 @@ class StrawberryMigrationTest : public ::testing::Test {
     jagoda_folders_.cache = temp_dir_.filePath(u"Caches/Jagoda/Jagoda"_s);
 
   }
+
+  void TearDown() override { settings_writes_before_failure = -1; }
 
   QString StrawberrySettingsFilename() const { return temp_dir_.filePath(u"Preferences/strawberry/strawberry.conf"_s); }
   QString JagodaSettingsFilename() const { return temp_dir_.filePath(u"Preferences/jagoda/jagoda.conf"_s); }
@@ -252,23 +311,30 @@ TEST_F(StrawberryMigrationTest, MovesIntoAFolderKeepingItsFiles) {
 
 }
 
-TEST_F(StrawberryMigrationTest, RenamesTheDatabaseWithItsJournalAndBackup) {
+TEST_F(StrawberryMigrationTest, SnapshotsTheDatabaseAndMovesItsBackup) {
 
-  WriteFile(jagoda_folders_.data + u"/strawberry.db"_s, "database");
-  WriteFile(jagoda_folders_.data + u"/strawberry.db-journal"_s, "journal");
+  ASSERT_TRUE(Exec(jagoda_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', 'cover');"_s));
   WriteFile(jagoda_folders_.data + u"/strawberry.db.bak"_s, "backup");
-  // A log without its database would be applied to the renamed database.
-  WriteFile(jagoda_folders_.data + u"/jagoda.db-wal"_s, "stale log");
 
   ASSERT_TRUE(StrawberryMigration::MoveDatabase(jagoda_folders_.data, jagoda_folders_.data));
 
-  EXPECT_EQ("database", ReadFile(jagoda_folders_.data + u"/jagoda.db"_s));
-  EXPECT_EQ("journal", ReadFile(jagoda_folders_.data + u"/jagoda.db-journal"_s));
+  EXPECT_EQ(QStringList{ u"cover"_s }, Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT art_manual FROM songs"));
   EXPECT_EQ("backup", ReadFile(jagoda_folders_.data + u"/jagoda.db.bak"_s));
   EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db-wal"_s));
   EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/strawberry.db"_s));
   EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/strawberry.db-journal"_s));
   EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/strawberry.db.bak"_s));
+
+}
+
+TEST_F(StrawberryMigrationTest, DoesNotDeleteAnUnownedDestinationJournal) {
+
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable)));
+  WriteFile(jagoda_folders_.data + u"/jagoda.db-wal"_s, "unowned log");
+  EXPECT_FALSE(StrawberryMigration::MoveDatabase(strawberry_folders_.data, jagoda_folders_.data));
+  EXPECT_EQ("unowned log", ReadFile(jagoda_folders_.data + u"/jagoda.db-wal"_s));
+  EXPECT_TRUE(QFileInfo::exists(strawberry_folders_.data + u"/strawberry.db"_s));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db"_s));
 
 }
 
@@ -365,6 +431,303 @@ TEST_F(StrawberryMigrationTest, MovesTheDatabaseFromItsOwnFolder) {
 
   EXPECT_EQ(QStringList() << EncodedUrl(jagoda_folders_.data + u"/collectionalbumcovers/a.jpg"_s), Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT art_manual FROM songs"));
   EXPECT_FALSE(QFileInfo::exists(temp_dir_.filePath(u"Database"_s)));
+
+}
+
+TEST_F(StrawberryMigrationTest, FailedFileMoveKeepsSettingsAndRetriesAfterRepair) {
+
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable)));
+  WriteFile(strawberry_folders_.cache + u"/pending-scrobbles"_s, "pending plays");
+  WriteFile(jagoda_folders_.cache + u"/pending-scrobbles"_s, "existing destination");
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(3, source.value(u"version"_s).toInt());
+  EXPECT_FALSE(destination.contains(u"version"_s));
+  EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  EXPECT_EQ("pending plays", ReadFile(strawberry_folders_.cache + u"/pending-scrobbles"_s));
+  EXPECT_EQ("existing destination", ReadFile(jagoda_folders_.cache + u"/pending-scrobbles"_s));
+
+  ASSERT_TRUE(QFile::remove(jagoda_folders_.cache + u"/pending-scrobbles"_s));
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ("pending plays", ReadFile(jagoda_folders_.cache + u"/pending-scrobbles"_s));
+  EXPECT_EQ(3, destination.value(u"version"_s).toInt());
+  EXPECT_TRUE(source.allKeys().isEmpty());
+  EXPECT_FALSE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+
+}
+
+TEST_F(StrawberryMigrationTest, BlockedDataDestinationDoesNotClearSettingsOrDisableRetry) {
+
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable)));
+  WriteFile(jagoda_folders_.data, "blocks the destination folder");
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(3, source.value(u"version"_s).toInt());
+  EXPECT_TRUE(QFileInfo::exists(strawberry_folders_.data + u"/strawberry.db"_s));
+  EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  ASSERT_TRUE(QFile::remove(jagoda_folders_.data));
+  EXPECT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+
+}
+
+TEST_F(StrawberryMigrationTest, RecoversHotRollbackJournalBeforePublishingSnapshot) {
+
+  MakeJournalSnapshot(strawberry_folders_.data + u"/strawberry.db"_s, false);
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ u"1"_s }, Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT DISTINCT CAST(payload AS INTEGER) FROM songs"));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db-journal"_s));
+
+}
+
+TEST_F(StrawberryMigrationTest, IncludesCommittedWalRowsInStandaloneSnapshot) {
+
+  MakeJournalSnapshot(strawberry_folders_.data + u"/strawberry.db"_s, true);
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ u"committed"_s }, Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT payload FROM songs"));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db-wal"_s));
+
+}
+
+TEST_F(StrawberryMigrationTest, BlocksLegacyInterruptedRenameWithoutOpeningDetachedJournalDatabase) {
+
+  const QString old_database = jagoda_folders_.data + u"/strawberry.db"_s;
+  const QString new_database = jagoda_folders_.data + u"/jagoda.db"_s;
+  MakeJournalSnapshot(old_database, false);
+  ASSERT_TRUE(QFile::rename(old_database, new_database));
+  const QByteArray database_before = ReadFile(new_database);
+  const QByteArray journal_before = ReadFile(old_database + u"-journal"_s);
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  EXPECT_EQ(database_before, ReadFile(new_database));
+  EXPECT_EQ(journal_before, ReadFile(old_database + u"-journal"_s));
+  EXPECT_EQ(3, source.value(u"version"_s).toInt());
+
+  // Explicitly restoring the original name pairs the journal again and permits recovery.
+  ASSERT_TRUE(QFile::rename(new_database, old_database));
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ u"1"_s }, Values(new_database, "SELECT DISTINCT CAST(payload AS INTEGER) FROM songs"));
+
+}
+
+TEST_F(StrawberryMigrationTest, ResumesPublishedSnapshotBeforeSourceCleanup) {
+
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', 'cover');"_s));
+  WriteFile(strawberry_folders_.data + u"/strawberry.db.bak"_s, "original backup");
+  WriteFile(jagoda_folders_.data + u"/jagoda.db.bak"_s, "existing backup");
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  ASSERT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  ASSERT_TRUE(QFileInfo::exists(strawberry_folders_.data + u"/strawberry.db"_s));
+  ASSERT_TRUE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db"_s));
+  ASSERT_TRUE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db.migration"_s));
+  EXPECT_EQ("existing backup", ReadFile(jagoda_folders_.data + u"/jagoda.db.bak"_s));
+  ASSERT_TRUE(QFile::remove(jagoda_folders_.data + u"/jagoda.db.bak"_s));
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ u"cover"_s }, Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT art_manual FROM songs"));
+  EXPECT_FALSE(QFileInfo::exists(strawberry_folders_.data + u"/strawberry.db"_s));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db.migration"_s));
+
+}
+
+TEST_F(StrawberryMigrationTest, ResumesCompletedStagingSnapshotBeforePublication) {
+
+  const QString original = strawberry_folders_.data + u"/strawberry.db"_s;
+  const QString published = jagoda_folders_.data + u"/jagoda.db"_s;
+  ASSERT_TRUE(Exec(original, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', 'cover');"_s));
+  const QByteArray original_bytes = ReadFile(original);
+  ASSERT_TRUE(StrawberryMigration::MoveDatabase(strawberry_folders_.data, jagoda_folders_.data));
+  const QJsonObject state = QJsonDocument::fromJson(ReadFile(published + u".migration"_s)).object();
+  ASSERT_FALSE(state.isEmpty());
+  // Recreate the boundary immediately after the state file was committed.
+  ASSERT_TRUE(QFile::rename(published, state.value(u"staging"_s).toString()));
+  WriteFile(original, original_bytes);
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ u"cover"_s }, Values(published, "SELECT art_manual FROM songs"));
+  EXPECT_FALSE(QFileInfo::exists(original));
+
+}
+
+TEST_F(StrawberryMigrationTest, ChangedSourceWalIsNotDeletedOnResume) {
+
+  const QString original = strawberry_folders_.data + u"/strawberry.db"_s;
+  ASSERT_TRUE(Exec(original, QLatin1String(kSongsTable) + u"PRAGMA journal_mode=WAL; INSERT INTO songs VALUES ('first', '', '');"_s));
+  WriteFile(original + u".bak"_s, "original backup");
+  WriteFile(jagoda_folders_.data + u"/jagoda.db.bak"_s, "blocking backup");
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+  ASSERT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  const QByteArray main_file_before = ReadFile(original);
+
+  auto writer = OpenDatabase(original);
+  ASSERT_NE(nullptr, writer.get());
+  ASSERT_EQ(SQLITE_OK, sqlite3_exec(writer.get(), "PRAGMA wal_autocheckpoint=0; INSERT INTO songs VALUES ('new committed song', '', '');", nullptr, nullptr, nullptr));
+  ASSERT_EQ(main_file_before, ReadFile(original));
+  const QByteArray wal_before = ReadFile(original + u"-wal"_s);
+  ASSERT_FALSE(wal_before.isEmpty());
+  ASSERT_TRUE(QFile::remove(jagoda_folders_.data + u"/jagoda.db.bak"_s));
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(main_file_before, ReadFile(original));
+  EXPECT_EQ(wal_before, ReadFile(original + u"-wal"_s));
+  EXPECT_EQ(QStringList({ u"first"_s, u"new committed song"_s }), Values(original, "SELECT url FROM songs ORDER BY rowid"));
+
+}
+
+TEST_F(StrawberryMigrationTest, FailedSettingsWriteKeepsSourceAndRetries) {
+
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+  source.sync();
+  {
+    QSettings destination(JagodaSettingsFilename(), TestSettingsFormat());
+    // Persist the pending marker, then fail the settings transfer.
+    settings_writes_before_failure = 1;
+    EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+    EXPECT_EQ(3, source.value(u"version"_s).toInt());
+    EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  }
+  settings_writes_before_failure = -1;
+  QSettings destination(JagodaSettingsFilename(), TestSettingsFormat());
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(3, destination.value(u"version"_s).toInt());
+  EXPECT_TRUE(source.allKeys().isEmpty());
+
+}
+
+TEST_F(StrawberryMigrationTest, ResumesWhenSettingsWereCopiedAndSourceClearedBeforeCrash) {
+
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  destination.setValue(QLatin1String(kPendingSetting), true);
+  destination.setValue(u"version"_s, 3);
+  destination.sync();
+  ASSERT_TRUE(source.allKeys().isEmpty());
+
+  ASSERT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(3, destination.value(u"version"_s).toInt());
+  EXPECT_FALSE(destination.contains(QLatin1String(kPendingSetting)));
+  EXPECT_FALSE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+
+}
+
+TEST_F(StrawberryMigrationTest, CoverRewriteFailureLeavesOriginalDatabaseAndSettings) {
+
+  const QString original = strawberry_folders_.data + u"/strawberry.db"_s;
+  const QString cover = EncodedUrl(strawberry_folders_.data + u"/collectionalbumcovers/a.jpg"_s);
+  ASSERT_TRUE(Exec(original, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', %1); CREATE TRIGGER reject_cover_change BEFORE UPDATE ON songs BEGIN SELECT RAISE(ABORT, 'blocked'); END;"_s.arg(SqlString(cover))));
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  source.setValue(u"version"_s, 3);
+
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ cover }, Values(original, "SELECT art_manual FROM songs"));
+  EXPECT_EQ(3, source.value(u"version"_s).toInt());
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db"_s));
+  ASSERT_TRUE(Exec(original, u"DROP TRIGGER reject_cover_change;"_s));
+  EXPECT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+
+}
+
+TEST_F(StrawberryMigrationTest, RewritesDatabaseInUnicodeUserPath) {
+
+  strawberry_folders_.data = temp_dir_.filePath(u"José/音乐/Strawberry"_s);
+  strawberry_folders_.database = strawberry_folders_.data;
+  jagoda_folders_.data = temp_dir_.filePath(u"José/音乐/Jagoda"_s);
+  jagoda_folders_.database = jagoda_folders_.data;
+  const QString cover = strawberry_folders_.data + u"/collectionalbumcovers/żółw.jpg"_s;
+  WriteFile(cover, "cover");
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable) + u"INSERT INTO songs VALUES ('song', '', %1);"_s.arg(SqlString(EncodedUrl(cover)))));
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  ASSERT_TRUE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(QStringList{ EncodedUrl(jagoda_folders_.data + u"/collectionalbumcovers/żółw.jpg"_s) }, Values(jagoda_folders_.data + u"/jagoda.db"_s, "SELECT art_manual FROM songs"));
+
+}
+
+TEST_F(StrawberryMigrationTest, InvalidDatabaseIsNotReportedAsSuccessfullyRewritten) {
+
+  const QString database = temp_dir_.filePath(u"broken.db"_s);
+  WriteFile(database, "not a SQLite database");
+  EXPECT_FALSE(StrawberryMigration::RewriteCoverUrls(database, QStringList{ strawberry_folders_.data }, jagoda_folders_.data));
+
+}
+
+TEST_F(StrawberryMigrationTest, MalformedSourceSettingsAreKeptWithoutMovingFiles) {
+
+  const QByteArray malformed("[Good]\na=1\n[invalid\nb=2\n");
+  WriteFile(StrawberrySettingsFilename(), malformed);
+  ASSERT_TRUE(Exec(strawberry_folders_.data + u"/strawberry.db"_s, QLatin1String(kSongsTable)));
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  EXPECT_FALSE(StrawberryMigration::MoveSettings(source, destination));
+  EXPECT_EQ(QSettings::FormatError, source.status());
+  EXPECT_EQ(malformed, ReadFile(StrawberrySettingsFilename()));
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_TRUE(QFileInfo::exists(strawberry_folders_.data + u"/strawberry.db"_s));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.data + u"/jagoda.db"_s));
+  EXPECT_TRUE(destination.allKeys().isEmpty());
+
+}
+
+TEST_F(StrawberryMigrationTest, UnreadableDirectoryIsNotTreatedAsEmpty) {
+
+  WriteFile(strawberry_folders_.cache + u"/pending-scrobbles"_s, "pending plays");
+  const QFile::Permissions permissions = QFile::permissions(strawberry_folders_.cache);
+  ASSERT_TRUE(QFile::setPermissions(strawberry_folders_.cache, QFile::Permissions()));
+  const bool readable = QDir(strawberry_folders_.cache).isReadable();
+  if (readable) {
+    ASSERT_TRUE(QFile::setPermissions(strawberry_folders_.cache, permissions));
+    GTEST_SKIP() << "This platform or account can still read directories without read permission";
+  }
+  const bool moved = StrawberryMigration::MoveDirectory(strawberry_folders_.cache, jagoda_folders_.cache);
+  // Restore permissions before assertions, so test cleanup cannot leave an unreadable folder.
+  ASSERT_TRUE(QFile::setPermissions(strawberry_folders_.cache, permissions));
+  EXPECT_FALSE(moved);
+  EXPECT_EQ("pending plays", ReadFile(strawberry_folders_.cache + u"/pending-scrobbles"_s));
+  EXPECT_FALSE(QFileInfo::exists(jagoda_folders_.cache));
+
+}
+
+TEST_F(StrawberryMigrationTest, EmptyMalformedSettingsStillStopStartupWithoutBeingRewritten) {
+
+  const QByteArray malformed("[invalid\n");
+  WriteFile(StrawberrySettingsFilename(), malformed);
+  {
+    QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+    QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+    ASSERT_TRUE(source.allKeys().isEmpty());
+    EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+    EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+    EXPECT_EQ(malformed, ReadFile(StrawberrySettingsFilename()));
+  }
+  ASSERT_TRUE(QFile::remove(StrawberrySettingsFilename()));
+  WriteFile(JagodaSettingsFilename(), malformed);
+  QSettings source(StrawberrySettingsFilename(), QSettings::IniFormat);
+  QSettings destination(JagodaSettingsFilename(), QSettings::IniFormat);
+  EXPECT_TRUE(StrawberryMigration::NeedsMove(destination, source, strawberry_folders_));
+  EXPECT_FALSE(StrawberryMigration::Move(source, strawberry_folders_, destination, jagoda_folders_));
+  EXPECT_EQ(malformed, ReadFile(JagodaSettingsFilename()));
 
 }
 

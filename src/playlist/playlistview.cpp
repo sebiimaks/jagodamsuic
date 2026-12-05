@@ -97,6 +97,7 @@ PlaylistView::PlaylistView(QWidget *parent)
       playlist_(nullptr),
       header_(new PlaylistHeader(Qt::Horizontal, this, this)),
       background_image_type_(AppearanceSettings::BackgroundImageType::Default),
+      background_image_album_cover_when_playing_(AppearanceSettings::kDefaultBackgroundImageAlbumCoverWhenPlaying),
       background_image_position_(AppearanceSettings::BackgroundImagePosition::BottomRight),
       background_image_maxsize_(0),
       background_image_stretch_(false),
@@ -1073,7 +1074,7 @@ void PlaylistView::paintEvent(QPaintEvent *event) {
   // The cached pixmap gets invalidated in dragLeaveEvent, dropEvent and scrollContentsBy.
 
   // Draw background
-  if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom || background_image_type_ == AppearanceSettings::BackgroundImageType::Album) {
+  if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom || background_image_type_ == AppearanceSettings::BackgroundImageType::Album || background_image_album_cover_when_playing_) {
     if (!background_image_.isNull() || !previous_background_image_.isNull()) {
       QPainter background_painter(viewport());
 
@@ -1290,6 +1291,7 @@ void PlaylistView::ReloadSettings() {
   int background_image_maxsize = s.value(AppearanceSettings::kBackgroundImageMaxSize).toInt();
   if (background_image_maxsize <= 10) background_image_maxsize = 9000;
   QString background_image_filename = s.value(AppearanceSettings::kBackgroundImageFilename).toString();
+  const bool background_image_album_cover_when_playing = s.value(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, AppearanceSettings::kDefaultBackgroundImageAlbumCoverWhenPlaying).toBool();
   bool background_image_stretch = s.value(AppearanceSettings::kBackgroundImageStretch, AppearanceSettings::kDefaultBackgroundImageStretch).toBool();
   bool background_image_do_not_cut = s.value(AppearanceSettings::kBackgroundImageDoNotCut, AppearanceSettings::kDefaultBackgroundImageDoNotCut).toBool();
   bool background_image_keep_aspect_ratio = s.value(AppearanceSettings::kBackgroundImageKeepAspectRatio, AppearanceSettings::kDefaultBackgroundImageKeepAspectRatio).toBool();
@@ -1340,6 +1342,7 @@ void PlaylistView::ReloadSettings() {
       !background_initialized_ ||
       background_image_type != background_image_type_ ||
       background_image_filename != background_image_filename_ ||
+      background_image_album_cover_when_playing != background_image_album_cover_when_playing_ ||
       background_image_position != background_image_position_ ||
       background_image_maxsize != background_image_maxsize_ ||
       background_image_stretch != background_image_stretch_ ||
@@ -1352,6 +1355,7 @@ void PlaylistView::ReloadSettings() {
     background_initialized_ = true;
     background_image_type_ = background_image_type;
     background_image_filename_ = background_image_filename;
+    background_image_album_cover_when_playing_ = background_image_album_cover_when_playing;
     background_image_position_ = background_image_position;
     background_image_maxsize_ = background_image_maxsize;
     background_image_stretch_ = background_image_stretch;
@@ -1360,23 +1364,8 @@ void PlaylistView::ReloadSettings() {
     blur_radius_ = blur_radius;
     opacity_level_ = opacity_level;
 
-    if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom) {
-      set_background_image(QImage(background_image_filename));
-    }
-    else if (background_image_type_ == AppearanceSettings::BackgroundImageType::Album) {
-      set_background_image(current_song_cover_art_);
-    }
-    else {
-      // User changed background image type to something that will not be painted through paintEvent: reset all background images.
-      // This avoids to use old (deprecated) images for fading when selecting Album or Custom background image type later.
-      set_background_image(QImage());
-      cached_scaled_background_image_ = QPixmap();
-      previous_background_image_ = QPixmap();
-    }
-    setProperty("default_background_enabled", background_image_type_ == AppearanceSettings::BackgroundImageType::Default);
-    setProperty("strawbs_background_enabled", background_image_type_ == AppearanceSettings::BackgroundImageType::Strawbs);
-    Q_EMIT BackgroundPropertyChanged();
-    force_background_redraw_ = true;
+    custom_background_image_ = background_image_type_ == AppearanceSettings::BackgroundImageType::Custom ? QImage(background_image_filename) : QImage();
+    UpdateBackgroundImage();
   }
 
   EditTriggers edit_triggers = editTriggers();
@@ -1528,6 +1517,11 @@ void PlaylistView::CopyCurrentSongToClipboard() const {
 
 void PlaylistView::SongChanged(const Song &song) {
 
+  // A new song can take time to load its cover, or have no cover at all. Keep the selected fallback available while it loads.
+  if (song != song_playing_ && !current_song_cover_art_.isNull()) {
+    current_song_cover_art_ = QImage();
+    if (UseAlbumCoverBackground()) UpdateBackgroundImage();
+  }
   song_playing_ = song;
 
   if (select_track_ && playlist_) {
@@ -1545,21 +1539,59 @@ void PlaylistView::Stopped() {
   if (song_playing_ == Song()) return;
   song_playing_ = Song();
   StopGlowing();
-  AlbumCoverLoaded(Song());
+  current_song_cover_art_ = QImage();
+  if (UseAlbumCoverBackground()) UpdateBackgroundImage();
 
 }
 
 void PlaylistView::AlbumCoverLoaded(const Song &song, const AlbumCoverLoaderResult &result) {
 
-  if ((song != Song() && song_playing_ == Song()) || result.album_cover.image == current_song_cover_art_) return;
+  // Ignore a late result from a previous song, including one which arrives after playback stopped.
+  if (song == Song() || song != song_playing_) return;
 
-  current_song_cover_art_ = result.album_cover.image;
+  // The loader can return a placeholder for a missing or explicitly unset cover. It must not replace the fallback image.
+  const QImage image = result.success && result.type != AlbumCoverLoaderResult::Type::None && result.type != AlbumCoverLoaderResult::Type::Unset ? result.album_cover.image : QImage();
+  if (image == current_song_cover_art_) return;
+  current_song_cover_art_ = image;
+  if (UseAlbumCoverBackground()) UpdateBackgroundImage();
 
-  if (background_image_type_ == AppearanceSettings::BackgroundImageType::Album) {
-    set_background_image(result.success && result.type != AlbumCoverLoaderResult::Type::None && result.type != AlbumCoverLoaderResult::Type::Unset ? current_song_cover_art_ : QImage());
-    force_background_redraw_ = true;
-    update();
+}
+
+bool PlaylistView::UseAlbumCoverBackground() const {
+
+  return background_image_type_ == AppearanceSettings::BackgroundImageType::Album ||
+      (background_image_album_cover_when_playing_ && background_image_type_ != AppearanceSettings::BackgroundImageType::None);
+
+}
+
+void PlaylistView::UpdateBackgroundImage() {
+
+  const bool show_album_cover = UseAlbumCoverBackground() && !current_song_cover_art_.isNull();
+
+  if (show_album_cover) {
+    set_background_image(current_song_cover_art_);
   }
+  else if (background_image_type_ == AppearanceSettings::BackgroundImageType::Custom) {
+    set_background_image(custom_background_image_);
+  }
+  else {
+    set_background_image(QImage());
+    if (background_image_type_ != AppearanceSettings::BackgroundImageType::Album) {
+      // Built-in backgrounds are painted by the stylesheet; don't fade an old cover over them.
+      cached_scaled_background_image_ = QPixmap();
+      previous_background_image_ = QPixmap();
+    }
+  }
+
+  const bool default_background = background_image_type_ == AppearanceSettings::BackgroundImageType::Default && !show_album_cover;
+  const bool strawbs_background = background_image_type_ == AppearanceSettings::BackgroundImageType::Strawbs && !show_album_cover;
+  if (property("default_background_enabled").toBool() != default_background || property("strawbs_background_enabled").toBool() != strawbs_background) {
+    setProperty("default_background_enabled", default_background);
+    setProperty("strawbs_background_enabled", strawbs_background);
+    Q_EMIT BackgroundPropertyChanged();
+  }
+  force_background_redraw_ = true;
+  viewport()->update();
 
 }
 

@@ -376,6 +376,16 @@
        </layout>
       </item>
       <item>
+       <widget class="QCheckBox" name="checkbox_background_image_album_cover_when_playing">
+        <property name="toolTip">
+         <string>Use the album cover during playback, including when paused. Show the selected background when playback stops or no cover is available.</string>
+        </property>
+        <property name="text">
+         <string>Show album cover while playing</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QWidget" name="widget_background_image_options" native="true">
         <layout class="QVBoxLayout" name="layout_custom_background_image_options">
          <property name="leftMargin">
@@ -741,6 +751,7 @@
   <tabstop>use_custom_background_image</tabstop>
   <tabstop>background_image_filename</tabstop>
   <tabstop>select_background_image_filename_button</tabstop>
+  <tabstop>checkbox_background_image_album_cover_when_playing</tabstop>
   <tabstop>combobox_background_image_position</tabstop>
   <tabstop>spinbox_background_image_maxsize</tabstop>
   <tabstop>checkbox_background_image_stretch</tabstop>

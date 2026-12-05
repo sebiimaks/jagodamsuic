@@ -201,6 +201,8 @@ class PlaylistView : public QTreeView {
   // Save image as the background_image_ after applying some modifications (opacity, ...).
   // Should be used instead of modifying background_image_ directly
   void set_background_image(const QImage &image);
+  void UpdateBackgroundImage();
+  bool UseAlbumCoverBackground() const;
 
   void GlowIntensityChanged();
 
@@ -226,6 +228,7 @@ class PlaylistView : public QTreeView {
   qreal device_pixel_ratio_;
   AppearanceSettings::BackgroundImageType background_image_type_;
   QString background_image_filename_;
+  bool background_image_album_cover_when_playing_;
   AppearanceSettings::BackgroundImagePosition background_image_position_;
   int background_image_maxsize_;
   bool background_image_stretch_;
@@ -241,6 +244,7 @@ class PlaylistView : public QTreeView {
   bool read_only_settings_;
 
   QImage background_image_;
+  QImage custom_background_image_;
   QImage current_song_cover_art_;
   QPixmap cached_scaled_background_image_;
 
