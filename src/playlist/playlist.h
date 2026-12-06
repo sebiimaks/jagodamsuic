@@ -282,6 +282,9 @@ class Playlist : public QAbstractListModel {
 
   void StopAfter(const int row);
   void ReloadItems(const QList<int> &rows);
+  // Manual rescans report progress and completion; automatic metadata reloads stay silent.
+  void RescanItems(const QList<int> &rows);
+  void CancelRescanItems();
   void InformOfCurrentSongChange(const bool minor);
 
   // Just emits the dataChanged() signal so the mood column is repainted.
@@ -378,6 +381,7 @@ class Playlist : public QAbstractListModel {
   void SortStateChanged(const bool is_sorted, const Playlist::Column column, const Qt::SortOrder sort_order);
 
   void Error(QString message);
+  void StatusMessage(const QString &message, int timeout);
 
   // Signals that the queue has changed, meaning that the remaining queued items should update their position.
   void QueueChanged();
@@ -434,6 +438,9 @@ class Playlist : public QAbstractListModel {
   // EditingFinished() is emitted for an edit in the playlist, not when the values are set from elsewhere.
   void SaveItem(const QModelIndex &idx, PlaylistItemPtr item, const Column column, const QVariant &value, const Song &song, const Song &pre_edit_metadata, const bool editing_finished);
 
+  struct RescanBatch;
+  void FinishRescanBatch(const SharedPtr<RescanBatch> &batch);
+
  private Q_SLOTS:
   void TracksAboutToBeDequeued(const QModelIndex &idx, const int begin, const int end);
   void TracksDequeued();
@@ -460,6 +467,7 @@ class Playlist : public QAbstractListModel {
   const SharedPtr<PlaylistBackend> playlist_backend_;
   const SharedPtr<CollectionBackend> collection_backend_;
   const SharedPtr<TaggerClient> tagger_client_;
+  QList<SharedPtr<RescanBatch>> rescan_batches_;
 
   int id_;
   QString ui_path_;

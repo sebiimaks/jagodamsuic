@@ -188,6 +188,13 @@ int main(int argc, char *argv[]) {
 #ifdef Q_OS_MACOS
   // Must happen after QCoreApplication::setOrganizationName().
   Utilities::SetEnv("XDG_CONFIG_HOME", StandardPaths::WritableLocation(StandardPaths::StandardLocation::AppConfigLocation));
+
+  // An application started from the Finder has no terminal for its log, so it's also written to the user's log folder, where Console shows it.
+  // Only by the first instance, which runs, the instances started after it only hand over to it.
+  const QString log_filename = QDir::homePath() + "/Library/Logs/"_L1 + QCoreApplication::applicationName() + u'/' + QCoreApplication::applicationName().toLower() + ".log"_L1;
+  if (!logging::SetLogFile(log_filename)) {
+    qLog(Warning) << "Could not write the log to" << log_filename;
+  }
 #endif
 
   // Output the version, so when people attach log output to bug reports they don't have to tell us which version they're using.

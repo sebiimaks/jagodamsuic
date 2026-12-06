@@ -63,6 +63,22 @@
        <widget class="PlaylistTabBar" name="tab_bar" native="true"/>
       </item>
       <item>
+       <widget class="QLabel" name="album_title">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Ignored" vsizetype="Preferred">
+          <horstretch>1</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
+        </property>
+        <property name="text">
+         <string>Select an album</string>
+        </property>
+        <property name="textFormat">
+         <enum>Qt::PlainText</enum>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QToolButton" name="create_new">
         <property name="iconSize">
          <size>
@@ -147,6 +163,9 @@
         </layout>
        </widget>
       </item>
+      <item>
+       <widget class="HeaderDropdown" name="view_mode_button"/>
+      </item>
      </layout>
     </widget>
    </item>
@@ -187,6 +206,11 @@
   </layout>
  </widget>
  <customwidgets>
+  <customwidget>
+   <class>HeaderDropdown</class>
+   <extends>QToolButton</extends>
+   <header>widgets/headerdropdown.h</header>
+  </customwidget>
   <customwidget>
    <class>SearchField</class>
    <extends>QWidget</extends>

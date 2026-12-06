@@ -22,21 +22,18 @@
 
 #include "config.h"
 
-#include <QToolButton>
-#include <QSize>
+#include "widgets/headerdropdown.h"
 #include <QString>
 
 class QMenu;
 class QAction;
 class QActionGroup;
-class QPaintEvent;
-class QEvent;
 class CollectionList;
 
 // The dropdown with the name of the shown collection, in the header of the collection view.
 // Its menu shows another collection or all collections, and has the commands to make and manage the collections.
 // It's a button with a menu rather than a combo box, so the arrow keys and typing can't run the commands by accident.
-class CollectionSwitcher : public QToolButton {
+class CollectionSwitcher : public HeaderDropdown {
   Q_OBJECT
 
  public:
@@ -47,16 +44,9 @@ class CollectionSwitcher : public QToolButton {
   QAction *new_collection_action() const { return action_new_collection_; }
   QAction *manage_collections_action() const { return action_manage_collections_; }
 
-  QSize sizeHint() const override;
-  QSize minimumSizeHint() const override;
-
  Q_SIGNALS:
   void NewCollectionRequested();
   void ManageCollectionsRequested();
-
- protected:
-  void paintEvent(QPaintEvent *e) override;
-  void changeEvent(QEvent *e) override;
 
  private Q_SLOTS:
   void Reload();

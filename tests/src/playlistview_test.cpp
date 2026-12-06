@@ -26,7 +26,12 @@
 #include <QModelIndex>
 #include <QWidget>
 #include <QColor>
+#include <QDir>
+#include <QFont>
 #include <QPalette>
+#include <QPainter>
+#include <QPolygon>
+#include <QScopeGuard>
 #include <QImage>
 #include <QMetaObject>
 #include <QString>
@@ -38,6 +43,12 @@
 #include <QItemSelection>
 #include <QStringList>
 #include <QUndoStack>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QSignalSpy>
+#include <memory>
 
 #include "core/settings.h"
 #include "core/song.h"
@@ -54,6 +65,13 @@
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
+
+class StructuralEditTestView : public PlaylistView {
+ public:
+  using PlaylistView::dragEnterEvent;
+  using PlaylistView::dragMoveEvent;
+  using PlaylistView::dropEvent;
+};
 
 class PlaylistViewTest : public ::testing::Test {
  protected:
@@ -115,9 +133,46 @@ class PlaylistViewTest : public ::testing::Test {
     QMetaObject::invokeMethod(view, "AlbumCoverLoaded", Qt::DirectConnection, Q_ARG(Song, song), Q_ARG(AlbumCoverLoaderResult, result));
   }
 
+  static QImage RenderedViewport(PlaylistView *view) {
+    // QAbstractScrollArea paints its stylesheet background behind the viewport.
+    // Grabbing that child alone omits it, including on a plain QTreeView. Render
+    // the window, then crop exactly to the viewport so borders cannot count as
+    // image detail and coordinates remain relative to the song rows.
+    QWidget *window = view->window();
+    const QImage rendered = window->grab().toImage();
+    const qreal ratio = rendered.devicePixelRatio();
+    const QPoint origin = view->viewport()->mapTo(window, QPoint());
+    QImage image = rendered.copy(QRect(qRound(origin.x() * ratio), qRound(origin.y() * ratio),
+                                      qRound(view->viewport()->width() * ratio), qRound(view->viewport()->height() * ratio)));
+    image.setDevicePixelRatio(ratio);
+    return image;
+  }
+
   static QColor BackgroundColor(PlaylistView *view) {
-    const QImage image = view->viewport()->grab().toImage();
+    const QImage image = RenderedViewport(view);
     return image.pixelColor(image.width() / 2, image.height() / 2);
+  }
+
+  static void ApplyPlaylistStyle(QWidget *window, PlaylistView *view, StyleSheetLoader *loader) {
+    loader->SetStyleSheet(window, u":/style/strawberry.css"_s);
+    QObject::connect(view, &PlaylistView::BackgroundPropertyChanged, window, [window]() {
+      // Match MainWindow::RefreshStyleSheet when a dynamic background property
+      // changes, including its clear-and-reapply sequence.
+      const QString stylesheet = window->styleSheet();
+      window->setStyleSheet(QString());
+      window->setStyleSheet(stylesheet);
+    });
+  }
+
+  static bool HasImageDetail(const QImage &image) {
+    if (image.isNull()) return false;
+    const QRgb first_pixel = image.pixel(0, 0);
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        if (image.pixel(x, y) != first_pixel) return true;
+      }
+    }
+    return false;
   }
 
   static void SetRowDensity(const AppearanceSettings::RowDensity row_density) {
@@ -129,6 +184,13 @@ class PlaylistViewTest : public ::testing::Test {
 
   static bool IsRed(const QColor &color) { return color.red() > color.green() + 100; }
   static bool IsGreen(const QColor &color) { return color.green() > color.red() + 100; }
+  static bool IsBlue(const QColor &color) { return color.blue() > color.red() + 100; }
+
+  static QImage SolidImage(const QColor &color) {
+    QImage image(600, 600, QImage::Format_ARGB32);
+    image.fill(color);
+    return image;
+  }
 
   // A song which can be edited in the playlist, and a CUE track, which can't be edited.
   static Song MakeEditableSong(const QString &title) {
@@ -166,6 +228,80 @@ class PlaylistViewTest : public ::testing::Test {
     return view->indexWidget(view->currentIndex()) != nullptr;
   }
 };
+
+TEST_F(PlaylistViewTest, AlbumPreviewRejectsDeleteButKeepsPlaybackAndMetadataEditing) {
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  playlist.InsertSongs(SongList() << MakeEditableSong(u"First"_s) << MakeEditableSong(u"Second"_s));
+  PlaylistView view;
+  ShowView(&playlist, &view);
+  if (::testing::Test::HasFatalFailure()) return;
+  ShowOnlyTitleArtistAndLength(&view);
+  const QModelIndex title = playlist.filter()->index(0, static_cast<int>(Playlist::Column::Title));
+  view.setCurrentIndex(title);
+  view.selectionModel()->select(title, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+  view.SetStructuralEditingEnabled(false);
+  const int undo_count = playlist.undo_stack()->count();
+
+  view.RemoveSelected();
+  QTest::keyClick(&view, Qt::Key_Delete);
+#ifdef Q_OS_MACOS
+  QTest::keyClick(&view, Qt::Key_Backspace);
+#endif
+  EXPECT_EQ(2, playlist.rowCount());
+  EXPECT_EQ(undo_count, playlist.undo_stack()->count());
+  QSignalSpy play(&view, &PlaylistView::PlayItem);
+  QTest::keyClick(&view, Qt::Key_Return);
+  ASSERT_EQ(1, play.count());
+  EXPECT_EQ(title, qvariant_cast<QModelIndex>(play.first().first()));
+  QWidget *editor = Edit(&view, title);
+  ASSERT_NE(nullptr, editor);
+  QTest::keyClick(editor, Qt::Key_Escape);
+
+  view.SetStructuralEditingEnabled(true);
+  view.RemoveSelected();
+  EXPECT_EQ(1, playlist.rowCount());
+
+}
+
+TEST_F(PlaylistViewTest, AlbumPreviewRejectsDirectDropsAndRestoresNormalDragAndSortControls) {
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  playlist.InsertSongs(SongList() << MakeEditableSong(u"First"_s) << MakeEditableSong(u"Second"_s));
+  StructuralEditTestView view;
+  ShowView(&playlist, &view);
+  if (::testing::Test::HasFatalFailure()) return;
+  view.setDragDropMode(QAbstractItemView::DragDrop);
+  view.header()->setSectionsClickable(true);
+  view.SetStructuralEditingEnabled(false);
+  EXPECT_EQ(QAbstractItemView::DragOnly, view.dragDropMode());
+  EXPECT_TRUE(view.dragEnabled());
+  EXPECT_FALSE(view.acceptDrops());
+  EXPECT_FALSE(view.header()->sectionsClickable());
+  std::unique_ptr<QMimeData> data(playlist.mimeData({playlist.index(0, 0)}));
+  for (const Qt::DropAction action : {Qt::CopyAction, Qt::MoveAction}) {
+    QDragEnterEvent enter(QPoint(20, 20), action, data.get(), Qt::LeftButton, Qt::NoModifier);
+    view.dragEnterEvent(&enter);
+    EXPECT_FALSE(enter.isAccepted());
+    QDragMoveEvent move(QPoint(20, 20), action, data.get(), Qt::LeftButton, Qt::NoModifier);
+    view.dragMoveEvent(&move);
+    EXPECT_FALSE(move.isAccepted());
+    QDropEvent drop(QPointF(20, 20), action, data.get(), Qt::LeftButton, Qt::NoModifier);
+    view.dropEvent(&drop);
+    EXPECT_FALSE(drop.isAccepted());
+  }
+  ASSERT_EQ(2, playlist.rowCount());
+  EXPECT_EQ(u"First"_s, playlist.GetAllSongs().at(0).title());
+  EXPECT_EQ(u"Second"_s, playlist.GetAllSongs().at(1).title());
+
+  // Refreshing another album must not replace the saved normal configuration with the restricted one.
+  view.SetStructuralEditingEnabled(false);
+  view.SetStructuralEditingEnabled(true);
+  EXPECT_EQ(QAbstractItemView::DragDrop, view.dragDropMode());
+  EXPECT_TRUE(view.acceptDrops());
+  EXPECT_TRUE(view.header()->sectionsClickable());
+
+}
 
 // Regression test: when playback was stopped while the window was minimized, the cover of the album played before was shown before the cover of the next album, since the scaled cover is only updated when it's painted.
 TEST_F(PlaylistViewTest, StoppedWhileMinimizedDoesNotFadeFromPreviousCover) {
@@ -321,6 +457,137 @@ TEST_F(PlaylistViewTest, CustomBackgroundReturnsWhenPlaybackStopsOrCoverIsMissin
 
 }
 
+TEST_F(PlaylistViewTest, AlbumBackgroundWorksWhenConfiguredBackgroundIsDisabled) {
+
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, static_cast<int>(AppearanceSettings::BackgroundImageType::None));
+    s.setValue(AppearanceSettings::kBackgroundImageStretch, false);
+    s.remove(AppearanceSettings::kBackgroundImageMaxSize);
+  }
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view;
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  const QImage empty_background = view.viewport()->grab().toImage();
+
+  // The image must render even when normal backgrounds are disabled and their size was never configured.
+  view.SetAlbumBackground(SolidImage(Qt::red));
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  EXPECT_EQ(AppearanceSettings::BackgroundImageType::None, view.background_image_type());
+
+  // A new selection with missing/loading artwork clears the old image immediately, including its fade cache.
+  view.SetAlbumBackground(QImage());
+  EXPECT_EQ(empty_background, view.viewport()->grab().toImage());
+  Play(&view, MakeSong(u"Playing elsewhere"_s), Qt::green);
+  EXPECT_EQ(empty_background, view.viewport()->grab().toImage());
+  view.ClearAlbumBackground();
+  EXPECT_EQ(empty_background, view.viewport()->grab().toImage());
+
+  Settings s;
+  s.beginGroup(AppearanceSettings::kSettingsGroup);
+  EXPECT_EQ(static_cast<int>(AppearanceSettings::BackgroundImageType::None), s.value(AppearanceSettings::kBackgroundImageType).toInt());
+  EXPECT_FALSE(s.contains(AppearanceSettings::kBackgroundImageMaxSize));
+
+}
+
+TEST_F(PlaylistViewTest, AlbumBackgroundPreservesTheLatestPlaybackArtwork) {
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view;
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  const QImage empty_background = view.viewport()->grab().toImage();
+  const Song first = MakeSong(u"First playing album"_s);
+  const Song second = MakeSong(u"Second playing album"_s);
+  Play(&view, first, Qt::red);
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(IsRed(BackgroundColor(&view)));
+
+  view.SetAlbumBackground(SolidImage(Qt::green));
+  EXPECT_FALSE(IsRed(BackgroundColor(&view)));
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(IsGreen(BackgroundColor(&view)));
+  Play(&view, second, Qt::blue);
+  DeliverCover(&view, first, Qt::red);
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+  // Playback updates cache their cover without restarting the selected album's fade.
+  ASSERT_NE(nullptr, view.findChild<QTimeLine*>());
+  EXPECT_EQ(QTimeLine::State::NotRunning, view.findChild<QTimeLine*>()->state());
+
+  view.ClearAlbumBackground();
+  EXPECT_FALSE(IsGreen(BackgroundColor(&view)));
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsBlue(BackgroundColor(&view)));
+
+  view.SetAlbumBackground(SolidImage(Qt::green));
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(QMetaObject::invokeMethod(&view, "Stopped", Qt::DirectConnection));
+  DeliverCover(&view, second, Qt::blue);
+  EXPECT_TRUE(IsGreen(BackgroundColor(&view)));
+  view.ClearAlbumBackground();
+  EXPECT_EQ(empty_background, view.viewport()->grab().toImage());
+
+}
+
+TEST_F(PlaylistViewTest, AlbumBackgroundSurvivesSettingsChangesAndRestoresCustomImage) {
+
+  QTemporaryDir directory;
+  ASSERT_TRUE(directory.isValid());
+  const QString first_filename = directory.filePath(u"first.png"_s);
+  const QString second_filename = directory.filePath(u"second.png"_s);
+  ASSERT_TRUE(SolidImage(Qt::green).save(first_filename));
+  ASSERT_TRUE(SolidImage(Qt::blue).save(second_filename));
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, static_cast<int>(AppearanceSettings::BackgroundImageType::Custom));
+    s.setValue(AppearanceSettings::kBackgroundImageFilename, first_filename);
+    s.setValue(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, false);
+  }
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view;
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(IsGreen(BackgroundColor(&view)));
+
+  view.SetAlbumBackground(SolidImage(Qt::red));
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(IsRed(BackgroundColor(&view)));
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageFilename, second_filename);
+    s.setValue(AppearanceSettings::kBackgroundImageOpacityLevel, 0);
+  }
+  view.ReloadSettings();
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_FALSE(IsRed(BackgroundColor(&view)));
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageOpacityLevel, 100);
+  }
+  view.ReloadSettings();
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  view.ClearAlbumBackground();
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsBlue(BackgroundColor(&view)));
+
+  Settings s;
+  s.beginGroup(AppearanceSettings::kSettingsGroup);
+  EXPECT_EQ(static_cast<int>(AppearanceSettings::BackgroundImageType::Custom), s.value(AppearanceSettings::kBackgroundImageType).toInt());
+  EXPECT_EQ(second_filename, s.value(AppearanceSettings::kBackgroundImageFilename).toString());
+  EXPECT_FALSE(s.value(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying).toBool());
+
+}
+
 class PlaylistViewBuiltInBackgroundTest : public PlaylistViewTest, public ::testing::WithParamInterface<AppearanceSettings::BackgroundImageType> {};
 
 // Use the real stylesheet, including the built-in picture, so switching artwork cannot leave it underneath the cover or lose it on stop.
@@ -338,16 +605,16 @@ TEST_P(PlaylistViewBuiltInBackgroundTest, BuiltInImageReturnsAfterArtworkAndMiss
   PlaylistView view(&window);
   view.setObjectName(u"playlist"_s);
   StyleSheetLoader loader;
-  loader.SetStyleSheet(&window, u":/style/strawberry.css"_s);
-  QObject::connect(&view, &PlaylistView::BackgroundPropertyChanged, &loader, &StyleSheetLoader::UpdateStyleSheets);
+  ApplyPlaylistStyle(&window, &view, &loader);
   ShowView(&playlist, &view);
   if (HasFatalFailure()) return;
   ASSERT_TRUE(WaitForFade(&view));
-  const QImage fallback = view.viewport()->grab().toImage();
+  const QImage fallback = RenderedViewport(&view);
+  ASSERT_TRUE(HasImageDetail(fallback)) << "The built-in image must be visible before testing restoration";
 
   const Song song = MakeSong(u"Album"_s);
   Play(&view, song, Qt::red);
-  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+  EXPECT_EQ(fallback, RenderedViewport(&view));
   // Enabling the option during playback uses the current cover without waiting for the next song.
   {
     Settings s;
@@ -357,22 +624,207 @@ TEST_P(PlaylistViewBuiltInBackgroundTest, BuiltInImageReturnsAfterArtworkAndMiss
   view.ReloadSettings();
   ASSERT_TRUE(WaitForFade(&view));
   EXPECT_TRUE(IsRed(BackgroundColor(&view)));
-  EXPECT_NE(fallback, view.viewport()->grab().toImage());
+  EXPECT_NE(fallback, RenderedViewport(&view));
   EXPECT_FALSE(view.property("default_background_enabled").toBool());
   EXPECT_FALSE(view.property("strawbs_background_enabled").toBool());
 
   ASSERT_TRUE(QMetaObject::invokeMethod(&view, "Stopped", Qt::DirectConnection));
   ASSERT_TRUE(WaitForFade(&view));
-  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+  EXPECT_EQ(fallback, RenderedViewport(&view));
   const Song missing_cover = MakeSong(u"Without artwork"_s);
   ASSERT_TRUE(QMetaObject::invokeMethod(&view, "SongChanged", Qt::DirectConnection, Q_ARG(Song, missing_cover)));
   DeliverCover(&view, missing_cover, Qt::blue, AlbumCoverLoaderResult::Type::Unset);
-  EXPECT_EQ(fallback, view.viewport()->grab().toImage());
+  EXPECT_EQ(fallback, RenderedViewport(&view));
+
+}
+
+TEST_P(PlaylistViewBuiltInBackgroundTest, AlbumBackgroundSuppressesAndRestoresBuiltInImage) {
+
+  {
+    Settings s;
+    s.beginGroup(AppearanceSettings::kSettingsGroup);
+    s.setValue(AppearanceSettings::kBackgroundImageType, static_cast<int>(GetParam()));
+    s.setValue(AppearanceSettings::kBackgroundImageAlbumCoverWhenPlaying, false);
+  }
+  QWidget window;
+  window.resize(300, 300);
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view(&window);
+  view.setObjectName(u"playlist"_s);
+  StyleSheetLoader loader;
+  ApplyPlaylistStyle(&window, &view, &loader);
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ASSERT_TRUE(WaitForFade(&view));
+  const QImage fallback = RenderedViewport(&view);
+  ASSERT_TRUE(HasImageDetail(fallback)) << "The built-in image must be visible before testing suppression";
+
+  view.SetAlbumBackground(QImage());
+  EXPECT_FALSE(view.property("default_background_enabled").toBool());
+  EXPECT_FALSE(view.property("strawbs_background_enabled").toBool());
+  const QImage empty_background = RenderedViewport(&view);
+  EXPECT_NE(fallback, empty_background);
+  view.SetAlbumBackground(SolidImage(Qt::red));
+  ASSERT_TRUE(WaitForFade(&view));
+  EXPECT_TRUE(IsRed(BackgroundColor(&view)));
+  view.SetAlbumBackground(QImage());
+  EXPECT_EQ(empty_background, RenderedViewport(&view));
+  view.ClearAlbumBackground();
+  EXPECT_EQ(fallback, RenderedViewport(&view));
+  EXPECT_EQ(GetParam(), view.background_image_type());
 
 }
 
 INSTANTIATE_TEST_SUITE_P(DefaultAndBlueberries, PlaylistViewBuiltInBackgroundTest,
                         ::testing::Values(AppearanceSettings::BackgroundImageType::Default, AppearanceSettings::BackgroundImageType::Strawbs));
+
+class PlaylistViewDefaultAlbumBackgroundTest : public PlaylistViewTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(PlaylistViewDefaultAlbumBackgroundTest, SelectedArtworkIsVisibleWithDefaultSettingsAndRows) {
+
+  // Unlike the other background tests, use the actual defaults: 40% opacity,
+  // no blur or stretch, bottom-right placement, and alternating song rows.
+  Settings().remove(QLatin1String(AppearanceSettings::kSettingsGroup));
+  Settings().remove(QLatin1String(PlaylistSettings::kSettingsGroup));
+  const QPalette original_palette = QApplication::palette();
+  const auto restore_palette = qScopeGuard([original_palette]() { QApplication::setPalette(original_palette); });
+  const bool dark = GetParam();
+  const QColor base = dark ? QColor(24, 26, 30) : QColor(Qt::white);
+  QPalette palette = original_palette;
+  palette.setColor(QPalette::Base, base);
+  palette.setColor(QPalette::Window, base);
+  palette.setColor(QPalette::Text, dark ? Qt::white : Qt::black);
+  palette.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
+  palette.setColor(QPalette::AlternateBase, dark ? QColor(42, 45, 50) : QColor(245, 245, 245));
+  // Appearance::SetCustomPaletteColors changes the application palette. The
+  // playlist's proxy style also reads it; a window-only palette is not a theme.
+  QApplication::setPalette(palette);
+  QWidget window;
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  SongList songs;
+  const QStringList titles{u"First light"_s, u"Along the coast"_s, u"Open water"_s,
+                          u"A distant shore"_s, u"Evening colours"_s, u"Home again"_s};
+  for (int i = 0; i < titles.count(); ++i) {
+    Song song = MakeEditableSong(titles[i]);
+    song.set_artist(u"The Test Ensemble"_s);
+    song.set_album(u"Field Notes"_s);
+    song.set_track(i + 1);
+    songs << song;
+  }
+  playlist.InsertSongs(songs);
+  PlaylistView view(&window);
+  view.setObjectName(u"playlist"_s);
+  view.setItemDelegate(new PlaylistDelegateBase(&view));
+  StyleSheetLoader loader;
+  ApplyPlaylistStyle(&window, &view, &loader);
+  ShowView(&playlist, &view);
+  if (HasFatalFailure()) return;
+  ShowOnlyTitleArtistAndLength(&view);
+  window.resize(720, 480);
+  view.resize(window.size());
+  view.setColumnWidth(static_cast<int>(Playlist::Column::Title), 310);
+  view.setColumnWidth(static_cast<int>(Playlist::Column::Artist), 240);
+  view.selectionModel()->clear();
+  ASSERT_TRUE(WaitForFade(&view));
+  ASSERT_TRUE(view.alternatingRowColors());
+  const QImage playlists = RenderedViewport(&view);
+
+  // The lower strip is a flat color for an exact blend check; the rest is a
+  // recognizable synthetic cover for optional, reproducible visual inspection.
+  const QColor cover_sample(220, 80, 40);
+  QImage artwork(600, 600, QImage::Format_ARGB32);
+  artwork.fill(QColor(24, 58, 85));
+  {
+    QPainter painter(&artwork);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(245, 190, 68));
+    painter.drawEllipse(QPoint(435, 175), 95, 95);
+    painter.setBrush(QColor(44, 120, 105));
+    painter.drawPolygon(QPolygon{QPoint(0, 420), QPoint(230, 270), QPoint(430, 425), QPoint(600, 330), QPoint(600, 600), QPoint(0, 600)});
+    painter.fillRect(QRect(0, 480, 600, 120), cover_sample);
+    painter.setPen(Qt::white);
+    QFont font = painter.font();
+    font.setPixelSize(42);
+    font.setBold(true);
+    painter.setFont(font);
+    painter.drawText(QPoint(38, 75), u"FIELD NOTES"_s);
+    font.setPixelSize(20);
+    font.setBold(false);
+    painter.setFont(font);
+    painter.drawText(QPoint(40, 110), u"THE TEST ENSEMBLE"_s);
+  }
+
+  view.SetAlbumBackground(QImage());
+  const QImage empty_album = RenderedViewport(&view);
+  view.SetAlbumBackground(artwork);
+  ASSERT_TRUE(WaitForFade(&view));
+  const QImage album = RenderedViewport(&view);
+  EXPECT_NE(empty_album, album);
+  EXPECT_NE(playlists, album);
+  EXPECT_FALSE(view.property("default_background_enabled").toBool());
+  const qreal ratio = album.devicePixelRatio();
+  const QColor rendered = album.pixelColor(qRound((view.viewport()->width() - 40) * ratio),
+                                           qRound((view.viewport()->height() - 40) * ratio));
+  constexpr qreal opacity = AppearanceSettings::kDefaultBackgroundImageOpacityLevel / 100.0;
+  EXPECT_NEAR(rendered.red(), cover_sample.red() * opacity + base.red() * (1.0 - opacity), 2);
+  EXPECT_NEAR(rendered.green(), cover_sample.green() * opacity + base.green() * (1.0 - opacity), 2);
+  EXPECT_NEAR(rendered.blue(), cover_sample.blue() * opacity + base.blue() * (1.0 - opacity), 2);
+
+  // Verify that the synthetic dark theme also renders readable song text, not
+  // just the cover. This part of the first title is outside the album image.
+  const QRect first_title = view.visualRect(playlist.filter()->index(0, static_cast<int>(Playlist::Column::Title)));
+  const QColor text = palette.color(QPalette::Text);
+  for (const QImage &render : {playlists, album}) {
+    int text_pixels = 0;
+    for (int y = qRound(first_title.top() * ratio); y < qRound((first_title.bottom() + 1) * ratio); ++y) {
+      for (int x = qRound(20 * ratio); x < qRound(180 * ratio); ++x) {
+        const QColor pixel = render.pixelColor(x, y);
+        if (qAbs(pixel.red() - text.red()) + qAbs(pixel.green() - text.green()) + qAbs(pixel.blue() - text.blue()) < 90) ++text_pixels;
+      }
+    }
+    EXPECT_GT(text_pixels, 10) << "The first title should contain visible foreground pixels";
+  }
+
+  // The real stylesheet must also let the image show through both ordinary
+  // and alternate rows, rather than only below an empty playlist.
+  for (int row = 0; row < 2; ++row) {
+    const QRect row_rect = view.visualRect(playlist.filter()->index(row, static_cast<int>(Playlist::Column::Title)));
+    const int y = qRound(row_rect.center().y() * ratio);
+    const int left = qRound((view.viewport()->width() - 140) * ratio);
+    const int right = qRound((view.viewport()->width() - 20) * ratio);
+    int visible_pixels = 0;
+    for (int x = left; x < right; ++x) {
+      const QColor before = empty_album.pixelColor(x, y);
+      const QColor after = album.pixelColor(x, y);
+      if (qAbs(before.red() - after.red()) + qAbs(before.green() - after.green()) + qAbs(before.blue() - after.blue()) > 12) ++visible_pixels;
+    }
+    EXPECT_GT(visible_pixels, (right - left) / 2) << "row " << row;
+  }
+
+  view.ClearAlbumBackground();
+  EXPECT_EQ(playlists, RenderedViewport(&view));
+  EXPECT_EQ(AppearanceSettings::BackgroundImageType::Default, view.background_image_type());
+  Settings settings;
+  settings.beginGroup(AppearanceSettings::kSettingsGroup);
+  EXPECT_FALSE(settings.contains(AppearanceSettings::kBackgroundImageOpacityLevel));
+  EXPECT_FALSE(settings.contains(AppearanceSettings::kBackgroundImageType));
+
+  // Optional test artifact export. The isolated local runner sets this to a
+  // workspace directory; normal CI does not write screenshots.
+  const QString export_path = QString::fromLocal8Bit(qgetenv("JAGODA_TEST_SCREENSHOT_DIR"));
+  if (!export_path.isEmpty()) {
+    QDir directory(export_path);
+    ASSERT_TRUE(directory.mkpath(u"."_s));
+    const QString palette_name = dark ? u"dark"_s : u"light"_s;
+    EXPECT_TRUE(playlists.save(directory.filePath(u"playlists-default-"_s + palette_name + u".png"_s)));
+    EXPECT_TRUE(album.save(directory.filePath(u"album-default-"_s + palette_name + u".png"_s)));
+  }
+
+}
+
+INSTANTIATE_TEST_SUITE_P(LightAndDark, PlaylistViewDefaultAlbumBackgroundTest, ::testing::Bool());
 
 }  // namespace
 

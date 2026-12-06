@@ -31,6 +31,7 @@
 #include <QList>
 #include <QHash>
 #include <QMap>
+#include <QSet>
 #include <QString>
 
 #include "includes/shared_ptr.h"
@@ -91,6 +92,9 @@ class CollectionManager : public QObject {
   void CheckExitFinished();
   static bool IsCurrentSongSaveDeferred(const Song &song, const QUrl &current_song_url);
   static bool CanSaveToFile(const Song &song);
+  quint64 StartScanRequest(const QString &message);
+  void ManualScanStarted(const quint64 request_id);
+  void ManualScanFinished(quint64 request_id, const QString &message);
 
  public Q_SLOTS:
   void ReloadSettings();
@@ -120,6 +124,7 @@ class CollectionManager : public QObject {
  Q_SIGNALS:
   void Error(const QString &error);
   void ExitFinished();
+  void ScanStatusChanged(const QString &message, int timeout_ms);
 
  private:
   class PendingSongSave {
@@ -140,6 +145,9 @@ class CollectionManager : public QObject {
   CollectionWatcher *watcher_;
   Thread *watcher_thread_;
   QThread *original_thread_;
+
+  quint64 next_scan_request_id_ = 1;
+  QSet<quint64> pending_scans_;
 
   // DB schema versions which should trigger a full collection rescan (each of those with a short reason why).
   QHash<int, QString> full_rescan_revisions_;

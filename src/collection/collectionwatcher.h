@@ -26,9 +26,13 @@
 
 #include <QtGlobal>
 #include <QObject>
+#include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
+#include <QList>
 #include <QMap>
 #include <QMultiMap>
+#include <QPair>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -64,8 +68,8 @@ class CollectionWatcher : public QObject {
 
   void set_device_name(const QString &device_name) { device_name_ = device_name; }
 
-  void IncrementalScanAsync();
-  void FullScanAsync();
+  void IncrementalScanAsync(const quint64 request_id = 0);
+  void FullScanAsync(const quint64 request_id = 0);
   void SetRescanPausedAsync(const bool pause);
   bool rescan_paused() const { return rescan_paused_; }
   void ReloadSettingsAsync();
@@ -79,7 +83,10 @@ class CollectionWatcher : public QObject {
 
   void ExitAsync();
 
-  void RescanSongsAsync(const SongList &songs);
+  void RescanSongsAsync(const SongList &songs, const quint64 request_id = 0);
+
+  // The folders of a collection directory on a network file system aren't watched for changes.
+  static bool IsNetworkFileSystem(const QByteArray &filesystem_type);
 
  Q_SIGNALS:
   // previous_songs are the songs in the collection which the updated songs were made from, when the scan started, see CollectionBackend::AddOrUpdateScannedSongs().
@@ -96,6 +103,10 @@ class CollectionWatcher : public QObject {
   void ExitFinished();
 
   void ScanStarted(const int task_id);
+  // Emitted when a manual scan starts, after the scans queued before it.
+  void ManualScanStarted(const quint64 request_id);
+  // Emitted after the scan has queued its database changes, the collection manager waits for those changes before displaying the summary.
+  void ManualScanFinished(const quint64 request_id, const QString &summary);
 
  public Q_SLOTS:
   void AddDirectory(const CollectionDirectory &dir, const CollectionSubdirectoryList &subdirs);
@@ -111,7 +122,8 @@ class CollectionWatcher : public QObject {
   // Multiple calls to FindSongsInSubdirectory during one transaction will only result in one call to CollectionBackend::FindSongsInDirectory.
   class ScanTransaction {
    public:
-    ScanTransaction(CollectionWatcher *watcher, const int dir_id, const bool incremental, const bool ignores_mtime);
+    // The reason is what started the scan, for the log.
+    ScanTransaction(CollectionWatcher *watcher, const int dir_id, const bool incremental, const bool ignores_mtime, const char *reason);
     ~ScanTransaction();
 
     SongList FindSongsInSubdirectory(const QString &path);
@@ -124,13 +136,23 @@ class CollectionWatcher : public QObject {
     CollectionSubdirectoryList GetImmediateSubdirs(const QString &path);
     CollectionSubdirectoryList GetAllSubdirs();
 
+    // The progress is counted in folders, the folders known from the collection are known before the scan, so the files don't need to be counted on disk first, which is slow on network shares.
     void AddToProgress(const quint64 n = 1);
     void AddToProgressMax(const quint64 n);
+
+    // Counts a folder as done, for the progress and the log, with the time it took, without the new subfolders scanned with it.
+    void FolderDone(const QString &path, const qint64 msecs, const bool unchanged);
+    void AddFilesChecked(const quint64 n) { files_checked_ += n; }
+
+    // The modification time of a cover file, which is shared by the songs of a folder, so it's only looked up once on disk.
+    qint64 ArtAutomaticMtime(const QUrl &art_automatic);
 
     // Emits the signals for new & deleted songs etc and clears the lists. This causes the new stuff to be updated on UI.
     void CommitNewOrUpdatedSongs();
     // Logs the deleted, added, changed and restored songs which are committed.
     void LogChanges() const;
+    // Logs how long the scan took, what it checked and changed, and the slowest folders.
+    void LogSummary(const bool stopped) const;
 
     int dir_id() const { return dir_id_; }
     bool is_incremental() const { return incremental_; }
@@ -154,9 +176,14 @@ class CollectionWatcher : public QObject {
    private:
     ScanTransaction &operator=(const ScanTransaction &transaction) { Q_UNUSED(transaction); return *this; }
 
+    void UpdateTaskProgress();
+
     CollectionWatcher *watcher_;
 
     int dir_id_;
+    const char *reason_;
+    // The collection directory, for the log.
+    QString path_;
 
     // Incremental scan enters a directory only if it has changed since the last scan.
     bool incremental_;
@@ -174,6 +201,18 @@ class CollectionWatcher : public QObject {
 
     quint64 progress_max_;
     quint64 progress_;
+
+    QElapsedTimer timer_;
+    qint64 last_progress_log_msecs_;
+    quint64 folders_checked_;
+    quint64 folders_unchanged_;
+    quint64 files_checked_;
+    quint64 songs_added_or_changed_;
+    quint64 songs_removed_;
+    quint64 songs_restored_;
+    // The slowest folders with the milliseconds they took, the slowest first.
+    QList<QPair<qint64, QString>> slowest_folders_;
+    QHash<QString, qint64> art_automatic_mtimes_;
 
     QMultiMap<QString, Song> cached_songs_;
     bool cached_songs_dirty_;
@@ -203,8 +242,8 @@ class CollectionWatcher : public QObject {
   void IncrementalScanNow();
   void FullScanNow();
   void RescanPathsNow();
-  void ScanSubdirectory(const CollectionDirectory &dir, const QString &path, const CollectionSubdirectory &subdir, const quint64 files_count, CollectionWatcher::ScanTransaction *t, const bool force_noincremental = false);
-  void RescanSongs(const SongList &songs);
+  void ScanSubdirectory(const CollectionDirectory &dir, const QString &path, const CollectionSubdirectory &subdir, CollectionWatcher::ScanTransaction *t, const bool force_noincremental = false);
+  void RescanSongs(const SongList &songs, const quint64 request_id = 0);
 
  private:
   bool stop_requested() const;
@@ -228,7 +267,15 @@ class CollectionWatcher : public QObject {
   static quint64 GetMtimeForPath(const QString &path);
   static QString ReadSyncedLyricsFromLrc(const QString &lrc_file);
   static void SetLyricsFromStorage(Song *song, const Song &matching_song, const QString &lrc_file);
-  void PerformScan(const bool incremental, const bool ignore_mtimes);
+  void PerformScan(const char *reason, const bool incremental, const bool ignore_mtimes, const bool force_directories = false, const quint64 request_id = 0);
+  struct ManualScanSummary {
+    quint64 folders = 0;
+    quint64 files = 0;
+    quint64 changes = 0;
+    quint64 unavailable_folders = 0;
+    quint64 unreadable_files = 0;
+  };
+  void FinishManualScan(const quint64 request_id, const ManualScanSummary &summary);
 
   // Returns the CUE sheets of a directory by the media files they have songs for, without loading the songs.
   // A CUE sheet can have songs for several media files, and it's not necessarily named after them.
@@ -270,8 +317,9 @@ class CollectionWatcher : public QObject {
 
   void PerformEBUR128Analysis(Song &song) const;
 
-  quint64 FilesCountForPath(ScanTransaction *t, const QString &path);
-  quint64 FilesCountForSubdirs(ScanTransaction *t, const CollectionSubdirectoryList &subdirs, QMap<QString, quint64> &subdir_files_count);
+  // The type of the file system of a path, which is looked up once for each device during a scan, looking it up for every folder is slow on network shares.
+  // Empty when the path can't be found.
+  QByteArray FileSystemType(const QString &path);
 
   QString FindCueFilename(const QString &filename);
 
@@ -322,6 +370,13 @@ class CollectionWatcher : public QObject {
   CueParser *cue_parser_;
 
   qint64 last_scan_time_;
+  ManualScanSummary *manual_scan_summary_ = nullptr;
+
+  // The file system types by device, cleared when a scan starts, so a device which is mounted again is looked up again.
+  QHash<quint64, QByteArray> filesystem_types_;
+
+  // The collection directories on network file systems, whose folders aren't watched.
+  QSet<int> unwatched_dir_ids_;
 };
 
 inline QString CollectionWatcher::NoExtensionPart(const QString &fileName) {

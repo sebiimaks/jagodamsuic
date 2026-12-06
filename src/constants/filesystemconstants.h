@@ -27,5 +27,22 @@ const QByteArrayList kRejectedFileSystems = QByteArrayList() << "proc"
                                                              << "tmpfs"
                                                              << "devtmpfs";
 
+// Network file systems, by their names on macOS, Linux and BSD.
+// Changes made on them by other computers aren't reported to this one, and watching each folder takes lookups over the network.
+const QByteArrayList kNetworkFileSystems = QByteArrayList() << "smbfs"
+                                                            << "cifs"
+                                                            << "smb3"
+                                                            << "nfs"
+                                                            << "nfs4"
+                                                            << "afpfs"
+                                                            << "webdav"
+                                                            << "davfs"
+                                                            << "9p"
+                                                            << "ceph"
+                                                            << "glusterfs"
+                                                            << "fuse.glusterfs"
+                                                            << "fuse.sshfs"
+                                                            << "fuse.rclone";
+
 
 #endif  // FILESYSTEMCONSTANTS_H

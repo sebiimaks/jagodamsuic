@@ -22,6 +22,7 @@
 #include "gtest_include.h"
 
 #include <QCoreApplication>
+#include <QAction>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
@@ -31,6 +32,7 @@
 #include <QModelIndex>
 #include <QPointer>
 #include <QSignalSpy>
+#include <QScrollBar>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTest>
@@ -38,6 +40,8 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
+#include <QUndoCommand>
+#include <QUndoStack>
 
 #include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
@@ -59,6 +63,7 @@
 #include "playlist/playlistsequence.h"
 #include "playlist/playlistfilter.h"
 #include "playlist/playlistview.h"
+#include "queue/queue.h"
 #include "playlist/songloaderinserter.h"
 #include "tagger/taggerclient.h"
 #include "mock_settingsprovider.h"
@@ -190,6 +195,27 @@ class PlaylistManagerTest : public ::testing::Test {
     return PlaylistItem::NewFromSong(song);
   }
 
+  SongList AddCollectionSongsForMetadataRefresh() {
+
+    collection_backend_->AddDirectory(temp_dir_.path());
+    const CollectionDirectoryList directories = collection_backend_->GetAllDirectories();
+    if (directories.isEmpty()) return SongList();
+    SongList songs;
+    for (int i = 0; i < 2; ++i) {
+      Song song(Song::Source::Collection);
+      song.Init(i == 0 ? u"Zulu"_s : u"Middle"_s, u"Original artist"_s, u"Album"_s, 180000000000LL);
+      song.set_filetype(Song::FileType::FLAC);
+      song.set_directory_id(directories.first().id);
+      song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(QStringLiteral("metadata-%1.flac").arg(i))));
+      song.set_track(i == 0 ? 9 : 5);
+      songs << song;
+    }
+    collection_backend_->AddOrUpdateSongs(songs);
+    for (Song &song : songs) song = collection_backend_->GetSongByUrl(song.url());
+    return songs;
+
+  }
+
   // Adds a second playlist, so it can be closed, and adds an item to it, which only starts the save timer.
   int AddPlaylistWithPendingItem(const bool favorite) {
 
@@ -231,6 +257,400 @@ class PlaylistManagerTest : public ::testing::Test {
   SharedPtr<CurrentAlbumCoverLoader> current_albumcover_loader_;
   std::unique_ptr<PlaylistManager> playlist_manager_;
 };
+
+class PlaylistManagerCollectionRefreshTest : public PlaylistManagerTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(PlaylistManagerCollectionRefreshTest, RefreshedCollectionTagsSurviveStoppingDecoderMetadata) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.count());
+  ASSERT_NE(-1, songs.first().id());
+  Playlist *playlist = playlist_manager_->current();
+  if (GetParam()) playlist = playlist_manager_->ShowAlbum(songs, u"Album"_s);
+  else playlist->InsertSongsOrCollectionItems(songs);
+  playlist_manager_->SetActiveToCurrent();
+  playlist->set_current_row(0);
+  const PlaylistItemPtr item = playlist->current_item();
+  ASSERT_TRUE(item);
+
+  // The decoder can see edited tags before the scanner has refreshed the collection.
+  Song scanned = songs.first();
+  scanned.set_title(u"Alpha"_s);
+  scanned.set_artist(u"Refreshed artist"_s);
+  scanned.set_track(1);
+  Song decoder = scanned;
+  decoder.set_samplerate(96000);
+  decoder.set_bitdepth(24);
+  decoder.set_bitrate(2304);
+  ASSERT_TRUE(playlist->UpdateItemMetadata(item, decoder, true));
+  ASSERT_TRUE(item->HasStreamMetadata());
+  ASSERT_EQ(u"Zulu"_s, item->OriginalMetadata().title());
+  ASSERT_EQ(u"Alpha"_s, item->EffectiveMetadata().title());
+
+  // Exercise the real backend signal, rather than updating the playlist directly.
+  QSignalSpy changed(&*collection_backend_, &CollectionBackend::SongsChanged);
+  collection_backend_->AddOrUpdateScannedSongs(SongList{scanned}, SongList{songs.first()});
+  ASSERT_EQ(1, changed.count());
+  EXPECT_EQ(u"Alpha"_s, collection_backend_->GetSongByUrl(scanned.url()).title());
+  EXPECT_EQ(u"Alpha"_s, item->OriginalMetadata().title());
+  EXPECT_EQ(u"Refreshed artist"_s, item->OriginalMetadata().artist());
+  EXPECT_EQ(1, item->OriginalMetadata().track());
+  EXPECT_EQ(96000, item->EffectiveMetadata().samplerate());
+  EXPECT_EQ(24, item->EffectiveMetadata().bitdepth());
+  EXPECT_EQ(2304, item->EffectiveMetadata().bitrate());
+
+  // Player::Stop clears the current row, which removes temporary decoder metadata.
+  playlist->set_current_row(-1);
+  EXPECT_FALSE(item->HasStreamMetadata());
+  EXPECT_EQ(u"Alpha"_s, item->EffectiveMetadata().title());
+  EXPECT_EQ(u"Refreshed artist"_s, item->EffectiveMetadata().artist());
+  EXPECT_EQ(1, item->EffectiveMetadata().track());
+  EXPECT_EQ(u"Alpha"_s, playlist->index(0, static_cast<int>(Playlist::Column::Title)).data().toString());
+
+}
+
+INSTANTIATE_TEST_SUITE_P(RegularPlaylistAndAlbumPreview, PlaylistManagerCollectionRefreshTest, ::testing::Bool());
+
+TEST_F(PlaylistManagerTest, SortingAfterCollectionRefreshAndStopUsesRefreshedTags) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.count());
+  ASSERT_NE(-1, songs.first().id());
+  Playlist *playlist = playlist_manager_->current();
+  playlist->InsertSongsOrCollectionItems(songs);
+  const PlaylistItemPtr changed_item = playlist->item_at(0);
+  const PlaylistItemPtr other_item = playlist->item_at(1);
+  playlist->sort(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+  ASSERT_EQ(other_item, playlist->item_at(0));
+  playlist->set_current_row(playlist->row_of(changed_item));
+  Song scanned = songs.first();
+  scanned.set_title(u"Alpha"_s);
+  scanned.set_track(1);
+  ASSERT_TRUE(playlist->UpdateItemMetadata(changed_item, scanned, true));
+  collection_backend_->AddOrUpdateScannedSongs(SongList{scanned}, SongList{songs.first()});
+  playlist->set_current_row(-1);
+
+  // Sorting is explicit: the automatic-sort preference applies when inserting tracks.
+  playlist->sort(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+  EXPECT_EQ(changed_item, playlist->item_at(0));
+  EXPECT_EQ(other_item, playlist->item_at(1));
+  playlist->sort(static_cast<int>(Playlist::Column::Track), Qt::DescendingOrder);
+  EXPECT_EQ(other_item, playlist->item_at(0));
+  EXPECT_EQ(changed_item, playlist->item_at(1));
+  playlist->sort(static_cast<int>(Playlist::Column::Track), Qt::AscendingOrder);
+  EXPECT_EQ(changed_item, playlist->item_at(0));
+  EXPECT_EQ(other_item, playlist->item_at(1));
+
+}
+
+TEST_F(PlaylistManagerTest, ManualLocalRescanReportsProgressAndReadFailures) {
+
+  WaitForOpenPlaylistsRestored();
+  const QString filename = temp_dir_.filePath(u"rescan.mp3"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+  ASSERT_TRUE(QFile::setPermissions(filename, QFile::ReadOwner | QFile::WriteOwner));
+  Song original(Song::Source::LocalFile);
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(filename, &original).success());
+  original.set_title(u"Original playlist title"_s);
+  Song edited = original;
+  edited.set_title(u"Edited on disk"_s);
+  ASSERT_TRUE(tagger_client_->WriteFileBlocking(filename, edited).success());
+  Song missing = original;
+  const QString missing_filename = temp_dir_.filePath(u"missing.flac"_s);
+  missing.set_url(QUrl::fromLocalFile(missing_filename));
+  Playlist *playlist = playlist_manager_->current();
+  playlist->InsertItems({PlaylistItem::NewFromSong(original), PlaylistItem::NewFromSong(missing)});
+  const PlaylistItemPtr item = playlist->item_at(0);
+  QSignalSpy status(&*playlist_manager_, &PlaylistManager::StatusMessage);
+  QSignalSpy errors(&*playlist_manager_, &PlaylistManager::Error);
+  QList<quint64> progress;
+  QObject progress_receiver;
+  QObject::connect(&*task_manager_, &TaskManager::TasksChanged, &progress_receiver, [this, &progress]() {
+    for (const TaskManager::Task &task : task_manager_->GetTasks()) {
+      if (task.name == u"Rescanning local tracks"_s && task.progress_max == 2) progress << task.progress;
+    }
+  });
+
+  // Duplicate row numbers from a multi-column selection count only once.
+  playlist->RescanItems({0, 1, 0, -1, 999});
+  ASSERT_EQ(1, task_manager_->GetTasks().count());
+  EXPECT_EQ(2, task_manager_->GetTasks().first().progress_max);
+  EXPECT_EQ(0, task_manager_->GetTasks().first().progress);
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 5000));
+  ASSERT_EQ(2, status.count());
+  EXPECT_TRUE(status.last().first().toString().contains(u"1 scanned, 1 failed, 0 cancelled"_s));
+  EXPECT_TRUE(progress.contains(1));
+  EXPECT_TRUE(progress.contains(2));
+  ASSERT_EQ(1, errors.count());
+  EXPECT_TRUE(errors.first().first().toString().contains(missing_filename));
+  EXPECT_EQ(u"Edited on disk"_s, item->OriginalMetadata().title());
+  EXPECT_EQ(u"Edited on disk"_s, item->EffectiveMetadata().title());
+
+}
+
+TEST_F(PlaylistManagerTest, ClosingPlaylistCancelsManualRescanAndFinishesItsTask) {
+
+  WaitForOpenPlaylistsRestored();
+  playlist_manager_->New(u"Rescan then close"_s);
+  Playlist *playlist = playlist_manager_->current();
+  WaitForRestoreFinished(playlist);
+  Song missing(Song::Source::LocalFile);
+  missing.Init(u"Unavailable"_s, u"Artist"_s, u"Album"_s, 123);
+  missing.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"missing.flac"_s)));
+  playlist->InsertItems({PlaylistItem::NewFromSong(missing)});
+  QSignalSpy status(&*playlist_manager_, &PlaylistManager::StatusMessage);
+  QSignalSpy errors(&*playlist_manager_, &PlaylistManager::Error);
+
+  playlist->RescanItems({0});
+  ASSERT_EQ(1, task_manager_->GetTasks().count());
+  ASSERT_TRUE(playlist_manager_->Close(playlist->id()));
+  EXPECT_TRUE(task_manager_->GetTasks().isEmpty());
+  ASSERT_EQ(2, status.count());
+  EXPECT_TRUE(status.last().first().toString().contains(u"cancelled: 0 scanned, 1 cancelled"_s));
+  // A queued failed read cannot report completion after its playlist has closed.
+  QCoreApplication::processEvents();
+  EXPECT_EQ(2, status.count());
+  EXPECT_EQ(0, errors.count());
+
+}
+
+TEST_F(PlaylistManagerTest, ManualLocalRescanReportsSuccessForAnUnchangedFile) {
+
+  WaitForOpenPlaylistsRestored();
+  const QString filename = temp_dir_.filePath(u"unchanged.mp3"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+  Song original(Song::Source::LocalFile);
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(filename, &original).success());
+  Playlist *playlist = playlist_manager_->current();
+  playlist->InsertItems({PlaylistItem::NewFromSong(original)});
+  QSignalSpy status(&*playlist_manager_, &PlaylistManager::StatusMessage);
+  QSignalSpy errors(&*playlist_manager_, &PlaylistManager::Error);
+
+  playlist->RescanItems({0});
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 5000));
+  ASSERT_EQ(2, status.count());
+  EXPECT_EQ(u"Local file rescan complete: 1 track(s) scanned."_s, status.last().first().toString());
+  EXPECT_EQ(0, errors.count());
+  EXPECT_EQ(original.title(), playlist->item_at(0)->OriginalMetadata().title());
+
+}
+
+TEST_F(PlaylistManagerTest, ManualLocalRescanCannotOverwriteANewerEdit) {
+
+  WaitForOpenPlaylistsRestored();
+  const QString filename = temp_dir_.filePath(u"superseded.mp3"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+  Song original(Song::Source::LocalFile);
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(filename, &original).success());
+  Playlist *playlist = playlist_manager_->current();
+  playlist->InsertItems({PlaylistItem::NewFromSong(original)});
+  const PlaylistItemPtr item = playlist->item_at(0);
+  QSignalSpy status(&*playlist_manager_, &PlaylistManager::StatusMessage);
+
+  playlist->RescanItems({0});
+  // A later tag edit owns the row before the asynchronous rescan completes.
+  item->BumpSaveGeneration();
+  Song edited = original;
+  edited.set_title(u"Newer edit"_s);
+  playlist->UpdateItemMetadata(item, edited, false);
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 5000));
+  EXPECT_EQ(u"Newer edit"_s, item->OriginalMetadata().title());
+  ASSERT_EQ(2, status.count());
+  EXPECT_TRUE(status.last().first().toString().contains(u"cancelled: 0 scanned, 1 cancelled"_s));
+
+}
+
+TEST_F(PlaylistManagerTest, AlbumPreviewDoesNotCreateOrModifySavedPlaylists) {
+
+  WaitForOpenPlaylistsRestored();
+  Playlist *regular = playlist_manager_->current();
+  const int regular_id = regular->id();
+  regular->InsertItems(PlaylistItemPtrList() << MakeStreamItem(u"Saved"_s));
+  regular->SavePending();
+  QCoreApplication::processEvents();
+  const QList<int> ids = playlist_manager_->playlist_ids();
+  const auto saved_playlists = playlist_backend_->GetAllPlaylists();
+  QSignalSpy added(&*playlist_manager_, &PlaylistManager::PlaylistAdded);
+  QSignalSpy closed(&*playlist_manager_, &PlaylistManager::PlaylistClosed);
+  QSignalSpy active_changed(&*playlist_manager_, &PlaylistManager::ActiveChanged);
+
+  const SongList songs{MakeStreamItem(u"Album track"_s)->EffectiveMetadata()};
+  Playlist *preview = playlist_manager_->ShowAlbum(songs, u"Album"_s);
+  ASSERT_TRUE(preview);
+  EXPECT_TRUE(playlist_manager_->IsAlbumPlaylist(preview->id()));
+  EXPECT_NE(-1, preview->id());
+  EXPECT_EQ(preview, playlist_manager_->current());
+  EXPECT_EQ(regular, playlist_manager_->active());
+  EXPECT_EQ(regular_id, playlist_manager_->last_playlist_id());
+  EXPECT_EQ(ids, playlist_manager_->playlist_ids());
+  EXPECT_FALSE(preview->is_restoring());
+  EXPECT_FALSE(preview->has_pending_save());
+
+  // Playlist commands cannot turn a preview into saved user data or remove the last ordinary playlist.
+  playlist_manager_->Rename(preview->id(), u"Renamed"_s);
+  playlist_manager_->Favorite(preview->id(), true);
+  EXPECT_FALSE(playlist_manager_->Close(preview->id()));
+  EXPECT_FALSE(playlist_manager_->Close(regular_id));
+  playlist_manager_->Delete(preview->id());
+  playlist_manager_->ClearCurrent();
+  playlist_manager_->InsertSongs(preview->id(), songs);
+  playlist_manager_->RemoveItemsWithoutUndo(preview->id(), QList<int>{0});
+  playlist_manager_->SavePendingPlaylistsAsync();
+  QCoreApplication::processEvents();
+
+  EXPECT_EQ(u"Album"_s, playlist_manager_->GetPlaylistName(preview->id()));
+  EXPECT_FALSE(preview->is_favorite());
+  EXPECT_EQ(songs, preview->GetAllSongs());
+  EXPECT_EQ(0, added.count());
+  EXPECT_EQ(0, closed.count());
+  EXPECT_EQ(0, active_changed.count());
+  ASSERT_EQ(saved_playlists.count(), playlist_backend_->GetAllPlaylists().count());
+  EXPECT_EQ(u"Saved"_s, playlist_backend_->GetPlaylistItems(regular_id).first()->EffectiveMetadata().title());
+
+  RestartPlaylistManager();
+  WaitForOpenPlaylistsRestored();
+  EXPECT_EQ(ids, playlist_manager_->playlist_ids());
+  EXPECT_EQ(ids.count(), playlist_manager_->GetAllPlaylists().count());
+  EXPECT_EQ(u"Saved"_s, playlist_manager_->playlist(regular_id)->GetAllSongs().first().title());
+
+}
+
+TEST_F(PlaylistManagerTest, AlbumBrowsingRetainsActiveSnapshotAndOnlyOnePreview) {
+
+  WaitForOpenPlaylistsRestored();
+  const int regular_id = playlist_manager_->current_id();
+  const SongList album_a{MakeStreamItem(u"A1"_s)->EffectiveMetadata(), MakeStreamItem(u"A2"_s)->EffectiveMetadata()};
+  const SongList album_b{MakeStreamItem(u"B1"_s)->EffectiveMetadata()};
+  const SongList album_c{MakeStreamItem(u"C1"_s)->EffectiveMetadata()};
+  QPointer<Playlist> playing = playlist_manager_->ShowAlbum(album_a, u"A"_s);
+  playlist_manager_->SetActiveToCurrent();
+  playing->set_current_row(0);
+  const auto current_item = playing->current_item();
+  QSignalSpy changed(&*playlist_manager_, &PlaylistManager::ActiveChanged);
+  QSignalSpy rows_removed(playing, &Playlist::rowsRemoved);
+
+  EXPECT_EQ(playing, playlist_manager_->ShowAlbum(album_a, u"A"_s));
+  QPointer<Playlist> previous_preview = playlist_manager_->ShowAlbum(album_b, u"B"_s);
+  EXPECT_NE(playing, previous_preview);
+  EXPECT_EQ(3, playlist_manager_->GetAllPlaylists().count());
+  Playlist *preview = playlist_manager_->ShowAlbum(album_c, u"C"_s);
+  EXPECT_TRUE(previous_preview.isNull());
+  EXPECT_EQ(3, playlist_manager_->GetAllPlaylists().count());
+  ASSERT_TRUE(playing);
+  EXPECT_EQ(playing, playlist_manager_->active());
+  EXPECT_EQ(current_item, playing->current_item());
+  EXPECT_EQ(album_a, playing->GetAllSongs());
+  EXPECT_EQ(1, playing->next_row());
+  EXPECT_EQ(0, rows_removed.count());
+  EXPECT_EQ(0, changed.count());
+
+  playlist_manager_->ShowPlaylists();
+  EXPECT_EQ(regular_id, playlist_manager_->current_id());
+  EXPECT_EQ(playing, playlist_manager_->active());
+  EXPECT_EQ(preview, playlist_manager_->ShowAlbum(album_c, u"C"_s));
+  playlist_manager_->SetActiveToCurrent();
+  EXPECT_TRUE(playing.isNull());
+  EXPECT_EQ(preview, playlist_manager_->active());
+  EXPECT_EQ(2, playlist_manager_->GetAllPlaylists().count());
+
+}
+
+TEST_F(PlaylistManagerTest, ReturningFromAlbumRestoresRegularSelectionFilterAndScroll) {
+
+  WaitForOpenPlaylistsRestored();
+  auto manager = make_shared<PlaylistManager>(task_manager_, tagger_client_, make_shared<UrlHandlers>(), playlist_backend_, collection_backend_, current_albumcover_loader_);
+  QPointer<QAction> undo;
+  QPointer<QAction> redo;
+  PlaylistContainer container;
+  QObject::connect(&container, &PlaylistContainer::UndoRedoActionsChanged, &container, [&undo, &redo](QAction *undo_action, QAction *redo_action) {
+    undo = undo_action;
+    redo = redo_action;
+  });
+  container.SetManager(manager);
+  manager->Init(&sequence_, &container);
+  Playlist *regular = manager->current();
+  WaitForRestoreFinished(regular);
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 200; ++i) items << MakeStreamItem(QStringLiteral("Selected %1").arg(i));
+  regular->InsertItems(items);
+  EXPECT_TRUE(container.view()->structural_editing_enabled());
+  regular->filter()->SetFilterString(u"Selected"_s);
+  container.resize(800, 400);
+  container.show();
+  QCoreApplication::processEvents();
+  const QItemSelection selection(regular->filter()->index(25, 0), regular->filter()->index(25, 0));
+  container.view()->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+  QScrollBar *scroll = container.view()->verticalScrollBar();
+  ASSERT_GT(scroll->maximum(), 137);
+  scroll->setValue(137);
+  manager->ShowAlbum(SongList{MakeStreamItem(u"Album"_s)->EffectiveMetadata()}, u"Album"_s);
+  EXPECT_FALSE(container.view()->structural_editing_enabled());
+  ASSERT_TRUE(undo);
+  ASSERT_TRUE(redo);
+  manager->current()->undo_stack()->push(new QUndoCommand(u"Metadata edit"_s));
+  EXPECT_FALSE(undo->isEnabled());
+  EXPECT_FALSE(redo->isEnabled());
+  manager->current()->undo_stack()->undo();
+  EXPECT_FALSE(undo->isEnabled());
+  EXPECT_FALSE(redo->isEnabled());
+  EXPECT_EQ(0, scroll->value());
+  QSignalSpy current_changed(&*manager, &PlaylistManager::CurrentChanged);
+
+  manager->ShowPlaylists();
+
+  EXPECT_EQ(regular, manager->current());
+  EXPECT_TRUE(container.view()->structural_editing_enabled());
+  EXPECT_EQ(selection, manager->current_selection());
+  EXPECT_EQ(selection, container.view()->selectionModel()->selection());
+  EXPECT_EQ(u"Selected"_s, regular->filter()->filter_string());
+  ASSERT_EQ(1, current_changed.count());
+  EXPECT_EQ(137, current_changed.first().at(1).toInt());
+  EXPECT_EQ(137, scroll->value());
+
+}
+
+TEST_F(PlaylistManagerTest, AlbumRefreshPreservesFilterSelectionQueueAndCurrentTrack) {
+
+  WaitForOpenPlaylistsRestored();
+  SongList songs{MakeStreamItem(u"First"_s)->EffectiveMetadata(), MakeStreamItem(u"Second"_s)->EffectiveMetadata()};
+  Playlist *preview = playlist_manager_->ShowAlbum(songs, u"Album"_s);
+  playlist_manager_->SetActiveToCurrent();
+  preview->set_current_row(0);
+  const auto current_item = preview->current_item();
+  preview->filter()->SetFilterString(u"Second"_s);
+  const QItemSelection selection(preview->filter()->index(0, 0), preview->filter()->index(0, 0));
+  playlist_manager_->SelectionChanged(selection);
+  preview->queue()->ToggleTracks(QModelIndexList{preview->index(1, 0)});
+  QSignalSpy current_changed(&*playlist_manager_, &PlaylistManager::CurrentChanged);
+  songs[0].set_playcount(songs[0].playcount() + 1);
+  songs[0].set_title(u"Updated title"_s);
+
+  EXPECT_EQ(preview, playlist_manager_->ShowAlbum(songs, u"Album"_s));
+  EXPECT_EQ(0, current_changed.count());
+  EXPECT_EQ(current_item, preview->current_item());
+  EXPECT_EQ(u"Second"_s, preview->filter()->filter_string());
+  EXPECT_EQ(selection, playlist_manager_->current_selection());
+  EXPECT_EQ(1, preview->queue()->rowCount());
+
+}
+
+TEST_F(PlaylistManagerTest, ClosingLastShownRegularPlaylistWhileBrowsingChoosesRegularFallback) {
+
+  WaitForOpenPlaylistsRestored();
+  const int first_id = playlist_manager_->current_id();
+  playlist_manager_->New(u"Second"_s);
+  WaitForOpenPlaylistsRestored();
+  const int second_id = playlist_manager_->current_id();
+  Playlist *preview = playlist_manager_->ShowAlbum(SongList(), u"Album"_s);
+  EXPECT_TRUE(playlist_manager_->Close(second_id));
+  EXPECT_EQ(preview, playlist_manager_->current());
+  EXPECT_EQ(first_id, playlist_manager_->last_playlist_id());
+  playlist_manager_->ShowPlaylists();
+  EXPECT_EQ(first_id, playlist_manager_->current_id());
+
+}
 
 // Regression test: closing a favorite playlist within the save delay deleted the playlist with its save timer, so the last changes were lost.
 TEST_F(PlaylistManagerTest, CloseFavoritePlaylistSavesPendingChanges) {

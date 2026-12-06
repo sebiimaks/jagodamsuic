@@ -135,6 +135,7 @@
 #include "osd/osdbase.h"
 #include "context/contextview.h"
 #include "collection/collectionmanager.h"
+#include "collection/collectionlist.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectiondirectorymodel.h"
 #include "collection/collectionviewcontainer.h"
@@ -144,6 +145,7 @@
 #include "collection/collectionview.h"
 #include "collection/collectionswitcher.h"
 #include "playlist/playlist.h"
+#include "playlist/albummodecontroller.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
 #include "playlist/playlistlistcontainer.h"
@@ -988,8 +990,11 @@ MainWindow::MainWindow(Application *app,
 
   // The summary of the playlist and the progress of running tasks are in the header of the playlist, next to the filter field.
   ui_->playlist->AddHeaderWidget(ui_->status_bar_stack);
-  ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::TaskCountChange, this, &MainWindow::TaskCountChanged);
+  QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::StatusChanged, this, [this]() { TaskCountChanged(0); });
+  QObject::connect(&*app_->collection(), &CollectionManager::ScanStatusChanged, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::StatusMessage, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
+  TaskCountChanged(0);
 
   ui_->track_slider->Init();
 
@@ -1030,6 +1035,13 @@ MainWindow::MainWindow(Application *app,
 
   // Load playlists
   app_->playlist_manager()->Init(ui_->playlist_sequence, ui_->playlist);
+
+  AlbumModeController *album_mode = new AlbumModeController(app_->collection_model(), collection_view_->view(), ui_->playlist,
+                                                           app_->playlist_manager(), app_->albumcover_loader(), this);
+  QObject::connect(album_mode, &AlbumModeController::PlayRequested, this, [this](const QModelIndex &index) {
+    PlayIndex(index, Playlist::AutoScroll::Never);
+  });
+  QObject::connect(app_->collection()->collection_list(), &CollectionList::CurrentChanged, album_mode, &AlbumModeController::CollectionChanged);
 
   queue_view_->SetPlaylistManager(app_->playlist_manager());
 
@@ -2255,6 +2267,11 @@ void MainWindow::AddToPlaylist(QMimeData *q_mimedata) {
 
   if (!q_mimedata) return;
 
+  // Explicit append/queue/drop commands target the user's playlist, not the album being browsed.
+  if (app_->playlist_manager()->IsAlbumPlaylist(app_->playlist_manager()->current_id())) {
+    app_->playlist_manager()->ShowPlaylists();
+  }
+
   if (MimeData *mimedata = qobject_cast<MimeData*>(q_mimedata)) {
     // Should we replace the flags with the user's preference?
     if (mimedata->override_user_settings_) {
@@ -2424,8 +2441,9 @@ void MainWindow::ShowPlaylistContextMenu(const QPoint global_pos, const QModelIn
   ui_->action_renumber_tracks->setVisible(local_songs > 0 && !cue_selected && editable >= 2 && track_column);
   ui_->action_selection_set_value->setVisible(editable >= 2 && !cue_selected && !track_column);
   ui_->action_edit_value->setVisible(editable > 0 && !cue_selected);
-  ui_->action_remove_from_playlist->setEnabled(selected > 0);
-  ui_->action_remove_from_playlist->setVisible(selected > 0);
+  const bool can_remove = selected > 0 && ui_->playlist->view()->structural_editing_enabled();
+  ui_->action_remove_from_playlist->setEnabled(can_remove);
+  ui_->action_remove_from_playlist->setVisible(can_remove);
 
   playlist_show_in_collection_->setVisible(false);
   playlist_copy_to_collection_->setVisible(false);
@@ -2599,24 +2617,31 @@ void MainWindow::PlaylistStopAfter() {
 void MainWindow::RescanSongs() {
 
   SongList songs;
+  QList<int> local_rows;
+  Playlist *playlist = app_->playlist_manager()->current();
 
   const QModelIndexList proxy_indexes = ui_->playlist->view()->selectionModel()->selectedRows();
   for (const QModelIndex &proxy_index : proxy_indexes) {
-    const QModelIndex source_index = app_->playlist_manager()->current()->filter()->mapToSource(proxy_index);
+    const QModelIndex source_index = playlist->filter()->mapToSource(proxy_index);
     if (!source_index.isValid()) continue;
-    PlaylistItemPtr item = app_->playlist_manager()->current()->item_at(source_index.row());
+    PlaylistItemPtr item = playlist->item_at(source_index.row());
     if (!item) continue;
     if (item->IsLocalCollectionItem()) {
-      songs << item->EffectiveMetadata();
+      songs << item->OriginalMetadata();
     }
-    else if (item->EffectiveMetadata().source() == Song::Source::LocalFile) {
-      QPersistentModelIndex persistent_index = QPersistentModelIndex(source_index);
-      app_->playlist_manager()->current()->ReloadItem(persistent_index, item);
+    else if (item->OriginalMetadata().source() == Song::Source::LocalFile) {
+      local_rows << source_index.row();
     }
   }
 
   if (!songs.isEmpty()) {
     app_->collection()->Rescan(songs);
+  }
+  if (!local_rows.isEmpty()) {
+    playlist->RescanItems(local_rows);
+  }
+  if (songs.isEmpty() && local_rows.isEmpty()) {
+    ui_->multi_loading_indicator->ShowMessage(tr("No local tracks were selected to rescan."), 5000);
   }
 
 }
@@ -2978,7 +3003,7 @@ void MainWindow::PlaylistClearCurrent() {
 
   // The playlist is kept, since the current playlist can be changed or closed while the confirmation is open.
   const QPointer<Playlist> playlist = app_->playlist_manager()->current();
-  if (!playlist) return;
+  if (!playlist || app_->playlist_manager()->IsAlbumPlaylist(playlist->id())) return;
 
   if (playlist->rowCount() > Playlist::kUndoItemLimit) {
     QMessageBox messagebox(QMessageBox::Warning, tr("Clear playlist"), tr("Playlist has %1 songs, too large to undo, are you sure you want to clear the playlist?").arg(playlist->rowCount()), QMessageBox::Ok | QMessageBox::Cancel);
@@ -3276,7 +3301,9 @@ void MainWindow::OpenServiceSettingsDialog(const Song::Source source) {
 
 void MainWindow::TaskCountChanged(const int count) {
 
-  if (count == 0) {
+  Q_UNUSED(count)
+
+  if (!ui_->multi_loading_indicator->has_status()) {
     ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   }
   else {

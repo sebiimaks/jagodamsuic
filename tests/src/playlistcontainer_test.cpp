@@ -31,10 +31,14 @@
 #include <QLayout>
 #include <QString>
 #include <QToolButton>
+#include <QSignalSpy>
 
 #include "core/settings.h"
 #include "constants/playlistsettings.h"
 #include "playlist/playlistcontainer.h"
+#include "playlist/playlisttabbar.h"
+#include "widgets/headerdropdown.h"
+#include "widgets/searchfield.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -44,6 +48,7 @@ namespace {
 class PlaylistContainerTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    Settings().remove(QLatin1String(PlaylistSettings::kSettingsGroup));
     SetClearButtonEnabled(true);
     container_ = std::make_unique<PlaylistContainer>();
     actions_.new_playlist = NewAction(u"New playlist"_s);
@@ -66,7 +71,7 @@ class PlaylistContainerTest : public ::testing::Test {
     container_.reset();
     Settings s;
     s.beginGroup(PlaylistSettings::kSettingsGroup);
-    s.remove(QLatin1String(PlaylistSettings::kPlaylistClear));
+    s.remove(QString());
     s.endGroup();
   }
 
@@ -159,5 +164,139 @@ TEST_F(PlaylistContainerTest, HeaderWidgetIsBeforeTheFilterField) {
   QLayout *layout = header->layout();
   ASSERT_NE(nullptr, layout);
   EXPECT_EQ(layout->indexOf(toolbar) - 1, layout->indexOf(summary));
+
+}
+
+TEST_F(PlaylistContainerTest, ModeDropdownIsAfterTheSearchAndPlaylistActions) {
+
+  HeaderDropdown *button = container_->findChild<HeaderDropdown*>(u"view_mode_button"_s);
+  PlaylistTabBar *tabs = container_->findChild<PlaylistTabBar*>(u"tab_bar"_s);
+  QFrame *toolbar = container_->findChild<QFrame*>(u"toolbar"_s);
+  ASSERT_NE(nullptr, button);
+  ASSERT_NE(nullptr, tabs);
+  ASSERT_NE(nullptr, toolbar);
+  ASSERT_NE(nullptr, button->menu());
+  QLayout *layout = button->parentWidget()->layout();
+  ASSERT_NE(nullptr, layout);
+  EXPECT_EQ(0, layout->indexOf(tabs));
+  EXPECT_EQ(layout->count() - 1, layout->indexOf(button));
+  EXPECT_EQ(layout->indexOf(toolbar) + 1, layout->indexOf(button));
+  EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
+  EXPECT_EQ(u"Playlist Mode"_s, button->text());
+  ASSERT_EQ(2, button->menu()->actions().count());
+  EXPECT_EQ(u"Playlist Mode"_s, button->menu()->actions().at(0)->text());
+  EXPECT_EQ(u"Album Mode"_s, button->menu()->actions().at(1)->text());
+  EXPECT_TRUE(button->menu()->actions().at(0)->isChecked());
+  EXPECT_FALSE(button->menu()->actions().at(1)->isChecked());
+
+}
+
+TEST_F(PlaylistContainerTest, AlbumModeKeepsTheViewAndSearchButHidesPlaylistControls) {
+
+  HeaderDropdown *button = container_->findChild<HeaderDropdown*>(u"view_mode_button"_s);
+  ASSERT_NE(nullptr, button);
+  PlaylistTabBar *tabs = container_->findChild<PlaylistTabBar*>(u"tab_bar"_s);
+  QToolButton *create = container_->findChild<QToolButton*>(u"create_new"_s);
+  QToolButton *menu = container_->findChild<QToolButton*>(u"menu_button"_s);
+  QFrame *toolbar = container_->findChild<QFrame*>(u"toolbar"_s);
+  QLabel *title = container_->findChild<QLabel*>(u"album_title"_s);
+  SearchField *search = container_->findChild<SearchField*>(u"search_field"_s);
+  ASSERT_NE(nullptr, tabs);
+  ASSERT_NE(nullptr, create);
+  ASSERT_NE(nullptr, menu);
+  ASSERT_NE(nullptr, toolbar);
+  ASSERT_NE(nullptr, title);
+  ASSERT_NE(nullptr, search);
+  QLabel *summary = new QLabel(u"Progress"_s);
+  container_->AddHeaderWidget(summary);
+  PlaylistView *original_view = container_->view();
+  const QSize dropdown_size = button->sizeHint();
+  QSignalSpy mode_changes(container_.get(), &PlaylistContainer::ViewModeChanged);
+  // The container is not shown, so setting text cannot ask an unattached manager to filter.
+  search->setText(u"kept filter"_s);
+
+  button->menu()->actions().at(1)->trigger();
+  EXPECT_EQ(PlaylistContainer::ViewMode::Album, container_->view_mode());
+  EXPECT_EQ(1, mode_changes.count());
+  EXPECT_EQ(original_view, container_->view());
+  EXPECT_TRUE(tabs->isHidden());
+  EXPECT_TRUE(create->isHidden());
+  EXPECT_TRUE(menu->isHidden());
+  EXPECT_FALSE(toolbar->isHidden());
+  EXPECT_FALSE(search->isHidden());
+  EXPECT_FALSE(summary->isHidden());
+  EXPECT_FALSE(title->isHidden());
+  EXPECT_EQ(u"Select an album"_s, title->text());
+  EXPECT_EQ(u"Album Mode"_s, button->text());
+  EXPECT_EQ(dropdown_size, button->sizeHint());
+  EXPECT_TRUE(button->menu()->actions().at(1)->isChecked());
+  EXPECT_FALSE(button->menu()->actions().at(0)->isChecked());
+  EXPECT_EQ(u"kept filter"_s, search->text());
+
+  container_->ReloadSettings();
+  EXPECT_TRUE(menu->isHidden());
+  EXPECT_EQ(u"kept filter"_s, search->text());
+  container_->SetViewMode(PlaylistContainer::ViewMode::Album);
+  EXPECT_EQ(1, mode_changes.count());
+  button->menu()->actions().at(0)->trigger();
+  EXPECT_EQ(2, mode_changes.count());
+  EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
+  EXPECT_EQ(original_view, container_->view());
+  EXPECT_FALSE(tabs->isHidden());
+  EXPECT_FALSE(create->isHidden());
+  EXPECT_FALSE(menu->isHidden());
+  EXPECT_TRUE(title->isHidden());
+  EXPECT_EQ(u"kept filter"_s, search->text());
+
+}
+
+TEST_F(PlaylistContainerTest, ClosingAlbumModeDoesNotCloseTheLastRealTab) {
+
+  PlaylistTabBar *tabs = container_->findChild<PlaylistTabBar*>(u"tab_bar"_s);
+  ASSERT_NE(nullptr, tabs);
+  tabs->InsertTab(42, 0, u"My playlist"_s, false);
+  QSignalSpy close_tab(tabs, &PlaylistTabBar::Close);
+  QSignalSpy close_window(container_.get(), &PlaylistContainer::LastTabCloseRequested);
+  container_->SetViewMode(PlaylistContainer::ViewMode::Album);
+  actions_.close_playlist->trigger();
+  EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
+  EXPECT_EQ(1, tabs->count());
+  EXPECT_EQ(0, close_tab.count());
+  EXPECT_EQ(0, close_window.count());
+
+}
+
+TEST_F(PlaylistContainerTest, ModeIsSavedSeparatelyAndRestorationWaitsForTheManager) {
+
+  Settings settings;
+  settings.beginGroup(PlaylistSettings::kSettingsGroup);
+  settings.setValue(u"current_playlist"_s, 42);
+  container_->SetViewMode(PlaylistContainer::ViewMode::Album);
+  EXPECT_EQ(static_cast<int>(PlaylistContainer::ViewMode::Album), settings.value(u"view_mode"_s).toInt());
+  EXPECT_EQ(42, settings.value(u"current_playlist"_s).toInt());
+  PlaylistContainer restored;
+  EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, restored.view_mode());
+  // Constructing the normal model must not overwrite the requested mode before manager initialization.
+  EXPECT_EQ(static_cast<int>(PlaylistContainer::ViewMode::Album), settings.value(u"view_mode"_s).toInt());
+  container_->SetViewMode(PlaylistContainer::ViewMode::Playlists);
+  EXPECT_EQ(static_cast<int>(PlaylistContainer::ViewMode::Playlists), settings.value(u"view_mode"_s).toInt());
+  EXPECT_EQ(42, settings.value(u"current_playlist"_s).toInt());
+
+}
+
+TEST_F(PlaylistContainerTest, ModeSwitchDoesNotOverrideTheToolbarPreference) {
+
+  Settings settings;
+  settings.beginGroup(PlaylistSettings::kSettingsGroup);
+  settings.setValue(PlaylistSettings::kShowToolbar, false);
+  container_->ReloadSettings();
+  QFrame *toolbar = container_->findChild<QFrame*>(u"toolbar"_s);
+  ASSERT_NE(nullptr, toolbar);
+  EXPECT_TRUE(toolbar->isHidden());
+  container_->SetViewMode(PlaylistContainer::ViewMode::Album);
+  EXPECT_TRUE(toolbar->isHidden());
+  container_->SetViewMode(PlaylistContainer::ViewMode::Playlists);
+  EXPECT_TRUE(toolbar->isHidden());
+  EXPECT_FALSE(settings.value(PlaylistSettings::kShowToolbar).toBool());
 
 }

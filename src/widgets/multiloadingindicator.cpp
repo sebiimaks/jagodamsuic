@@ -25,10 +25,13 @@
 #include <QString>
 #include <QStringList>
 #include <QPainter>
+#include <QPalette>
 #include <QSize>
 #include <QRect>
 #include <QSizePolicy>
 #include <QPaintEvent>
+#include <QResizeEvent>
+#include <QTimer>
 
 #include "includes/shared_ptr.h"
 #include "core/taskmanager.h"
@@ -47,16 +50,22 @@ MultiLoadingIndicator::MultiLoadingIndicator(QWidget *parent)
     : QWidget(parent),
       task_manager_(nullptr),
       spinner_(new BusyIndicator(this)),
-      task_count_(-1) {
+      message_timer_(new QTimer(this)),
+      task_count_(-1),
+      has_status_(false),
+      message_timeout_ms_(0) {
 
-  spinner_->move(kHorizontalPadding, kVerticalPadding);
-  setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  spinner_->hide();
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+  message_timer_->setSingleShot(true);
+  QObject::connect(message_timer_, &QTimer::timeout, this, [this]() { ShowMessage(QString(), 0); });
 
 }
 
 QSize MultiLoadingIndicator::sizeHint() const {
 
-  const int width = kHorizontalPadding * 2 + spinner_->sizeHint().width() + kSpacing + fontMetrics().horizontalAdvance(text_);
+  const int spinner_width = task_count_ > 0 ? spinner_->sizeHint().width() + kSpacing : 0;
+  const int width = kHorizontalPadding * 2 + spinner_width + fontMetrics().horizontalAdvance(text_);
   const int height = kVerticalPadding * 2 + qMax(spinner_->sizeHint().height(), fontMetrics().height());
 
   return QSize(width, height);
@@ -65,14 +74,25 @@ QSize MultiLoadingIndicator::sizeHint() const {
 
 void MultiLoadingIndicator::SetTaskManager(SharedPtr<TaskManager> task_manager) {
 
+  if (task_manager_) QObject::disconnect(&*task_manager_, nullptr, this, nullptr);
   task_manager_ = task_manager;
-  QObject::connect(&*task_manager_, &TaskManager::TasksChanged, this, &MultiLoadingIndicator::UpdateText);
+  if (task_manager_) QObject::connect(&*task_manager_, &TaskManager::TasksChanged, this, &MultiLoadingIndicator::UpdateText);
+  UpdateText();
+
+}
+
+void MultiLoadingIndicator::ShowMessage(const QString &message, const int timeout_ms) {
+
+  message_timer_->stop();
+  message_ = message;
+  message_timeout_ms_ = qMax(0, timeout_ms);
+  UpdateText();
 
 }
 
 void MultiLoadingIndicator::UpdateText() {
 
-  const QList<TaskManager::Task> tasks = task_manager_->GetTasks();
+  const QList<TaskManager::Task> tasks = task_manager_ ? task_manager_->GetTasks() : QList<TaskManager::Task>();
 
   QStringList strings;
   strings.reserve(tasks.count());
@@ -80,7 +100,10 @@ void MultiLoadingIndicator::UpdateText() {
     QString task_text = task.name;
     if (!task_text.isEmpty()) task_text[0] = task_text[0].toLower();
 
-    if (task.progress_max > 0) {
+    if (!task.progress_text.isEmpty()) {
+      task_text += ": "_L1 + task.progress_text;
+    }
+    else if (task.progress_max > 0) {
       int percentage = static_cast<int>(static_cast<float>(task.progress) / static_cast<float>(task.progress_max) * 100.0F);
       task_text += QStringLiteral(" %1%").arg(percentage);
     }
@@ -94,11 +117,36 @@ void MultiLoadingIndicator::UpdateText() {
     text_ += "..."_L1;
   }
 
+  if (tasks.isEmpty()) {
+    text_ = message_;
+    if (!message_.isEmpty() && message_timeout_ms_ > 0 && !message_timer_->isActive()) {
+      message_timer_->start(message_timeout_ms_);
+    }
+  }
+  else {
+    // A message without a timeout, like a request waiting for the running scan, is shown after the running tasks, so it's not hidden behind them.
+    if (!message_.isEmpty() && message_timeout_ms_ == 0) {
+      text_ += u" · "_s + message_;
+    }
+    // Do not lose a completion message while another task occupies the header.
+    message_timer_->stop();
+  }
+  spinner_->setVisible(!tasks.isEmpty());
+  setToolTip(text_);
+  setAccessibleName(text_);
+
   if (task_count_ != tasks.count()) {
     task_count_ = tasks.count();
     Q_EMIT TaskCountChange(static_cast<int>(tasks.count()));
   }
 
+  const bool has_status = !tasks.isEmpty() || !message_.isEmpty();
+  if (has_status_ != has_status) {
+    has_status_ = has_status;
+    Q_EMIT StatusChanged(has_status_);
+  }
+
+  PositionSpinner();
   update();
   updateGeometry();
 
@@ -109,11 +157,31 @@ void MultiLoadingIndicator::paintEvent(QPaintEvent *e) {
   Q_UNUSED(e)
 
   QPainter p(this);
+  p.setPen(palette().color(QPalette::WindowText));
 
+  const int spinner_width = task_count_ > 0 ? spinner_->sizeHint().width() + kSpacing : 0;
   const QRect text_rect(
-      kHorizontalPadding + spinner_->sizeHint().width() + kSpacing, kVerticalPadding,
-      width() - kHorizontalPadding * 2 - spinner_->sizeHint().width() - kSpacing,
+      kHorizontalPadding + spinner_width, kVerticalPadding,
+      width() - kHorizontalPadding * 2 - spinner_width,
       height() - kVerticalPadding * 2);
-  p.drawText(text_rect, Qt::TextSingleLine | Qt::AlignLeft, fontMetrics().elidedText(text_, Qt::ElideRight, text_rect.width()));  // NOLINT(bugprone-suspicious-enum-usage)
+  p.drawText(text_rect, Qt::TextSingleLine | Qt::AlignRight | Qt::AlignVCenter, fontMetrics().elidedText(text_, Qt::ElideRight, text_rect.width()));  // NOLINT(bugprone-suspicious-enum-usage)
+
+}
+
+void MultiLoadingIndicator::resizeEvent(QResizeEvent *e) {
+
+  QWidget::resizeEvent(e);
+  PositionSpinner();
+
+}
+
+void MultiLoadingIndicator::PositionSpinner() {
+
+  const QSize spinner_size = spinner_->sizeHint();
+  const int available_width = qMax(0, width() - kHorizontalPadding * 2 - spinner_size.width() - kSpacing);
+  const QString displayed_text = fontMetrics().elidedText(text_, Qt::ElideRight, available_width);
+  const int text_width = fontMetrics().horizontalAdvance(displayed_text);
+  spinner_->setGeometry(qMax(kHorizontalPadding, width() - kHorizontalPadding - text_width - kSpacing - spinner_size.width()),
+                        (height() - spinner_size.height()) / 2, spinner_size.width(), spinner_size.height());
 
 }

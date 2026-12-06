@@ -239,6 +239,21 @@ class CollectionModelTest : public ::testing::Test {
     return nullptr;
   }
 
+  static QList<int> SongIds(const SongList &songs) {
+    QList<int> ids;
+    for (const Song &song : songs) ids << song.id();
+    return ids;
+  }
+
+  // Change the real model grouping before adding test songs; the reset loads an empty database asynchronously.
+  bool SetAlbumGrouping(const CollectionModel::Grouping &grouping, const bool separate_by_grouping = false) {
+    QSignalSpy resets(model_.get(), &CollectionModel::modelReset);
+    model_->SetGroupBy(grouping, separate_by_grouping);
+    if (!WaitForResets(&resets, 2)) return false;
+    Drain();
+    return true;
+  }
+
   // Pump the event loop until the model's update timer has been continuously idle for a stretch.
   // The idle window must outlast the gap a Reset's async SQL reload leaves before it re-arms the timer, or we'd stop mid-reload.
   void Drain(const int max_ms = 60000) {
@@ -269,6 +284,230 @@ class CollectionModelTest : public ::testing::Test {
 
 TEST_F(CollectionModelTest, Initialization) {
   EXPECT_EQ(0, model_->rowCount(QModelIndex()));
+}
+
+TEST_F(CollectionModelTest, AlbumSongsIncludeAllDiscsInStableTrackOrder) {
+
+  SongList songs;
+  for (const int id : {9, 4, 7, 8, 3}) {
+    Song song = MakeSongWithId(id, u"Artist"_s, u"Album"_s);
+    song.set_disc(id == 9 ? 2 : 1);
+    song.set_track(id == 4 ? 2 : 1);
+    // Equal track numbers use the URL, then the database ID, rather than the insertion order.
+    song.set_url(QUrl::fromLocalFile(id == 3 || id == 8 ? u"/music/a.flac"_s : u"/music/z.flac"_s));
+    songs << song;
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+
+  const QModelIndex first_disc = model_->IndexOfSong(7).parent();
+  const QModelIndex second_disc = model_->IndexOfSong(9).parent();
+  ASSERT_TRUE(first_disc.isValid());
+  ASSERT_TRUE(second_disc.isValid());
+  ASSERT_NE(first_disc, second_disc);
+  const QList<int> expected = {3, 8, 7, 4, 9};
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(first_disc)));
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(second_disc)));
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(model_->IndexOfSong(4))));
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsIgnoreSearchAndRatingFilters) {
+
+  Song matching = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  matching.set_title(u"Matching title"_s);
+  matching.set_rating(1.0F);
+  matching.set_track(1);
+  Song hidden = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  hidden.set_title(u"Hidden title"_s);
+  hidden.set_rating(0.1F);
+  hidden.set_track(2);
+  model_->AddReAddOrUpdate(SongList() << matching << hidden);
+  Drain();
+  collection_filter_->SetFilterString(u"matching"_s);
+  collection_filter_->SetFilterMinRating(0.8F);
+  ASSERT_EQ(QList<int>({1}), SongIds(VisibleSongs()));
+
+  const QModelIndex song_index = model_->IndexOfSong(1);
+  const QModelIndex album_index = song_index.parent();
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(album_index)));
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(song_index)));
+  // The API accepts source-model indexes, never indexes from its proxy.
+  EXPECT_TRUE(model_->AlbumSongs(collection_filter_->mapFromSource(album_index)).isEmpty());
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsHonorDirectoryScopeIncludingTheSeed) {
+
+  Song outside = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  outside.set_directory_id(1);
+  outside.set_track(1);
+  Song inside = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  inside.set_directory_id(2);
+  inside.set_track(2);
+  Song second = MakeSongWithId(3, u"Artist"_s, u"Album"_s);
+  second.set_directory_id(2);
+  second.set_track(3);
+  model_->AddReAddOrUpdate(SongList() << outside << inside << second);
+  Drain();
+  const QModelIndex album_index = model_->IndexOfSong(1).parent();
+  ASSERT_TRUE(album_index.isValid());
+  // The first inserted descendant is outside this collection; the container itself has no metadata.
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 2);
+  EXPECT_EQ(QList<int>({2, 3}), SongIds(model_->AlbumSongs(album_index)));
+  EXPECT_TRUE(model_->AlbumSongs(model_->IndexOfSong(1)).isEmpty());
+  EXPECT_EQ(QList<int>({2, 3}), SongIds(model_->AlbumSongs(model_->IndexOfSong(2))));
+
+  collection_filter_->SetFilterDirectoryIds(QSet<int>());
+  EXPECT_TRUE(model_->AlbumSongs(album_index).isEmpty());
+  EXPECT_TRUE(model_->AlbumSongs(model_->IndexOfSong(2)).isEmpty());
+  collection_filter_->ClearFilterDirectoryIds();
+  EXPECT_EQ(QList<int>({1, 2, 3}), SongIds(model_->AlbumSongs(album_index)));
+
+  // Compilation albums retain the directory scope even when their tracks have different album artists.
+  outside.set_compilation(true);
+  inside.set_compilation(true);
+  second.set_compilation(true);
+  outside.set_albumartist(u"Outside collection"_s);
+  inside.set_albumartist(u"Selected collection"_s);
+  second.set_albumartist(u"Selected collection"_s);
+  model_->AddReAddOrUpdate(SongList() << outside << inside << second);
+  Drain();
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 2);
+  EXPECT_EQ(QList<int>({2, 3}), SongIds(model_->AlbumSongs(model_->IndexOfSong(1).parent())));
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsDistinguishAlbumArtistsAndReleaseIds) {
+
+  SongList songs;
+  for (int id = 1; id <= 7; ++id) {
+    Song song = MakeSongWithId(id, u"Track artist "_s + QString::number(id), u"Album"_s);
+    song.set_albumartist(u"Band"_s);
+    song.set_album_id(u"release"_s);
+    song.set_track(id);
+    if (id == 3) song.set_albumartist(u"Other band"_s);
+    if (id == 4) song.set_album_id(u"other release"_s);
+    if (id == 5) song.set_album_id(QString());
+    if (id == 6) song.set_album(u"Other album"_s);
+    if (id == 7) song.set_compilation(true);
+    songs << song;
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(model_->IndexOfSong(1))));
+  EXPECT_EQ(QList<int>({3}), SongIds(model_->AlbumSongs(model_->IndexOfSong(3))));
+  EXPECT_EQ(QList<int>({4}), SongIds(model_->AlbumSongs(model_->IndexOfSong(4))));
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsKeepCompilationTracksWithMixedOrMissingAlbumArtistsTogether) {
+
+  SongList songs;
+  for (int id = 1; id <= 5; ++id) {
+    Song song = MakeSongWithId(id, u"Artist "_s + QString::number(id), u"Compilation"_s);
+    song.set_compilation(id != 4);
+    song.set_disc(id == 2 ? 2 : 1);
+    song.set_track(1);
+    // The collection displays one compilation even when album-artist tags differ or are missing.
+    if (id == 2) song.set_albumartist(u"Various Artists"_s);
+    if (id == 3) song.set_albumartist(u"Another compilation artist"_s);
+    if (id == 5) song.set_album_id(u"other release"_s);
+    songs << song;
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  const QList<int> expected = {1, 3, 2};
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(model_->IndexOfSong(1).parent())));
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(model_->IndexOfSong(2))));
+  EXPECT_EQ(expected, SongIds(model_->AlbumSongs(model_->IndexOfSong(3))));
+  EXPECT_EQ(QList<int>({5}), SongIds(model_->AlbumSongs(model_->IndexOfSong(5))));
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsRespectOptionalGroupingSeparation) {
+
+  const CollectionModel::Grouping grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::AlbumDisc);
+  for (const bool separate : {false, true}) {
+    SCOPED_TRACE(separate);
+    ASSERT_TRUE(SetAlbumGrouping(grouping, separate));
+    Song first = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+    first.set_grouping(u"Original"_s);
+    first.set_track(1);
+    Song other = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+    other.set_grouping(u"Remaster"_s);
+    other.set_track(2);
+    model_->AddReAddOrUpdate(SongList() << first << other);
+    Drain();
+    EXPECT_EQ(separate ? QList<int>({1}) : QList<int>({1, 2}), SongIds(model_->AlbumSongs(model_->IndexOfSong(1))));
+  }
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsRespectTheActiveYearGrouping) {
+
+  using GroupBy = CollectionModel::GroupBy;
+  for (const GroupBy group : {GroupBy::AlbumDisc, GroupBy::Year, GroupBy::YearAlbum, GroupBy::YearAlbumDisc,
+                             GroupBy::OriginalYear, GroupBy::OriginalYearAlbum, GroupBy::OriginalYearAlbumDisc}) {
+    SCOPED_TRACE(static_cast<int>(group));
+    const bool separate_year = group == GroupBy::Year || group == GroupBy::YearAlbum || group == GroupBy::YearAlbumDisc;
+    const bool separate_original_year = group == GroupBy::OriginalYear || group == GroupBy::OriginalYearAlbum || group == GroupBy::OriginalYearAlbumDisc;
+    const CollectionModel::Grouping grouping = group == GroupBy::Year || group == GroupBy::OriginalYear
+        ? CollectionModel::Grouping(group, GroupBy::AlbumDisc)
+        : CollectionModel::Grouping(GroupBy::AlbumArtist, group);
+    ASSERT_TRUE(SetAlbumGrouping(grouping));
+    SongList songs;
+    for (int id = 1; id <= 4; ++id) {
+      Song song = MakeSongWithId(id, u"Artist"_s, u"Album"_s);
+      song.set_year(id == 2 ? 2001 : id == 4 ? 1980 : 2000);
+      // A missing original year falls back to the release year, like the collection grouping does.
+      song.set_originalyear(id == 3 ? 1990 : id == 4 ? -1 : 1980);
+      song.set_track(id);
+      songs << song;
+    }
+    model_->AddReAddOrUpdate(songs);
+    Drain();
+    const QList<int> expected = separate_year ? QList<int>({1, 3}) : separate_original_year ? QList<int>({1, 2, 4}) : QList<int>({1, 2, 3, 4});
+    EXPECT_EQ(expected, SongIds(model_->AlbumSongs(model_->IndexOfSong(1).parent())));
+  }
+
+}
+
+TEST_F(CollectionModelTest, AlbumSongsAcceptAlbumDescendantsButRejectNonAlbumSelections) {
+
+  using GroupBy = CollectionModel::GroupBy;
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(GroupBy::AlbumArtist, GroupBy::Album, GroupBy::Disc)));
+  Song first = MakeSongWithId(1, u"Artist"_s, u"Album"_s);
+  first.set_disc(1);
+  Song second = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  second.set_disc(2);
+  model_->AddReAddOrUpdate(SongList() << first << second);
+  Drain();
+  const QModelIndex disc_index = model_->IndexOfSong(1).parent();
+  const QModelIndex album_index = disc_index.parent();
+  const QModelIndex artist_index = album_index.parent();
+  ASSERT_TRUE(artist_index.isValid());
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(disc_index)));
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(album_index)));
+  EXPECT_TRUE(model_->AlbumSongs(artist_index).isEmpty());
+  EXPECT_TRUE(model_->AlbumSongs(QModelIndex()).isEmpty());
+  bool found_divider = false;
+  for (int row = 0; row < model_->rowCount(QModelIndex()); ++row) {
+    const QModelIndex idx = model_->index(row, 0);
+    if (idx.data(CollectionModel::Role_IsDivider).toBool()) {
+      found_divider = true;
+      EXPECT_TRUE(model_->AlbumSongs(idx).isEmpty());
+    }
+  }
+  EXPECT_TRUE(found_divider);
+
+  // A song can still identify its album when the collection has no album containers.
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(GroupBy::Artist)));
+  model_->AddReAddOrUpdate(SongList() << first << second);
+  Drain();
+  EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(model_->IndexOfSong(1))));
+  EXPECT_TRUE(model_->AlbumSongs(model_->IndexOfSong(1).parent()).isEmpty());
+
 }
 
 TEST_F(CollectionModelTest, WithInitialArtists) {

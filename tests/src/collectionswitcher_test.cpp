@@ -29,12 +29,19 @@
 #include <QSignalSpy>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QPalette>
+#include <QImage>
+#include <QHBoxLayout>
+#include <QFrame>
 #include <cmath>
 
 #include "core/settings.h"
+#include "core/stylesheetloader.h"
+#include "core/themetokens.h"
 #include "constants/collectionsettings.h"
 #include "collection/collectionlist.h"
 #include "collection/collectionswitcher.h"
+#include "widgets/headerdropdown.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -173,6 +180,69 @@ TEST_F(CollectionSwitcherTest, BoxIsHalfAgainAsWideAsItsName) {
   title_font.setWeight(QFont::DemiBold);
   const qreal content_width = 8 + std::ceil(QFontMetricsF(title_font).horizontalAdvance(u"FLAC (Classical music)"_s)) + 4 + 16 + 8;
   EXPECT_EQ(static_cast<int>(std::ceil(content_width * 1.5)), switcher.sizeHint().width());
+
+}
+
+TEST_F(CollectionSwitcherTest, SharedHeaderDropdownKeepsCollectionSizingAndLiteralText) {
+
+  CollectionList::Save(CollectionList::ItemList() << MakeItem(1, u"Books & Talks"_s, {}));
+  CollectionList collection_list;
+  CollectionSwitcher collection;
+  collection.SetCollectionList(&collection_list);
+  HeaderDropdown header;
+  header.SetLabel(u"Books & Talks"_s);
+  EXPECT_EQ(collection.text(), header.text());
+  EXPECT_EQ(collection.sizeHint(), header.sizeHint());
+  EXPECT_EQ(collection.minimumSizeHint(), header.minimumSizeHint());
+  header.SetWidthLabels({ u"Playlist Mode"_s, u"Album Mode"_s });
+  header.SetLabel(u"Playlist Mode"_s);
+  const QSize playlist_size = header.sizeHint();
+  header.SetLabel(u"Album Mode"_s);
+  EXPECT_EQ(playlist_size, header.sizeHint());
+
+}
+
+TEST_F(CollectionSwitcherTest, PlaylistHeaderDropdownUsesWindowTextWhenListsHaveTheOppositePalette) {
+
+  // Apply the stylesheet to a host, as MainWindow does. Loading it directly on
+  // the styled header makes its palette-change filter observe its own CSS polish.
+  QWidget window;
+  QPalette palette = window.palette();
+  palette.setColor(QPalette::Window, Qt::white);
+  palette.setColor(QPalette::WindowText, Qt::black);
+  palette.setColor(QPalette::Base, Qt::black);
+  palette.setColor(QPalette::Text, Qt::white);
+  window.setPalette(palette);
+  QFrame *header = new QFrame(&window);
+  header->setObjectName(u"playlist_header"_s);
+  QHBoxLayout *window_layout = new QHBoxLayout(&window);
+  window_layout->setContentsMargins(0, 0, 0, 0);
+  window_layout->addWidget(header);
+  HeaderDropdown *dropdown = new HeaderDropdown(header);
+  dropdown->SetLabel(u"Playlist Mode"_s);
+  QHBoxLayout *layout = new QHBoxLayout(header);
+  layout->setContentsMargins(8, 4, 8, 4);
+  layout->addWidget(dropdown);
+  StyleSheetLoader stylesheet;
+  stylesheet.SetStyleSheet(&window, u":/style/strawberry.css"_s);
+  window.resize(window.sizeHint());
+  window.ensurePolished();
+  window_layout->activate();
+  layout->activate();
+  QImage image(header->size(), QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::magenta);
+  header->render(&image);
+  // The actual header stylesheet uses Window, not the black list Base.
+  const QColor background = image.pixelColor(1, 1);
+  EXPECT_EQ(QColor(Qt::white), background);
+  int readable_text_pixels = 0;
+  const QRect text_area = dropdown->geometry().adjusted(8, 4, -28, -4);
+  for (int y = text_area.top(); y <= text_area.bottom(); ++y) {
+    for (int x = text_area.left(); x <= text_area.right(); ++x) {
+      if (ThemeTokens::ContrastRatio(image.pixelColor(x, y), background) >= 4.5F) ++readable_text_pixels;
+    }
+  }
+  EXPECT_GT(readable_text_pixels, 10);
 
 }
 

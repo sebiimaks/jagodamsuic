@@ -19,47 +19,19 @@
 
 #include "config.h"
 
-#include <algorithm>
-#include <cmath>
-
-#include <QApplication>
-#include <QToolButton>
-#include <QStyle>
 #include <QMenu>
 #include <QAction>
 #include <QActionGroup>
 #include <QList>
-#include <QChar>
-#include <QFont>
-#include <QFontMetrics>
-#include <QFontMetricsF>
-#include <QPainter>
-#include <QPen>
-#include <QRect>
-#include <QRectF>
-#include <QSize>
 #include <QString>
 #include <QVariant>
-#include <QPaintEvent>
-#include <QEvent>
 
-#include "core/appearance.h"
-#include "core/themetokens.h"
-#include "core/symboliciconengine.h"
 #include "collectionlist.h"
 #include "collectionswitcher.h"
 
 using namespace Qt::Literals::StringLiterals;
 
 namespace {
-
-constexpr int kHeight = 32;
-constexpr int kPadding = 8;
-constexpr int kSpacing = 4;
-constexpr int kChevronSize = 16;
-constexpr qreal kRadius = 8.0;
-// The box is half again as wide as the name with the chevron, so it reads as a dropdown and a name has room.
-constexpr qreal kWidthFactor = 1.5;
 
 // Buttons and menus would make a shortcut of a letter after an &, a name is shown as it is.
 QString EscapeAmpersands(QString text) {
@@ -68,19 +40,10 @@ QString EscapeAmpersands(QString text) {
 
 }
 
-// The name is shown like the title in the header of the drawer.
-QFont TitleFont(const QFont &font) {
-
-  QFont title_font = font;
-  title_font.setWeight(QFont::DemiBold);
-  return title_font;
-
-}
-
 }  // namespace
 
 CollectionSwitcher::CollectionSwitcher(QWidget *parent)
-    : QToolButton(parent),
+    : HeaderDropdown(parent),
       collection_list_(nullptr),
       menu_(new QMenu(this)),
       collection_actions_(new QActionGroup(this)),
@@ -88,13 +51,6 @@ CollectionSwitcher::CollectionSwitcher(QWidget *parent)
       action_manage_collections_(new QAction(tr("Manage collections..."), this)) {
 
   setObjectName(u"collection_switcher"_s);
-  // The font of the title it replaces, tool buttons have a smaller font on some platforms.
-  setFont(QApplication::font("QLabel"));
-  setAttribute(Qt::WA_Hover);
-  setAutoRaise(true);
-  setPopupMode(QToolButton::InstantPopup);
-  setToolButtonStyle(Qt::ToolButtonTextOnly);
-  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   setToolTip(tr("Choose the collection to show"));
   setMenu(menu_);
 
@@ -167,7 +123,7 @@ void CollectionSwitcher::UpdateCurrent() {
   }
 
   const QString name = CurrentName();
-  setText(EscapeAmpersands(name));
+  SetLabel(name);
   setAccessibleName(name.isEmpty() ? tr("Collection") : tr("Collection: %1").arg(name));
 
   updateGeometry();
@@ -188,74 +144,5 @@ void CollectionSwitcher::CollectionActionTriggered(QAction *action) {
 QString CollectionSwitcher::CurrentName() const {
 
   return collection_list_ ? collection_list_->name(collection_list_->current_id()) : QString();
-
-}
-
-QSize CollectionSwitcher::sizeHint() const {
-
-  const QFontMetricsF metrics(TitleFont(font()));
-  const qreal content_width = kPadding + std::ceil(metrics.horizontalAdvance(CurrentName())) + kSpacing + kChevronSize + kPadding;
-  return QSize(static_cast<int>(std::ceil(content_width * kWidthFactor)), std::max(kHeight, static_cast<int>(std::ceil(metrics.height())) + kPadding));
-
-}
-
-QSize CollectionSwitcher::minimumSizeHint() const {
-
-  // A long name is elided.
-  const QFontMetrics metrics(TitleFont(font()));
-  return QSize(kPadding + metrics.horizontalAdvance(QChar(0x2026)) + kSpacing + kChevronSize + kPadding, std::max(kHeight, metrics.height() + kPadding));
-
-}
-
-void CollectionSwitcher::paintEvent(QPaintEvent *e) {
-
-  Q_UNUSED(e)
-
-  QPainter p(this);
-  p.setRenderHint(QPainter::Antialiasing);
-
-  const ThemeTokens tokens = ThemeTokens::FromPalette(palette(), Appearance::AccentColor());
-
-  p.setPen(Qt::NoPen);
-  if (isDown() || menu_->isVisible()) {
-    p.setBrush(tokens.press);
-    p.drawRoundedRect(QRectF(rect()), kRadius, kRadius);
-  }
-  else if (underMouse() && isEnabled()) {
-    p.setBrush(tokens.hover);
-    p.drawRoundedRect(QRectF(rect()), kRadius, kRadius);
-  }
-
-  // The name is at the start of the box and the chevron at its end.
-  // The width of the name is compared in fractional pixels, so a name which just fits isn't elided.
-  const QFont title_font = TitleFont(font());
-  const QFontMetricsF metrics(title_font);
-  const QString name = CurrentName();
-  const int text_width = std::max(0, width() - kPadding - kSpacing - kChevronSize - kPadding);
-  const QString text = metrics.horizontalAdvance(name) <= text_width ? name : metrics.elidedText(name, Qt::ElideRight, text_width);
-  const QRect text_rect = QStyle::visualRect(layoutDirection(), rect(), QRect(kPadding, 0, text_width, height()));
-  const QRect chevron_rect = QStyle::visualRect(layoutDirection(), rect(), QRect(width() - kPadding - kChevronSize, (height() - kChevronSize) / 2, kChevronSize, kChevronSize));
-
-  p.setFont(title_font);
-  p.setPen(isEnabled() ? tokens.text : tokens.text_muted);
-  p.drawText(text_rect, Qt::AlignLeft | Qt::AlignVCenter, text);
-  SymbolicIconEngine::Draw(&p, u"symbolic-chevron-down"_s, QRectF(chevron_rect), isEnabled() ? tokens.text_secondary : tokens.text_muted);
-
-  // Only the keyboard focuses the button, like the buttons of the rail.
-  if (hasFocus()) {
-    p.setPen(QPen(tokens.accent, 2.0));
-    p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), kRadius - 1.0, kRadius - 1.0);
-  }
-
-}
-
-void CollectionSwitcher::changeEvent(QEvent *e) {
-
-  QToolButton::changeEvent(e);
-
-  if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange) {
-    updateGeometry();
-  }
 
 }

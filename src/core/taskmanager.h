@@ -43,6 +43,8 @@ class TaskManager : public QObject {
     QString name;
     quint64 progress;
     quint64 progress_max;
+    // Shown instead of the percentage, like the folder a collection scan has got to.
+    QString progress_text;
     bool blocks_collection_scans;
   };
 
@@ -65,6 +67,7 @@ class TaskManager : public QObject {
   int StartTask(const QString &name);
   void SetTaskBlocksCollectionScans(const int id);
   void SetTaskProgress(const int id, const quint64 progress, const quint64 max = 0);
+  void SetTaskProgress(const int id, const quint64 progress, const quint64 max, const QString &progress_text);
   void IncreaseTaskProgress(const int id, const quint64 progress, const quint64 max = 0);
   void SetTaskFinished(const int id);
   quint64 GetTaskProgress(const int id);

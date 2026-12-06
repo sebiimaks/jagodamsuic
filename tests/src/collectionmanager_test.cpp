@@ -37,6 +37,8 @@
 #include <QSet>
 #include <QElapsedTimer>
 #include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTest>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -149,6 +151,98 @@ class CollectionManagerTest : public ::testing::Test {
 
   }
 };
+
+TEST_F(CollectionManagerTest, ManualScansAcknowledgeQueuedAndEmptyCollectionResults) {
+
+  QSignalSpy status(collection_manager_, &CollectionManager::ScanStatusChanged);
+  collection_manager_->FullScan();
+  collection_manager_->IncrementalScan();
+  ASSERT_EQ(2, status.count());
+  EXPECT_EQ(0, status.at(0).at(1).toInt());
+  EXPECT_EQ(0, status.at(1).at(1).toInt());
+  // Each request says when it starts, then when it's done, in that order, the first one also says that the second one is waiting.
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 6; }, 5000));
+  EXPECT_EQ(0, status.at(2).at(1).toInt());
+  EXPECT_TRUE(status.at(2).first().toString().contains(u"1 more"_s));
+  EXPECT_EQ(0, status.at(3).at(1).toInt());
+  EXPECT_FALSE(status.at(3).first().toString().isEmpty());
+  EXPECT_EQ(0, status.at(4).at(1).toInt());
+  EXPECT_TRUE(status.at(4).first().toString().isEmpty());
+  EXPECT_GT(status.at(5).at(1).toInt(), 0);
+  EXPECT_FALSE(status.last().first().toString().isEmpty());
+
+  status.clear();
+  collection_manager_->Rescan(SongList());
+  ASSERT_EQ(1, status.count());
+  EXPECT_GT(status.first().at(1).toInt(), 0);
+  EXPECT_TRUE(status.first().first().toString().contains(u"selected"_s));
+
+}
+
+TEST_F(CollectionManagerTest, FullRescanReportsCompletionAfterChangedFlacTagsAreStored) {
+
+  Settings settings;
+  settings.beginGroup(CollectionSettings::kSettingsGroup);
+  const QVariant old_monitor = settings.value(CollectionSettings::kMonitor);
+  settings.setValue(CollectionSettings::kMonitor, false);
+  const auto restore_settings = qScopeGuard([&settings, old_monitor]() {
+    if (old_monitor.isValid()) settings.setValue(CollectionSettings::kMonitor, old_monitor);
+    else settings.remove(CollectionSettings::kMonitor);
+  });
+  collection_manager_->ReloadSettings();
+
+  // Collection scanning rejects tmpfs, which can back the system temporary directory on Linux.
+  QTemporaryDir scan_dir(QDir::currentPath() + u"/collection-manager-rescan-XXXXXX"_s);
+  ASSERT_TRUE(scan_dir.isValid());
+  const QString directory = scan_dir.filePath(u"collection"_s);
+  const QString filename = directory + u"/external-tags.flac"_s;
+  ASSERT_TRUE(QDir().mkpath(directory));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  ASSERT_TRUE(QFile::setPermissions(filename, QFile::ReadOwner | QFile::WriteOwner));
+  const QUrl url = QUrl::fromLocalFile(filename);
+  SharedPtr<CollectionBackend> backend = collection_manager_->backend();
+  backend->AddDirectory(directory);
+  ASSERT_TRUE(QTest::qWaitFor([&backend, &url]() { return !backend->GetSongsByUrl(url).isEmpty(); }, 5000));
+  // Wait until the watcher finished the initial scan before simulating the external editor.
+  WatcherRescanPaused();
+  Song changed = backend->GetSongsByUrl(url).first();
+  const int id = changed.id();
+  changed.set_title(u"External title"_s);
+  changed.set_artist(u"External artist"_s);
+  changed.set_album(u"External album"_s);
+  changed.set_albumartist(u"External album artist"_s);
+  changed.set_track(7);
+  ASSERT_TRUE(tagger_client_->WriteFileBlocking(filename, changed).success());
+  EXPECT_NE(changed.title(), backend->GetSongsByUrl(url).first().title());
+
+  QSignalSpy status(collection_manager_, &CollectionManager::ScanStatusChanged);
+  bool persisted_before_completion = false;
+  const QMetaObject::Connection connection = QObject::connect(collection_manager_, &CollectionManager::ScanStatusChanged,
+                                                             collection_manager_, [&backend, &url, &persisted_before_completion](const QString &, const int timeout_ms) {
+    if (timeout_ms == 0) return;
+    const SongList songs = backend->GetSongsByUrl(url);
+    persisted_before_completion = songs.count() == 1 && songs.first().title() == u"External title"_s;
+  });
+  const auto disconnect = qScopeGuard([connection]() { QObject::disconnect(connection); });
+  collection_manager_->FullScan();
+  ASSERT_EQ(1, status.count());
+  // The completion is the status with a timeout, the scan says when it starts before it.
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return !status.isEmpty() && status.last().at(1).toInt() > 0; }, 5000));
+  EXPECT_TRUE(persisted_before_completion);
+  const Song saved = backend->GetSongsByUrl(url).first();
+  EXPECT_EQ(id, saved.id());
+  EXPECT_EQ(changed.title(), saved.title());
+  EXPECT_EQ(changed.artist(), saved.artist());
+  EXPECT_EQ(changed.album(), saved.album());
+  EXPECT_EQ(changed.albumartist(), saved.albumartist());
+  EXPECT_EQ(7, saved.track());
+  CollectionModel *model = collection_manager_->model();
+  ASSERT_TRUE(QTest::qWaitFor([model, id]() {
+    const QModelIndex index = model->IndexOfSong(id);
+    return index.isValid() && index.data(Qt::DisplayRole).toString().contains(u"External title"_s);
+  }, 5000));
+
+}
 
 TEST_F(CollectionManagerTest, ExitSavesDeferredPlaycountAndRating) {
 

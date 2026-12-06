@@ -30,6 +30,8 @@
 #include "includes/shared_ptr.h"
 
 class QPaintEvent;
+class QResizeEvent;
+class QTimer;
 
 class BusyIndicator;
 class TaskManager;
@@ -41,23 +43,35 @@ class MultiLoadingIndicator : public QWidget {
   explicit MultiLoadingIndicator(QWidget *parent = nullptr);
 
   void SetTaskManager(SharedPtr<TaskManager> task_manager);
+  // A zero timeout keeps the message until it is replaced or cleared, it's shown after the running tasks.
+  // A timed message waits for the running tasks, and expires only after it can be shown.
+  void ShowMessage(const QString &message, const int timeout_ms = 5000);
+  bool has_status() const { return has_status_; }
 
   QSize sizeHint() const override;
 
  Q_SIGNALS:
   void TaskCountChange(const int tasks);
+  void StatusChanged(const bool has_status);
 
  protected:
   void paintEvent(QPaintEvent *e) override;
+  void resizeEvent(QResizeEvent *e) override;
 
  private Q_SLOTS:
   void UpdateText();
 
  private:
+  void PositionSpinner();
+
   SharedPtr<TaskManager> task_manager_;
 
   BusyIndicator *spinner_;
+  QTimer *message_timer_;
   qint64 task_count_;
+  bool has_status_;
+  int message_timeout_ms_;
+  QString message_;
   QString text_;
 };
 

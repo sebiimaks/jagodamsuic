@@ -156,6 +156,13 @@ void CollectionManager::Init() {
   QObject::connect(watcher_, &CollectionWatcher::SubdirsDeleted, &*backend_, &CollectionBackend::DeleteSubdirs);
   QObject::connect(watcher_, &CollectionWatcher::CompilationsNeedUpdating, &*backend_, &CollectionBackend::CompilationsNeedUpdating);
   QObject::connect(watcher_, &CollectionWatcher::UpdateLastSeen, &*backend_, &CollectionBackend::UpdateLastSeen);
+  // Deliver completion through the same database queue as the scan's changes.
+  // Otherwise a fast scan can report completion while the old tags are still stored and displayed.
+  // The start goes the same way, so it's received after the result of the scan before it.
+  QObject::connect(watcher_, &CollectionWatcher::ManualScanStarted, &*backend_, &CollectionBackend::ManualScanStarted, Qt::QueuedConnection);
+  QObject::connect(&*backend_, &CollectionBackend::ManualScanStarted, this, &CollectionManager::ManualScanStarted);
+  QObject::connect(watcher_, &CollectionWatcher::ManualScanFinished, &*backend_, &CollectionBackend::ManualScanFinished, Qt::QueuedConnection);
+  QObject::connect(&*backend_, &CollectionBackend::ManualScanFinished, this, &CollectionManager::ManualScanFinished);
 
   // This will start the watcher checking for updates
   backend_->LoadDirectoriesAsync();
@@ -254,9 +261,53 @@ void CollectionManager::LyricsSaveFinished() {
 
 }
 
-void CollectionManager::IncrementalScan() { watcher_->IncrementalScanAsync(); }
+quint64 CollectionManager::StartScanRequest(const QString &message) {
 
-void CollectionManager::FullScan() { watcher_->FullScanAsync(); }
+  if (!watcher_ || exiting_) {
+    Q_EMIT ScanStatusChanged(tr("The collection scanner is not available."), 8000);
+    return 0;
+  }
+  const quint64 request_id = next_scan_request_id_++;
+  pending_scans_.insert(request_id);
+  Q_EMIT ScanStatusChanged(message, 0);
+  return request_id;
+
+}
+
+void CollectionManager::ManualScanStarted(const quint64 request_id) {
+
+  if (!pending_scans_.contains(request_id)) return;
+
+  // The request isn't waiting anymore, the scan shows its progress, so the message only says how many requests are waiting after it.
+  const qsizetype waiting = pending_scans_.count() - 1;
+  Q_EMIT ScanStatusChanged(waiting > 0 ? tr("%n more collection scan request(s) queued.", nullptr, static_cast<int>(waiting)) : QString(), 0);
+
+}
+
+void CollectionManager::ManualScanFinished(const quint64 request_id, const QString &message) {
+
+  if (!pending_scans_.remove(request_id)) return;
+  QString status = message;
+  if (!pending_scans_.isEmpty()) {
+    status += QLatin1Char(' ') + tr("%n scan request(s) still pending.", nullptr, static_cast<int>(pending_scans_.count()));
+  }
+  Q_EMIT ScanStatusChanged(status, pending_scans_.isEmpty() ? 8000 : 0);
+
+}
+
+void CollectionManager::IncrementalScan() {
+
+  const quint64 request_id = StartScanRequest(tr("Collection update queued…"));
+  if (request_id) watcher_->IncrementalScanAsync(request_id);
+
+}
+
+void CollectionManager::FullScan() {
+
+  const quint64 request_id = StartScanRequest(tr("Full collection rescan queued…"));
+  if (request_id) watcher_->FullScanAsync(request_id);
+
+}
 
 void CollectionManager::StopScan() { watcher_->Stop(); }
 
@@ -264,7 +315,11 @@ void CollectionManager::Rescan(const SongList &songs) {
 
   qLog(Debug) << "Rescan" << songs.size() << "songs";
   if (!songs.isEmpty()) {
-    watcher_->RescanSongsAsync(songs);
+    const quint64 request_id = StartScanRequest(tr("Rescan of %n selected song(s) queued…", nullptr, static_cast<int>(songs.count())));
+    if (request_id) watcher_->RescanSongsAsync(songs, request_id);
+  }
+  else {
+    Q_EMIT ScanStatusChanged(tr("No collection songs were selected to rescan."), 8000);
   }
 
 }
