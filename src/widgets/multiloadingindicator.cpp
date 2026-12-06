@@ -30,6 +30,7 @@
 #include <QRect>
 #include <QSizePolicy>
 #include <QPaintEvent>
+#include <QResizeEvent>
 #include <QTimer>
 
 #include "includes/shared_ptr.h"
@@ -54,9 +55,8 @@ MultiLoadingIndicator::MultiLoadingIndicator(QWidget *parent)
       has_status_(false),
       message_timeout_ms_(0) {
 
-  spinner_->move(kHorizontalPadding, kVerticalPadding);
   spinner_->hide();
-  setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
   message_timer_->setSingleShot(true);
   QObject::connect(message_timer_, &QTimer::timeout, this, [this]() { ShowMessage(QString(), 0); });
 
@@ -139,6 +139,7 @@ void MultiLoadingIndicator::UpdateText() {
     Q_EMIT StatusChanged(has_status_);
   }
 
+  PositionSpinner();
   update();
   updateGeometry();
 
@@ -156,6 +157,24 @@ void MultiLoadingIndicator::paintEvent(QPaintEvent *e) {
       kHorizontalPadding + spinner_width, kVerticalPadding,
       width() - kHorizontalPadding * 2 - spinner_width,
       height() - kVerticalPadding * 2);
-  p.drawText(text_rect, Qt::TextSingleLine | Qt::AlignLeft, fontMetrics().elidedText(text_, Qt::ElideRight, text_rect.width()));  // NOLINT(bugprone-suspicious-enum-usage)
+  p.drawText(text_rect, Qt::TextSingleLine | Qt::AlignRight | Qt::AlignVCenter, fontMetrics().elidedText(text_, Qt::ElideRight, text_rect.width()));  // NOLINT(bugprone-suspicious-enum-usage)
+
+}
+
+void MultiLoadingIndicator::resizeEvent(QResizeEvent *e) {
+
+  QWidget::resizeEvent(e);
+  PositionSpinner();
+
+}
+
+void MultiLoadingIndicator::PositionSpinner() {
+
+  const QSize spinner_size = spinner_->sizeHint();
+  const int available_width = qMax(0, width() - kHorizontalPadding * 2 - spinner_size.width() - kSpacing);
+  const QString displayed_text = fontMetrics().elidedText(text_, Qt::ElideRight, available_width);
+  const int text_width = fontMetrics().horizontalAdvance(displayed_text);
+  spinner_->setGeometry(qMax(kHorizontalPadding, width() - kHorizontalPadding - text_width - kSpacing - spinner_size.width()),
+                        (height() - spinner_size.height()) / 2, spinner_size.width(), spinner_size.height());
 
 }

@@ -30,6 +30,7 @@
 #include "includes/shared_ptr.h"
 
 class QPaintEvent;
+class QResizeEvent;
 class QTimer;
 
 class BusyIndicator;
@@ -55,11 +56,14 @@ class MultiLoadingIndicator : public QWidget {
 
  protected:
   void paintEvent(QPaintEvent *e) override;
+  void resizeEvent(QResizeEvent *e) override;
 
  private Q_SLOTS:
   void UpdateText();
 
  private:
+  void PositionSpinner();
+
   SharedPtr<TaskManager> task_manager_;
 
   BusyIndicator *spinner_;

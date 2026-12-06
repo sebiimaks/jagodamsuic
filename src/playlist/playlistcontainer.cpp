@@ -549,7 +549,7 @@ void PlaylistContainer::Save() {
 
 void PlaylistContainer::AddHeaderWidget(QWidget *widget) {
 
-  ui_->layout_header->insertWidget(ui_->layout_header->indexOf(ui_->toolbar), widget);
+  ui_->layout_header->insertWidget(ui_->layout_header->indexOf(ui_->toolbar), widget, 0, Qt::AlignRight | Qt::AlignVCenter);
 
 }
 
