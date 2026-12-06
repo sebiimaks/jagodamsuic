@@ -194,10 +194,10 @@ TEST_F(CollectionSwitcherTest, SharedHeaderDropdownKeepsCollectionSizingAndLiter
   EXPECT_EQ(collection.text(), header.text());
   EXPECT_EQ(collection.sizeHint(), header.sizeHint());
   EXPECT_EQ(collection.minimumSizeHint(), header.minimumSizeHint());
-  header.SetWidthLabels({ u"Playlists"_s, u"Album"_s });
-  header.SetLabel(u"Playlists"_s);
+  header.SetWidthLabels({ u"Playlist Mode"_s, u"Album Mode"_s });
+  header.SetLabel(u"Playlist Mode"_s);
   const QSize playlist_size = header.sizeHint();
-  header.SetLabel(u"Album"_s);
+  header.SetLabel(u"Album Mode"_s);
   EXPECT_EQ(playlist_size, header.sizeHint());
 
 }
@@ -219,7 +219,7 @@ TEST_F(CollectionSwitcherTest, PlaylistHeaderDropdownUsesWindowTextWhenListsHave
   window_layout->setContentsMargins(0, 0, 0, 0);
   window_layout->addWidget(header);
   HeaderDropdown *dropdown = new HeaderDropdown(header);
-  dropdown->SetLabel(u"Playlists"_s);
+  dropdown->SetLabel(u"Playlist Mode"_s);
   QHBoxLayout *layout = new QHBoxLayout(header);
   layout->setContentsMargins(8, 4, 8, 4);
   layout->addWidget(dropdown);

@@ -157,6 +157,7 @@ class PlaylistManager : public PlaylistManagerInterface {
 
  Q_SIGNALS:
   void PendingPlaylistsSaved();
+  void StatusMessage(const QString &message, int timeout);
 
  private Q_SLOTS:
   void OneOfPlaylistsChanged();

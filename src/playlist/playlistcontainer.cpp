@@ -109,8 +109,8 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
   QMenu *mode_menu = new QMenu(ui_->view_mode_button);
   QActionGroup *mode_actions = new QActionGroup(mode_menu);
   mode_actions->setExclusive(true);
-  playlists_mode_action_ = mode_menu->addAction(tr("Playlists"));
-  album_mode_action_ = mode_menu->addAction(tr("Album"));
+  playlists_mode_action_ = mode_menu->addAction(tr("Playlist Mode"));
+  album_mode_action_ = mode_menu->addAction(tr("Album Mode"));
   for (QAction *action : { playlists_mode_action_, album_mode_action_ }) {
     action->setCheckable(true);
     mode_actions->addAction(action);
@@ -118,7 +118,7 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
   QObject::connect(playlists_mode_action_, &QAction::triggered, this, [this]() { SetViewMode(ViewMode::Playlists); });
   QObject::connect(album_mode_action_, &QAction::triggered, this, [this]() { SetViewMode(ViewMode::Album); });
   ui_->view_mode_button->setMenu(mode_menu);
-  ui_->view_mode_button->SetWidthLabels({ tr("Playlists"), tr("Album") });
+  ui_->view_mode_button->SetWidthLabels({ tr("Playlist Mode"), tr("Album Mode") });
   ui_->view_mode_button->setToolTip(tr("Choose the view to show"));
   UpdateModeControls();
 
@@ -200,8 +200,8 @@ void PlaylistContainer::UpdateModeControls() {
   const bool album = view_mode_ == ViewMode::Album;
   playlists_mode_action_->setChecked(!album);
   album_mode_action_->setChecked(album);
-  ui_->view_mode_button->SetLabel(album ? tr("Album") : tr("Playlists"));
-  ui_->view_mode_button->setAccessibleName(tr("View: %1").arg(album ? tr("Album") : tr("Playlists")));
+  ui_->view_mode_button->SetLabel(album ? tr("Album Mode") : tr("Playlist Mode"));
+  ui_->view_mode_button->setAccessibleName(tr("View: %1").arg(album ? tr("Album Mode") : tr("Playlist Mode")));
   ui_->tab_bar->setVisible(!album);
   ui_->create_new->setVisible(!album);
   ui_->menu_button->setVisible(!album);

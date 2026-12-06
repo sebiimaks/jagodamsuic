@@ -990,8 +990,11 @@ MainWindow::MainWindow(Application *app,
 
   // The summary of the playlist and the progress of running tasks are in the header of the playlist, next to the filter field.
   ui_->playlist->AddHeaderWidget(ui_->status_bar_stack);
-  ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::TaskCountChange, this, &MainWindow::TaskCountChanged);
+  QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::StatusChanged, this, [this]() { TaskCountChanged(0); });
+  QObject::connect(&*app_->collection(), &CollectionManager::ScanStatusChanged, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
+  QObject::connect(&*app_->playlist_manager(), &PlaylistManager::StatusMessage, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
+  TaskCountChanged(0);
 
   ui_->track_slider->Init();
 
@@ -2614,24 +2617,31 @@ void MainWindow::PlaylistStopAfter() {
 void MainWindow::RescanSongs() {
 
   SongList songs;
+  QList<int> local_rows;
+  Playlist *playlist = app_->playlist_manager()->current();
 
   const QModelIndexList proxy_indexes = ui_->playlist->view()->selectionModel()->selectedRows();
   for (const QModelIndex &proxy_index : proxy_indexes) {
-    const QModelIndex source_index = app_->playlist_manager()->current()->filter()->mapToSource(proxy_index);
+    const QModelIndex source_index = playlist->filter()->mapToSource(proxy_index);
     if (!source_index.isValid()) continue;
-    PlaylistItemPtr item = app_->playlist_manager()->current()->item_at(source_index.row());
+    PlaylistItemPtr item = playlist->item_at(source_index.row());
     if (!item) continue;
     if (item->IsLocalCollectionItem()) {
-      songs << item->EffectiveMetadata();
+      songs << item->OriginalMetadata();
     }
-    else if (item->EffectiveMetadata().source() == Song::Source::LocalFile) {
-      QPersistentModelIndex persistent_index = QPersistentModelIndex(source_index);
-      app_->playlist_manager()->current()->ReloadItem(persistent_index, item);
+    else if (item->OriginalMetadata().source() == Song::Source::LocalFile) {
+      local_rows << source_index.row();
     }
   }
 
   if (!songs.isEmpty()) {
     app_->collection()->Rescan(songs);
+  }
+  if (!local_rows.isEmpty()) {
+    playlist->RescanItems(local_rows);
+  }
+  if (songs.isEmpty() && local_rows.isEmpty()) {
+    ui_->multi_loading_indicator->ShowMessage(tr("No local tracks were selected to rescan."), 5000);
   }
 
 }
@@ -3291,7 +3301,9 @@ void MainWindow::OpenServiceSettingsDialog(const Song::Source source) {
 
 void MainWindow::TaskCountChanged(const int count) {
 
-  if (count == 0) {
+  Q_UNUSED(count)
+
+  if (!ui_->multi_loading_indicator->has_status()) {
     ui_->status_bar_stack->setCurrentWidget(ui_->playlist_summary_page);
   }
   else {

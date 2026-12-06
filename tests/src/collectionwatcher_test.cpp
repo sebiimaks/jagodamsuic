@@ -302,12 +302,304 @@ class CollectionWatcherTest : public ::testing::Test {
     QFile::setPermissions(filename, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser | QFile::WriteUser);
   }
 
+  void ConnectWatcherToBackend(CollectionWatcher *watcher) {
+    QObject::connect(watcher, &CollectionWatcher::NewOrUpdatedSongs, &*backend_, &CollectionBackend::AddOrUpdateScannedSongs);
+    QObject::connect(watcher, &CollectionWatcher::SongsMTimeUpdated, &*backend_, &CollectionBackend::UpdateMTimesOnly);
+    QObject::connect(watcher, &CollectionWatcher::SongsUnavailable, &*backend_, &CollectionBackend::MarkSongsUnavailable);
+    QObject::connect(watcher, &CollectionWatcher::SongsReadded, &*backend_, &CollectionBackend::MarkSongsUnavailable);
+    QObject::connect(watcher, &CollectionWatcher::SubdirsDiscovered, &*backend_, &CollectionBackend::AddOrUpdateSubdirs);
+    QObject::connect(watcher, &CollectionWatcher::SubdirsMTimeUpdated, &*backend_, &CollectionBackend::AddOrUpdateSubdirs);
+  }
+
+  // Writes tags directly to the fixture without sending the collection any notification, as an external tag editor would.
+  static void EditFlacTags(const Song &original) {
+    Song changed = original;
+    changed.set_title(u"External title"_s);
+    changed.set_artist(u"External artist"_s);
+    changed.set_albumartist(u"External album artist"_s);
+    changed.set_album(u"External album"_s);
+    TaggerTagLib external_tagger;
+    ASSERT_TRUE(external_tagger.WriteFile(original.url().toLocalFile(), changed, SaveTagsOption::Tags, SaveTagCoverData(), TagID3v2Version::Default).success());
+    Song reread;
+    ASSERT_TRUE(external_tagger.ReadFile(original.url().toLocalFile(), &reread).success());
+    ASSERT_EQ(changed.title(), reread.title());
+    ASSERT_EQ(changed.artist(), reread.artist());
+    ASSERT_EQ(changed.albumartist(), reread.albumartist());
+    ASSERT_EQ(changed.album(), reread.album());
+  }
+
+  void CheckForcedFlacRescan(const bool unavailable, const bool selected_song) {
+    QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+    ASSERT_TRUE(temp_dir.isValid());
+    const QString filename = temp_dir.filePath(u"01.flac"_s);
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+    MakeReadable(filename);
+    const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+    backend_->AddDirectory(temp_dir.path());
+    CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+    ConnectWatcherToBackend(&watcher);
+    CollectionDirectory dir;
+    dir.id = 1;
+    dir.path = temp_dir.path();
+    watcher.AddDirectory(dir, CollectionSubdirectoryList());
+    const SongList initial = backend_->GetAllSongs();
+    ASSERT_EQ(1, initial.count());
+    const Song original = initial.first();
+    ASSERT_NE(u"External title"_s, original.title());
+    if (unavailable) backend_->MarkSongsUnavailable(initial, true);
+
+    EditFlacTags(original);
+    ASSERT_FALSE(HasFatalFailure());
+    SetModificationTime(filename, QDateTime::fromSecsSinceEpoch(original.mtime()));
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(original.mtime(), QFileInfo(filename).lastModified().toSecsSinceEpoch());
+    ASSERT_EQ(original.title(), backend_->GetSongById(original.id()).title());
+
+    QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+    QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+    QString persisted_title_at_completion;
+    QObject::connect(&watcher, &CollectionWatcher::ManualScanFinished, &watcher, [this, &persisted_title_at_completion, original]() { persisted_title_at_completion = backend_->GetSongById(original.id()).title(); });
+    if (selected_song) watcher.RescanSongsAsync(initial, 41);
+    else watcher.FullScanAsync(41);
+    ASSERT_TRUE(finished.wait(10000));
+    ASSERT_EQ(1, finished.count());
+    EXPECT_EQ(41U, finished.first().at(0).toULongLong());
+    EXPECT_TRUE(finished.first().at(1).toString().contains(u"tag changes found for 1 tracks"_s));
+    EXPECT_EQ(u"External title"_s, persisted_title_at_completion);
+    ASSERT_EQ(1, changed.count());
+    const SongList notified = changed.first().at(0).value<SongList>();
+    ASSERT_EQ(1, notified.count());
+    EXPECT_EQ(original.id(), notified.first().id());
+    EXPECT_EQ(u"External title"_s, notified.first().title());
+
+    const Song stored = backend_->GetSongById(original.id());
+    EXPECT_EQ(u"External title"_s, stored.title());
+    EXPECT_EQ(u"External artist"_s, stored.artist());
+    EXPECT_EQ(u"External album artist"_s, stored.albumartist());
+    EXPECT_EQ(u"External album"_s, stored.album());
+    EXPECT_FALSE(stored.unavailable());
+    EXPECT_EQ(original.mtime(), stored.mtime());
+    EXPECT_EQ(1, backend_->GetAllSongs().count());
+  }
+
   QThread *tagger_client_thread_ = nullptr;
   SharedPtr<TaggerClient> tagger_client_;
   SharedPtr<TaskManager> task_manager_;
   SharedPtr<Database> database_;
   SharedPtr<CollectionBackend> backend_;
 };
+
+TEST_F(CollectionWatcherTest, FullScanReadsExternallyChangedFlacTagsWithPreservedMtime) {
+  CheckForcedFlacRescan(false, false);
+}
+
+TEST_F(CollectionWatcherTest, FullScanReadsReturningFlacTagsWithPreservedMtime) {
+  CheckForcedFlacRescan(true, false);
+}
+
+TEST_F(CollectionWatcherTest, SelectedRescanReadsReturningFlacTagsWithPreservedMtime) {
+  CheckForcedFlacRescan(true, true);
+}
+
+TEST_F(CollectionWatcherTest, ManualIncrementalScanChecksFilesWhenParentMtimeIsUnchanged) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  MakeReadable(filename);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  const SongList initial = backend_->GetAllSongs();
+  ASSERT_EQ(1, initial.count());
+  EditFlacTags(initial.first());
+  ASSERT_FALSE(HasFatalFailure());
+  SetModificationTime(filename, QDateTime::fromSecsSinceEpoch(initial.first().mtime() + 10));
+  ASSERT_FALSE(HasFatalFailure());
+  // Model an unchanged parent timestamp even on filesystems where the tag writer replaces the file.
+  CollectionSubdirectory subdir;
+  subdir.directory_id = dir.id;
+  subdir.path = dir.path;
+  subdir.mtime = QFileInfo(dir.path).lastModified().toSecsSinceEpoch();
+  backend_->AddOrUpdateSubdirs({subdir});
+
+  QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.IncrementalScanAsync(42);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(1, changed.count());
+  EXPECT_EQ(u"External title"_s, backend_->GetSongById(initial.first().id()).title());
+  EXPECT_EQ(42U, finished.first().at(0).toULongLong());
+  EXPECT_TRUE(finished.first().at(1).toString().contains(u"tag changes found for 1 tracks"_s));
+}
+
+TEST_F(CollectionWatcherTest, SelectedRescanRecreatesMissingSubdirectoryAndDeduplicatesParents) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"Album"_s));
+  const QString filename = temp_dir.filePath(u"Album/01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  MakeReadable(filename);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  const SongList initial = backend_->GetAllSongs();
+  ASSERT_EQ(1, initial.count());
+  CollectionSubdirectory missing;
+  missing.directory_id = dir.id;
+  missing.path = QFileInfo(filename).absolutePath();
+  backend_->DeleteSubdirs({missing});
+  ASSERT_EQ(1, backend_->SubdirsInDirectory(dir.id).count());
+  EditFlacTags(initial.first());
+  ASSERT_FALSE(HasFatalFailure());
+  SetModificationTime(filename, QDateTime::fromSecsSinceEpoch(initial.first().mtime()));
+  ASSERT_FALSE(HasFatalFailure());
+
+  QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync({initial.first(), initial.first()}, 43);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(1, changed.count());
+  EXPECT_EQ(u"External title"_s, backend_->GetSongById(initial.first().id()).title());
+  EXPECT_EQ(2, backend_->SubdirsInDirectory(dir.id).count());
+  EXPECT_TRUE(finished.first().at(1).toString().contains(u"1 files checked"_s));
+  EXPECT_EQ(1, backend_->GetAllSongs().count());
+}
+
+TEST_F(CollectionWatcherTest, SelectedRescanRejectsSongsOutsideTheirCollectionScope) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"Collection"_s));
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"Collection-other"_s));
+  const QString filename = temp_dir.filePath(u"Collection/01.flac"_s);
+  const QString outside_filename = temp_dir.filePath(u"Collection-other/02.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, outside_filename));
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.filePath(u"Collection"_s));
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.filePath(u"Collection"_s);
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  const SongList initial = backend_->GetAllSongs();
+  ASSERT_EQ(1, initial.count());
+  Song outside = initial.first();
+  outside.set_url(QUrl::fromLocalFile(outside_filename));
+  Song traversal = outside;
+  traversal.set_url(QUrl::fromLocalFile(temp_dir.filePath(u"Collection/../Collection-other/02.flac"_s)));
+  Song wrong_collection = initial.first();
+  wrong_collection.set_directory_id(999);
+  Song wrong_source = initial.first();
+  wrong_source.set_source(Song::Source::LocalFile);
+  Song remote = initial.first();
+  remote.set_url(QUrl(u"https://example.invalid/01.flac"_s));
+  QSignalSpy started(&watcher, &CollectionWatcher::ScanStarted);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync({outside, traversal, wrong_collection, wrong_source, remote}, 44);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(started.isEmpty());
+  EXPECT_EQ(1, backend_->GetAllSongs().count());
+  EXPECT_TRUE(finished.first().at(1).toString().contains(u"No matching local collection folders"_s));
+}
+
+TEST_F(CollectionWatcherTest, SelectedRescanAcceptsDifferentStoredParentSpelling) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  MakeReadable(filename);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  const SongList initial = backend_->GetAllSongs();
+  ASSERT_EQ(1, initial.count());
+  {
+    QSqlQuery query(database_->Connect());
+    ASSERT_TRUE(query.prepare(QStringLiteral("UPDATE %1 SET path = :path WHERE directory_id = 1").arg(QLatin1String(CollectionManager::kSubdirsTable))));
+    query.bindValue(u":path"_s, QString(dir.path + u"/."_s));
+    ASSERT_TRUE(query.exec());
+  }
+  ASSERT_EQ(dir.path + u"/."_s, backend_->SubdirsInDirectory(1).first().path);
+  EditFlacTags(initial.first());
+  ASSERT_FALSE(HasFatalFailure());
+  QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync(initial, 47);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(1, changed.count());
+  EXPECT_EQ(u"External title"_s, backend_->GetSongById(initial.first().id()).title());
+  EXPECT_EQ(1, backend_->GetAllSongs().count());
+}
+
+TEST_F(CollectionWatcherTest, ManualScanReportsNoFoldersAndCancellation) {
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  QSignalSpy compilations(&watcher, &CollectionWatcher::CompilationsNeedUpdating);
+  watcher.FullScanAsync();
+  ASSERT_TRUE(compilations.wait(10000));
+  EXPECT_TRUE(finished.isEmpty());
+  watcher.FullScanAsync(45);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(u"No collection folders are available to scan."_s, finished.first().at(1).toString());
+  watcher.Abort();
+  watcher.IncrementalScanAsync(46);
+  ASSERT_TRUE(finished.wait(10000));
+  ASSERT_EQ(2, finished.count());
+  EXPECT_EQ(46U, finished.last().at(0).toULongLong());
+  EXPECT_EQ(u"Collection scan cancelled."_s, finished.last().at(1).toString());
+}
+
+TEST_F(CollectionWatcherTest, ManualScanReportsUnchangedUnreadableAndUnavailableFiles) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"Collection"_s));
+  const QString collection_path = temp_dir.filePath(u"Collection"_s);
+  const QString filename = temp_dir.filePath(u"Collection/01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  MakeReadable(filename);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(collection_path);
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = collection_path;
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  ASSERT_EQ(1, backend_->GetAllSongs().count());
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.FullScanAsync(48);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.last().at(1).toString().contains(u"tag changes found for 0 tracks"_s));
+
+  WriteFile(filename, QByteArray("damaged FLAC"));
+  ASSERT_FALSE(HasFatalFailure());
+  watcher.FullScanAsync(49);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.last().at(1).toString().contains(u"1 files could not be read"_s));
+
+  ASSERT_TRUE(QFile::remove(filename));
+  ASSERT_TRUE(QDir().rmdir(collection_path));
+  watcher.FullScanAsync(50);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.last().at(1).toString().contains(u"1 folders could not be read"_s));
+}
 
 // A CUE sheet with several FILE sections, which is not named after the media files, gives each media file only its own songs.
 TEST_F(CollectionWatcherTest, CueSheetWithSeveralMediaFiles) {

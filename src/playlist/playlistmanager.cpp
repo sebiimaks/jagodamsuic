@@ -154,6 +154,7 @@ void PlaylistManager::SavePendingPlaylistsAsync() {
 
   for (const Data &data : std::as_const(playlists_)) {
     Playlist *playlist = data.p;
+    playlist->CancelRescanItems();
     if (playlist->is_restoring()) {
       playlists_restoring_ << playlist;
       QObject::connect(playlist, &Playlist::RestoreDone, this, [this, playlist]() {
@@ -318,6 +319,7 @@ void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const Q
   QObject::connect(playlist, &Playlist::PlaylistChanged, this, &PlaylistManager::UpdateSummaryText);
   QObject::connect(playlist, &Playlist::EditingFinished, this, &PlaylistManager::EditingFinished);
   QObject::connect(playlist, &Playlist::Error, this, &PlaylistManager::Error);
+  QObject::connect(playlist, &Playlist::StatusMessage, this, &PlaylistManager::StatusMessage);
   QObject::connect(playlist, &Playlist::PlayRequested, this, &PlaylistManager::PlayRequested);
   QObject::connect(playlist, &Playlist::Rename, this, &PlaylistManager::Rename);
   QObject::connect(playlist, &Playlist::PlaylistItemsAdded, this, &PlaylistManager::PlaylistItemsAdded);
@@ -587,6 +589,8 @@ bool PlaylistManager::ClosePlaylist(const int id, const bool delete_playlist) {
 
 void PlaylistManager::UnregisterPlaylist(Playlist *playlist) {
 
+  // Report cancellation while the status connection is still present, then release all in-flight callbacks.
+  playlist->CancelRescanItems();
   QObject::disconnect(playlist, &Playlist::CurrentSongChanged, this, &PlaylistManager::CurrentSongChanged);
   QObject::disconnect(playlist, &Playlist::CurrentSongMetadataChanged, this, &PlaylistManager::CurrentSongMetadataChanged);
   QObject::disconnect(playlist, &Playlist::PlaylistChanged, this, &PlaylistManager::OneOfPlaylistsChanged);
@@ -594,6 +598,7 @@ void PlaylistManager::UnregisterPlaylist(Playlist *playlist) {
   QObject::disconnect(playlist, &Playlist::PlaylistChanged, this, &PlaylistManager::UpdateSummaryText);
   QObject::disconnect(playlist, &Playlist::EditingFinished, this, &PlaylistManager::EditingFinished);
   QObject::disconnect(playlist, &Playlist::Error, this, &PlaylistManager::Error);
+  QObject::disconnect(playlist, &Playlist::StatusMessage, this, &PlaylistManager::StatusMessage);
   QObject::disconnect(playlist, &Playlist::PlayRequested, this, &PlaylistManager::PlayRequested);
   QObject::disconnect(playlist, &Playlist::Rename, this, &PlaylistManager::Rename);
   QObject::disconnect(playlist, &Playlist::PlaylistItemsAdded, this, &PlaylistManager::PlaylistItemsAdded);

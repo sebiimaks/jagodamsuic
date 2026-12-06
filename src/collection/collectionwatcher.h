@@ -64,8 +64,8 @@ class CollectionWatcher : public QObject {
 
   void set_device_name(const QString &device_name) { device_name_ = device_name; }
 
-  void IncrementalScanAsync();
-  void FullScanAsync();
+  void IncrementalScanAsync(const quint64 request_id = 0);
+  void FullScanAsync(const quint64 request_id = 0);
   void SetRescanPausedAsync(const bool pause);
   bool rescan_paused() const { return rescan_paused_; }
   void ReloadSettingsAsync();
@@ -79,7 +79,7 @@ class CollectionWatcher : public QObject {
 
   void ExitAsync();
 
-  void RescanSongsAsync(const SongList &songs);
+  void RescanSongsAsync(const SongList &songs, const quint64 request_id = 0);
 
  Q_SIGNALS:
   // previous_songs are the songs in the collection which the updated songs were made from, when the scan started, see CollectionBackend::AddOrUpdateScannedSongs().
@@ -96,6 +96,8 @@ class CollectionWatcher : public QObject {
   void ExitFinished();
 
   void ScanStarted(const int task_id);
+  // Emitted after the scan has queued its database changes, the collection manager waits for those changes before displaying the summary.
+  void ManualScanFinished(const quint64 request_id, const QString &summary);
 
  public Q_SLOTS:
   void AddDirectory(const CollectionDirectory &dir, const CollectionSubdirectoryList &subdirs);
@@ -204,7 +206,7 @@ class CollectionWatcher : public QObject {
   void FullScanNow();
   void RescanPathsNow();
   void ScanSubdirectory(const CollectionDirectory &dir, const QString &path, const CollectionSubdirectory &subdir, const quint64 files_count, CollectionWatcher::ScanTransaction *t, const bool force_noincremental = false);
-  void RescanSongs(const SongList &songs);
+  void RescanSongs(const SongList &songs, const quint64 request_id = 0);
 
  private:
   bool stop_requested() const;
@@ -228,7 +230,15 @@ class CollectionWatcher : public QObject {
   static quint64 GetMtimeForPath(const QString &path);
   static QString ReadSyncedLyricsFromLrc(const QString &lrc_file);
   static void SetLyricsFromStorage(Song *song, const Song &matching_song, const QString &lrc_file);
-  void PerformScan(const bool incremental, const bool ignore_mtimes);
+  void PerformScan(const bool incremental, const bool ignore_mtimes, const bool force_directories = false, const quint64 request_id = 0);
+  struct ManualScanSummary {
+    quint64 folders = 0;
+    quint64 files = 0;
+    quint64 changes = 0;
+    quint64 unavailable_folders = 0;
+    quint64 unreadable_files = 0;
+  };
+  void FinishManualScan(const quint64 request_id, const ManualScanSummary &summary);
 
   // Returns the CUE sheets of a directory by the media files they have songs for, without loading the songs.
   // A CUE sheet can have songs for several media files, and it's not necessarily named after them.
@@ -322,6 +332,7 @@ class CollectionWatcher : public QObject {
   CueParser *cue_parser_;
 
   qint64 last_scan_time_;
+  ManualScanSummary *manual_scan_summary_ = nullptr;
 };
 
 inline QString CollectionWatcher::NoExtensionPart(const QString &fileName) {

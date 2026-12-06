@@ -296,6 +296,8 @@ if(HAVE_GLOBALSHORTCUTS)
   add_test_file(src/globalshortcutssettingspage_test.cpp true)
 endif()
 
+add_test_file(src/multiloadingindicator_test.cpp true)
+
 add_custom_target(run_strawberry_tests COMMAND ${CMAKE_CTEST_COMMAND} -V DEPENDS strawberry_tests)
 
 # Live integration tests against real lyrics provider endpoints.

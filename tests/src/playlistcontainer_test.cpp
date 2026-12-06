@@ -167,19 +167,25 @@ TEST_F(PlaylistContainerTest, HeaderWidgetIsBeforeTheFilterField) {
 
 }
 
-TEST_F(PlaylistContainerTest, ModeDropdownIsBeforeThePlaylistTabs) {
+TEST_F(PlaylistContainerTest, ModeDropdownIsAfterTheSearchAndPlaylistActions) {
 
   HeaderDropdown *button = container_->findChild<HeaderDropdown*>(u"view_mode_button"_s);
   PlaylistTabBar *tabs = container_->findChild<PlaylistTabBar*>(u"tab_bar"_s);
+  QFrame *toolbar = container_->findChild<QFrame*>(u"toolbar"_s);
   ASSERT_NE(nullptr, button);
   ASSERT_NE(nullptr, tabs);
+  ASSERT_NE(nullptr, toolbar);
   ASSERT_NE(nullptr, button->menu());
   QLayout *layout = button->parentWidget()->layout();
   ASSERT_NE(nullptr, layout);
-  EXPECT_EQ(0, layout->indexOf(button));
-  EXPECT_EQ(1, layout->indexOf(tabs));
+  EXPECT_EQ(0, layout->indexOf(tabs));
+  EXPECT_EQ(layout->count() - 1, layout->indexOf(button));
+  EXPECT_EQ(layout->indexOf(toolbar) + 1, layout->indexOf(button));
   EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
+  EXPECT_EQ(u"Playlist Mode"_s, button->text());
   ASSERT_EQ(2, button->menu()->actions().count());
+  EXPECT_EQ(u"Playlist Mode"_s, button->menu()->actions().at(0)->text());
+  EXPECT_EQ(u"Album Mode"_s, button->menu()->actions().at(1)->text());
   EXPECT_TRUE(button->menu()->actions().at(0)->isChecked());
   EXPECT_FALSE(button->menu()->actions().at(1)->isChecked());
 
@@ -221,7 +227,7 @@ TEST_F(PlaylistContainerTest, AlbumModeKeepsTheViewAndSearchButHidesPlaylistCont
   EXPECT_FALSE(summary->isHidden());
   EXPECT_FALSE(title->isHidden());
   EXPECT_EQ(u"Select an album"_s, title->text());
-  EXPECT_EQ(u"Album"_s, button->text());
+  EXPECT_EQ(u"Album Mode"_s, button->text());
   EXPECT_EQ(dropdown_size, button->sizeHint());
   EXPECT_TRUE(button->menu()->actions().at(1)->isChecked());
   EXPECT_FALSE(button->menu()->actions().at(0)->isChecked());
