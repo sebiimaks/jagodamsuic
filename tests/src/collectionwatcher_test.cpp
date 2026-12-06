@@ -438,6 +438,18 @@ TEST_F(CollectionWatcherTest, ManualIncrementalScanChecksFilesWhenParentMtimeIsU
   EXPECT_TRUE(finished.first().at(1).toString().contains(u"tag changes found for 1 tracks"_s));
 }
 
+TEST(CollectionWatcherNetworkTest, NetworkFileSystemsAreNotWatched) {
+  // The names of network file systems on macOS, Linux and BSD.
+  for (const char *filesystem_type : {"smbfs", "cifs", "smb3", "nfs", "nfs4", "afpfs", "webdav", "fuse.sshfs"}) {
+    EXPECT_TRUE(CollectionWatcher::IsNetworkFileSystem(filesystem_type)) << filesystem_type;
+  }
+  EXPECT_TRUE(CollectionWatcher::IsNetworkFileSystem("SMBFS"));
+  for (const char *filesystem_type : {"apfs", "hfs", "ext4", "btrfs", "xfs", "msdos", "exfat", "fuse.portal"}) {
+    EXPECT_FALSE(CollectionWatcher::IsNetworkFileSystem(filesystem_type)) << filesystem_type;
+  }
+  EXPECT_FALSE(CollectionWatcher::IsNetworkFileSystem(QByteArray()));
+}
+
 TEST_F(CollectionWatcherTest, ScanProgressCountsTheKnownFolders) {
   QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
   ASSERT_TRUE(temp_dir.isValid());

@@ -85,6 +85,9 @@ class CollectionWatcher : public QObject {
 
   void RescanSongsAsync(const SongList &songs, const quint64 request_id = 0);
 
+  // The folders of a collection directory on a network file system aren't watched for changes.
+  static bool IsNetworkFileSystem(const QByteArray &filesystem_type);
+
  Q_SIGNALS:
   // previous_songs are the songs in the collection which the updated songs were made from, when the scan started, see CollectionBackend::AddOrUpdateScannedSongs().
   void NewOrUpdatedSongs(const SongList &songs, const SongList &previous_songs);
@@ -371,6 +374,9 @@ class CollectionWatcher : public QObject {
 
   // The file system types by device, cleared when a scan starts, so a device which is mounted again is looked up again.
   QHash<quint64, QByteArray> filesystem_types_;
+
+  // The collection directories on network file systems, whose folders aren't watched.
+  QSet<int> unwatched_dir_ids_;
 };
 
 inline QString CollectionWatcher::NoExtensionPart(const QString &fileName) {

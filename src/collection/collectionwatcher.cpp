@@ -711,17 +711,18 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
 
   filesystem_types_.clear();
 
+  QByteArray filesystem_type;
   {
     const QFileInfo path_info(dir.path);
     if (path_info.isSymbolicLink()) {
-      const QByteArray filesystem_type = FileSystemType(path_info.symLinkTarget());
+      filesystem_type = FileSystemType(path_info.symLinkTarget());
       if (kRejectedFileSystems.contains(filesystem_type)) {
         qLog(Warning) << "Ignoring collection directory path" << dir.path << "which is a symbolic link to path" << path_info.symLinkTarget() << "with rejected filesystem type" << filesystem_type;
         return;
       }
     }
     else {
-      const QByteArray filesystem_type = FileSystemType(dir.path);
+      filesystem_type = FileSystemType(dir.path);
       if (kRejectedFileSystems.contains(filesystem_type)) {
         qLog(Warning) << "Ignoring collection directory path" << dir.path << "with rejected filesystem type" << filesystem_type;
         return;
@@ -733,6 +734,15 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
 
   watched_dirs_[dir.id] = dir;
 
+  // Changes made on a network share by other computers aren't reported to this one, and watching a folder takes lookups over the network, which takes minutes for a large collection, so the folders of network shares aren't watched.
+  // The changes there are found by the startup scan, the daily scan and updating the collection.
+  if (IsNetworkFileSystem(filesystem_type)) {
+    unwatched_dir_ids_.insert(dir.id);
+  }
+  else {
+    unwatched_dir_ids_.remove(dir.id);
+  }
+
   if (subdirs.isEmpty()) {
     // This is a new directory that we've never seen before. Scan it fully.
     // Its subfolders are added to the progress as they're found.
@@ -743,8 +753,11 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
     last_scan_time_ = QDateTime::currentSecsSinceEpoch();
   }
   else {
-    if (monitor_) {
-      // Each folder is checked on disk before it's watched, which is slow on network shares, so how long it takes is logged.
+    if (monitor_ && unwatched_dir_ids_.contains(dir.id)) {
+      qLog(Info).noquote() << "Not watching the"_L1 << QString::number(subdirs.count()) << "folders of"_L1 << dir.path << "on a network share ("_L1 + QString::fromLatin1(filesystem_type) + "), changes there are found by the startup scan, the daily scan and updating the collection"_L1;
+    }
+    else if (monitor_) {
+      // Each folder is checked on disk before it's watched, so how long it takes is logged.
       QElapsedTimer watch_timer;
       watch_timer.start();
       for (const CollectionSubdirectory &subdir : subdirs) {
@@ -1928,6 +1941,9 @@ void CollectionWatcher::SetLyricsFromStorage(Song *song, const Song &matching_so
 
 void CollectionWatcher::AddWatch(const CollectionDirectory &dir, const QString &path) {
 
+  // The folders of network shares aren't watched, see AddDirectory().
+  if (unwatched_dir_ids_.contains(dir.id)) return;
+
   if (!QFile::exists(path)) return;
 
   // A directory in a link to a directory above it is the same directory as one which is watched already, which would get the same watch, then removing it when the directory is removed would also remove the watch of the other directory.
@@ -1968,6 +1984,7 @@ void CollectionWatcher::RemoveDirectory(const CollectionDirectory &dir) {
 
   rescan_queue_.remove(dir.id);
   watched_dirs_.remove(dir.id);
+  unwatched_dir_ids_.remove(dir.id);
 
   // Stop watching the directory's subdirectories
   const QStringList subdir_paths = subdir_mapping_.keys(dir);
@@ -2342,6 +2359,12 @@ void CollectionWatcher::FinishManualScan(const quint64 request_id, const ManualS
   }
   qLog(Info).noquote() << "Collection scan request"_L1 << QString::number(request_id) << "done:"_L1 << message;
   Q_EMIT ManualScanFinished(request_id, message);
+
+}
+
+bool CollectionWatcher::IsNetworkFileSystem(const QByteArray &filesystem_type) {
+
+  return kNetworkFileSystems.contains(filesystem_type.toLower());
 
 }
 
