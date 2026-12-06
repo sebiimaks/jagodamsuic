@@ -68,6 +68,9 @@ enum Level {
 };
 
 void Init();
+// Also writes the log to the file, the log of the previous start is kept next to it, with "-previous" added to its name.
+// Called once, before other threads log.
+bool SetLogFile(const QString &filename);
 void SetLevels(const QString &levels);
 
 void DumpStackTrace();

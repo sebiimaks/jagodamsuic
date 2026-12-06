@@ -100,7 +100,10 @@ void MultiLoadingIndicator::UpdateText() {
     QString task_text = task.name;
     if (!task_text.isEmpty()) task_text[0] = task_text[0].toLower();
 
-    if (task.progress_max > 0) {
+    if (!task.progress_text.isEmpty()) {
+      task_text += ": "_L1 + task.progress_text;
+    }
+    else if (task.progress_max > 0) {
       int percentage = static_cast<int>(static_cast<float>(task.progress) / static_cast<float>(task.progress_max) * 100.0F);
       task_text += QStringLiteral(" %1%").arg(percentage);
     }
@@ -121,6 +124,10 @@ void MultiLoadingIndicator::UpdateText() {
     }
   }
   else {
+    // A message without a timeout, like a request waiting for the running scan, is shown after the running tasks, so it's not hidden behind them.
+    if (!message_.isEmpty() && message_timeout_ms_ == 0) {
+      text_ += u" · "_s + message_;
+    }
     // Do not lose a completion message while another task occupies the header.
     message_timer_->stop();
   }

@@ -105,6 +105,7 @@ macro(add_test_file test_source gui_required)
 endmacro(add_test_file)
 
 add_test_file(src/utilities_test.cpp false)
+add_test_file(src/logging_test.cpp false)
 add_test_file(src/filemanagerutils_test.cpp true)
 add_test_file(src/song_test.cpp false)
 add_test_file(src/diskutils_test.cpp false)

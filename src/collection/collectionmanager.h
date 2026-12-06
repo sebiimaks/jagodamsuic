@@ -93,6 +93,7 @@ class CollectionManager : public QObject {
   static bool IsCurrentSongSaveDeferred(const Song &song, const QUrl &current_song_url);
   static bool CanSaveToFile(const Song &song);
   quint64 StartScanRequest(const QString &message);
+  void ManualScanStarted(const quint64 request_id);
   void ManualScanFinished(quint64 request_id, const QString &message);
 
  public Q_SLOTS:

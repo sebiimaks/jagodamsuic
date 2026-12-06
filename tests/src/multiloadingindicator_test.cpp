@@ -77,6 +77,28 @@ TEST(MultiLoadingIndicatorTest, QueuedMessagePersistsAndCompletionWaitsForRunnin
 
 }
 
+TEST(MultiLoadingIndicatorTest, ProgressTextAndWaitingRequestAreShownWithRunningTask) {
+
+  auto manager = make_shared<TaskManager>();
+  MultiLoadingIndicator indicator;
+  indicator.SetTaskManager(manager);
+  const int task = manager->StartTask(u"Updating Music"_s);
+  manager->SetTaskProgress(task, 1, 4, u"folder 2 of 4"_s);
+  EXPECT_EQ(u"Updating Music: folder 2 of 4..."_s, indicator.accessibleName());
+
+  // A request waiting for the running scan isn't hidden by it.
+  indicator.ShowMessage(u"Collection update queued"_s, 0);
+  EXPECT_EQ(u"Updating Music: folder 2 of 4... · Collection update queued"_s, indicator.accessibleName());
+
+  // It's cleared when the request starts.
+  indicator.ShowMessage(QString(), 0);
+  EXPECT_EQ(u"Updating Music: folder 2 of 4..."_s, indicator.accessibleName());
+
+  manager->SetTaskFinished(task);
+  EXPECT_FALSE(indicator.has_status());
+
+}
+
 TEST(MultiLoadingIndicatorTest, FastWorkerTaskKeepsExplicitCompletionWhenProgressWasNeverPainted) {
 
   auto manager = make_shared<TaskManager>();

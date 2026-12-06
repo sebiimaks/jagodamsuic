@@ -160,9 +160,15 @@ TEST_F(CollectionManagerTest, ManualScansAcknowledgeQueuedAndEmptyCollectionResu
   ASSERT_EQ(2, status.count());
   EXPECT_EQ(0, status.at(0).at(1).toInt());
   EXPECT_EQ(0, status.at(1).at(1).toInt());
-  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 4; }, 5000));
+  // Each request says when it starts, then when it's done, in that order, the first one also says that the second one is waiting.
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 6; }, 5000));
   EXPECT_EQ(0, status.at(2).at(1).toInt());
-  EXPECT_GT(status.at(3).at(1).toInt(), 0);
+  EXPECT_TRUE(status.at(2).first().toString().contains(u"1 more"_s));
+  EXPECT_EQ(0, status.at(3).at(1).toInt());
+  EXPECT_FALSE(status.at(3).first().toString().isEmpty());
+  EXPECT_EQ(0, status.at(4).at(1).toInt());
+  EXPECT_TRUE(status.at(4).first().toString().isEmpty());
+  EXPECT_GT(status.at(5).at(1).toInt(), 0);
   EXPECT_FALSE(status.last().first().toString().isEmpty());
 
   status.clear();
@@ -220,7 +226,8 @@ TEST_F(CollectionManagerTest, FullRescanReportsCompletionAfterChangedFlacTagsAre
   const auto disconnect = qScopeGuard([connection]() { QObject::disconnect(connection); });
   collection_manager_->FullScan();
   ASSERT_EQ(1, status.count());
-  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() >= 2; }, 5000));
+  // The completion is the status with a timeout, the scan says when it starts before it.
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return !status.isEmpty() && status.last().at(1).toInt() > 0; }, 5000));
   EXPECT_TRUE(persisted_before_completion);
   const Song saved = backend->GetSongsByUrl(url).first();
   EXPECT_EQ(id, saved.id());

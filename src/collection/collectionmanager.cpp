@@ -158,6 +158,9 @@ void CollectionManager::Init() {
   QObject::connect(watcher_, &CollectionWatcher::UpdateLastSeen, &*backend_, &CollectionBackend::UpdateLastSeen);
   // Deliver completion through the same database queue as the scan's changes.
   // Otherwise a fast scan can report completion while the old tags are still stored and displayed.
+  // The start goes the same way, so it's received after the result of the scan before it.
+  QObject::connect(watcher_, &CollectionWatcher::ManualScanStarted, &*backend_, &CollectionBackend::ManualScanStarted, Qt::QueuedConnection);
+  QObject::connect(&*backend_, &CollectionBackend::ManualScanStarted, this, &CollectionManager::ManualScanStarted);
   QObject::connect(watcher_, &CollectionWatcher::ManualScanFinished, &*backend_, &CollectionBackend::ManualScanFinished, Qt::QueuedConnection);
   QObject::connect(&*backend_, &CollectionBackend::ManualScanFinished, this, &CollectionManager::ManualScanFinished);
 
@@ -268,6 +271,16 @@ quint64 CollectionManager::StartScanRequest(const QString &message) {
   pending_scans_.insert(request_id);
   Q_EMIT ScanStatusChanged(message, 0);
   return request_id;
+
+}
+
+void CollectionManager::ManualScanStarted(const quint64 request_id) {
+
+  if (!pending_scans_.contains(request_id)) return;
+
+  // The request isn't waiting anymore, the scan shows its progress, so the message only says how many requests are waiting after it.
+  const qsizetype waiting = pending_scans_.count() - 1;
+  Q_EMIT ScanStatusChanged(waiting > 0 ? tr("%n more collection scan request(s) queued.", nullptr, static_cast<int>(waiting)) : QString(), 0);
 
 }
 

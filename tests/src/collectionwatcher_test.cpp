@@ -438,6 +438,49 @@ TEST_F(CollectionWatcherTest, ManualIncrementalScanChecksFilesWhenParentMtimeIsU
   EXPECT_TRUE(finished.first().at(1).toString().contains(u"tag changes found for 1 tracks"_s));
 }
 
+TEST_F(CollectionWatcherTest, ScanProgressCountsTheKnownFolders) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  for (const QString &album : {u"Album 1"_s, u"Album 2"_s, u"Album 3"_s}) {
+    ASSERT_TRUE(QDir(temp_dir.path()).mkdir(album));
+    const QString filename = temp_dir.filePath(album + u"/01.flac"_s);
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+    MakeReadable(filename);
+  }
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  ASSERT_EQ(3, backend_->GetAllSongs().count());
+  ASSERT_EQ(4, backend_->SubdirsInDirectory(1).count());
+
+  // The progress of an update is counted in the folders known from the collection, without counting their files on disk first.
+  quint64 last_progress = 0;
+  quint64 progress_max = 0;
+  QString last_progress_text;
+  const QMetaObject::Connection connection = QObject::connect(&*task_manager_, &TaskManager::TasksChanged, &*task_manager_, [this, &last_progress, &progress_max, &last_progress_text]() {
+    for (const TaskManager::Task &task : task_manager_->GetTasks()) {
+      EXPECT_LE(task.progress, task.progress_max);
+      last_progress = task.progress;
+      progress_max = qMax(progress_max, task.progress_max);
+      last_progress_text = task.progress_text;
+    }
+  }, Qt::DirectConnection);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.IncrementalScanAsync(48);
+  const bool scan_finished = finished.wait(10000);
+  QObject::disconnect(connection);
+  ASSERT_TRUE(scan_finished);
+  EXPECT_EQ(4U, progress_max);
+  EXPECT_EQ(4U, last_progress);
+  EXPECT_EQ(u"folder 4 of 4"_s, last_progress_text);
+  EXPECT_TRUE(finished.first().at(1).toString().contains(u"3 files checked"_s));
+}
+
 TEST_F(CollectionWatcherTest, SelectedRescanRecreatesMissingSubdirectoryAndDeduplicatesParents) {
   QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
   ASSERT_TRUE(temp_dir.isValid());
