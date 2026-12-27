@@ -390,6 +390,48 @@ TEST_F(PlaylistManagerTest, ManualLocalRescanReportsProgressAndReadFailures) {
 
 }
 
+TEST_F(PlaylistManagerTest, ReloadAndManualRescanKeepCueMetadata) {
+
+  WaitForOpenPlaylistsRestored();
+  const QString filename = temp_dir_.filePath(u"album.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  Song file(Song::Source::LocalFile);
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(filename, &file).success());
+  Song track(Song::Source::LocalFile);
+  track.Init(u"Track title"_s, u"Track artist"_s, u"Album"_s, 100'000'000LL, 200'000'000LL);
+  track.set_albumartist(u"CUE artist"_s);
+  track.set_composer(u"CUE composer"_s);
+  track.set_url(file.url());
+  track.set_cue_path(temp_dir_.filePath(u"album.cue"_s));
+  track.set_track(2);
+  Playlist *playlist = playlist_manager_->current();
+  Song stale = file;
+  stale.set_title(u"Stale title"_s);
+  playlist->InsertItems({PlaylistItem::NewFromSong(track), PlaylistItem::NewFromSong(stale)});
+  const auto check_track = [playlist, &track]() {
+    const Song saved = playlist->item_at(0)->OriginalMetadata();
+    EXPECT_EQ(track.title(), saved.title());
+    EXPECT_EQ(track.albumartist(), saved.albumartist());
+    EXPECT_EQ(track.composer(), saved.composer());
+    EXPECT_EQ(track.track(), saved.track());
+    EXPECT_EQ(track.beginning_nanosec(), saved.beginning_nanosec());
+    EXPECT_EQ(track.end_nanosec(), saved.end_nanosec());
+    EXPECT_EQ(track.cue_path(), saved.cue_path());
+  };
+
+  playlist->ReloadItems({0, 1});
+  ASSERT_TRUE(QTest::qWaitFor([playlist, &file]() { return playlist->item_at(1)->OriginalMetadata().title() == file.title(); }, 5000));
+  check_track();
+
+  // The manual rescan has its own asynchronous read path and progress counter.
+  playlist->RescanItems({0, 1});
+  ASSERT_EQ(1, task_manager_->GetTasks().count());
+  EXPECT_EQ(1, task_manager_->GetTasks().first().progress_max);
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 5000));
+  check_track();
+
+}
+
 TEST_F(PlaylistManagerTest, ClosingPlaylistCancelsManualRescanAndFinishesItsTask) {
 
   WaitForOpenPlaylistsRestored();

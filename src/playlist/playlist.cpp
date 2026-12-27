@@ -635,7 +635,8 @@ void Playlist::ReloadItem(const QPersistentModelIndex &idx, PlaylistItemPtr item
   const quint64 current_save_generation = saved ? save_generation : item->save_generation();
 
   const Song original_song = item->OriginalMetadata();
-  if (!original_song.url().isLocalFile()) {
+  // The backing file's tags and duration describe the whole recording, not this CUE track.
+  if (!original_song.url().isLocalFile() || original_song.has_cue()) {
     ReloadItemComplete(idx, item, Song(), saved, current_save_generation, fallback_metadata, editing_finished);
     return;
   }
@@ -2631,7 +2632,8 @@ void Playlist::RescanItems(const QList<int> &rows) {
     const QPersistentModelIndex idx = index(row, 0);
     if (!item || !idx.isValid() || seen.contains(item.get())) continue;
     const Song song = item->OriginalMetadata();
-    if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile()) continue;
+    // Exclude CUE tracks before counting the file reads for a mixed selection.
+    if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile() || song.has_cue()) continue;
     seen.insert(item.get());
     items.append(qMakePair(idx, item));
   }
