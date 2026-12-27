@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHash>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -825,7 +826,9 @@ void PlaylistManager::UpdateCollectionSongs(const SongList &songs) {
     playlists << closed_playlist.playlist;
   }
 
+  QHash<int, Song> songs_by_id;
   for (const Song &song : songs) {
+    if (song.is_linked_collection_song() && song.id() != -1) songs_by_id.insert(song.id(), song);
     for (Playlist *playlist : std::as_const(playlists)) {
       const PlaylistItemPtrList items = playlist->collection_items(song.source(), song.id());
       for (int i = 0; i < items.count(); ++i) {
@@ -833,6 +836,12 @@ void PlaylistManager::UpdateCollectionSongs(const SongList &songs) {
         if (item->EffectiveMetadata().directory_id() != song.directory_id()) continue;
         playlist->UpdateItemMetadata(item, song, false);
       }
+    }
+  }
+
+  if (!songs_by_id.isEmpty()) {
+    for (Playlist *playlist : std::as_const(playlists)) {
+      playlist->UpdatePendingCollectionSongs(songs_by_id);
     }
   }
 

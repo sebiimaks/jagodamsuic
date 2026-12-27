@@ -31,6 +31,7 @@
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QFuture>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QSet>
@@ -55,6 +56,7 @@
 #include <streaming/streamingservice.h>
 
 class QMimeData;
+class QUndoCommand;
 class QUndoStack;
 class QTimer;
 
@@ -231,6 +233,8 @@ class Playlist : public QAbstractListModel {
   Song current_item_metadata() const;
 
   PlaylistItemPtrList collection_items(const Song::Source source, const int song_id) const;
+  // Items held by undo commands or still being restored are absent from collection_items().
+  void UpdatePendingCollectionSongs(const QHash<int, Song> &songs_by_id);
 
   const PlaylistItemPtr ItemByUuId(const QUuid &uuid) const;
   int IndexByUuId(const QUuid &uuid) const;
@@ -409,6 +413,9 @@ class Playlist : public QAbstractListModel {
   // Modify the playlist without changing the undo stack.  These are used by our friends in PlaylistUndoCommands
   void InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const int pos, const bool enqueue = false, const bool enqueue_next = false);
   PlaylistItemPtrList RemoveItemsWithoutUndo(const int row, const int count);
+  QList<QUndoCommand*> UndoCommands() const;
+  static PlaylistItemPtrList UndoCommandItems(const QUndoCommand *command);
+  static void UpdateCollectionItem(const PlaylistItemPtr &item, const QHash<int, Song> &songs_by_id);
   void MoveItemsWithoutUndo(const QList<int> &source_rows, int pos);
   void MoveItemWithoutUndo(const int source, const int dest);
   void MoveItemsWithoutUndo(int start, const QList<int> &dest_rows);
@@ -521,6 +528,7 @@ class Playlist : public QAbstractListModel {
   // Cancel async restore if songs are already replaced
   bool restoring_;
   bool cancel_restore_;
+  QHash<int, Song> songs_changed_while_restoring_;
 
   bool scrobbled_;
   qint64 scrobble_point_;
