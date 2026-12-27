@@ -48,6 +48,9 @@
 #include <QByteArray>
 #include <QList>
 #include <QMap>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QString>
 #include <QStringList>
 #include <QRegularExpression>
@@ -68,6 +71,8 @@ namespace logging {
 static Level sDefaultLevel = Level_Debug;
 static QMap<QString, Level> *sClassLevels = nullptr;
 static QIODevice *sNullDevice = nullptr;
+// Set once before other threads log, and never closed, the output is flushed after each line.
+static FILE *sLogFile = nullptr;
 
 const char *kDefaultLogLevels = "*:3";
 
@@ -140,14 +145,27 @@ class LoggedDebug : public DebugBase<LoggedDebug> {
   explicit LoggedDebug(QtMsgType t) : DebugBase(t) { nospace() << kMessageHandlerMagic; }
 };
 
+// Writes a line to the terminal, and to the log file when there is one.
+static void WriteLine(const QtMsgType type, const char *line) {
+
+  FILE *stream = type == QtCriticalMsg || type == QtFatalMsg ? stderr : stdout;
+  fprintf(stream, "%s\n", line);
+  fflush(stream);
+
+  if (sLogFile) {
+    fprintf(sLogFile, "%s\n", line);
+    fflush(sLogFile);
+  }
+
+}
+
 static void MessageHandler(QtMsgType type, const QMessageLogContext &message_log_context, const QString &message) {
 
   Q_UNUSED(message_log_context)
 
   if (message.startsWith(QLatin1String(kMessageHandlerMagic))) {
     QByteArray message_data = message.toUtf8();
-    fprintf(type == QtCriticalMsg || type == QtFatalMsg ? stderr : stdout, "%s\n", message_data.constData() + kMessageHandlerMagicLen);
-    fflush(type == QtCriticalMsg || type == QtFatalMsg ? stderr : stdout);
+    WriteLine(type, message_data.constData() + kMessageHandlerMagicLen);
     return;
   }
 
@@ -172,8 +190,7 @@ static void MessageHandler(QtMsgType type, const QMessageLogContext &message_log
     d << line.toLocal8Bit().constData();
     if (d.buf_) {
       d.buf_->close();
-      fprintf(type == QtCriticalMsg || type == QtFatalMsg ? stderr : stdout, "%s\n", d.buf_->buffer().constData());
-      fflush(type == QtCriticalMsg || type == QtFatalMsg ? stderr : stdout);
+      WriteLine(type, d.buf_->buffer().constData());
     }
   }
 
@@ -196,6 +213,23 @@ void Init() {
   if (!sOriginalMessageHandler) {
     sOriginalMessageHandler = qInstallMessageHandler(MessageHandler);
   }
+
+}
+
+bool SetLogFile(const QString &filename) {
+
+  if (sLogFile) return false;
+
+  const QFileInfo fileinfo(filename);
+  if (!QDir().mkpath(fileinfo.absolutePath())) return false;
+
+  // The log of the previous start is kept, the log of the start before it is replaced.
+  const QString previous_filename = fileinfo.absolutePath() + u'/' + fileinfo.completeBaseName() + "-previous."_L1 + fileinfo.suffix();
+  QFile::remove(previous_filename);
+  QFile::rename(filename, previous_filename);
+
+  sLogFile = fopen(QFile::encodeName(filename).constData(), "w");
+  return sLogFile != nullptr;
 
 }
 

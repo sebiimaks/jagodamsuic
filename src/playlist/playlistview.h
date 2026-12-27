@@ -99,6 +99,14 @@ class PlaylistView : public QTreeView {
   void SetItemDelegates();
   void SetPlaylist(Playlist *playlist);
   void RemoveSelected();
+  // Album previews can be played, copied and tagged, but their track list is not a saved editable playlist.
+  void SetStructuralEditingEnabled(bool enabled);
+  bool structural_editing_enabled() const { return structural_editing_enabled_; }
+
+  // Temporarily show the selected album without changing the configured playlist background.
+  // A null image keeps Album mode active with an empty background while artwork loads or is missing.
+  void SetAlbumBackground(const QImage &image);
+  void ClearAlbumBackground();
 
   void SetReadOnlySettings(const bool read_only) { read_only_settings_ = read_only; }
 
@@ -202,6 +210,7 @@ class PlaylistView : public QTreeView {
   // Should be used instead of modifying background_image_ directly
   void set_background_image(const QImage &image);
   void UpdateBackgroundImage();
+  void ResetBackgroundImageCache();
   bool UseAlbumCoverBackground() const;
 
   void GlowIntensityChanged();
@@ -237,15 +246,20 @@ class PlaylistView : public QTreeView {
   int blur_radius_;
   int opacity_level_;
 
+  bool album_background_active_;
   bool background_initialized_;
   bool set_initial_header_layout_;
   bool header_state_loaded_;
   bool header_state_restored_;
   bool read_only_settings_;
+  bool structural_editing_enabled_;
+  QAbstractItemView::DragDropMode saved_drag_drop_mode_;
+  bool saved_header_clickable_;
 
   QImage background_image_;
   QImage custom_background_image_;
   QImage current_song_cover_art_;
+  QImage album_background_image_;
   QPixmap cached_scaled_background_image_;
 
   // For fading when image change

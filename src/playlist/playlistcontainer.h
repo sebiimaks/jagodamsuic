@@ -52,6 +52,12 @@ class PlaylistContainer : public QWidget {
   explicit PlaylistContainer(QWidget *parent = nullptr);
   ~PlaylistContainer() override;
 
+  enum class ViewMode { Playlists, Album };
+  Q_ENUM(ViewMode)
+
+  void SetViewMode(ViewMode mode);
+  ViewMode view_mode() const { return view_mode_; }
+
   struct Actions {
     QAction *new_playlist = nullptr;
     QAction *load_playlist = nullptr;
@@ -85,6 +91,7 @@ class PlaylistContainer : public QWidget {
   void UndoRedoActionsChanged(QAction *undo, QAction *redo);
   void ViewSelectionModelChanged();
   void LastTabCloseRequested();
+  void ViewModeChanged(PlaylistContainer::ViewMode mode);
 
  protected:
   // QWidget
@@ -96,6 +103,7 @@ class PlaylistContainer : public QWidget {
   void SaveCurrentPlaylist() { SavePlaylist(-1); }
   void SavePlaylist(const int id);
   void ClearPlaylist();
+  void CloseCurrentPlaylist();
   void GoToNextPlaylistTab();
   void GoToPreviousPlaylistTab();
   void GoToLastPlaylistTab();
@@ -127,6 +135,9 @@ class PlaylistContainer : public QWidget {
  private:
   void UpdateActiveIcon(const QIcon &icon);
   void RepositionNoMatchesLabel(bool force = false);
+  void UpdateModeControls();
+  void SaveViewMode();
+  void RestoreViewMode();
 
  private:
   Ui_PlaylistContainer *ui_;
@@ -137,6 +148,12 @@ class PlaylistContainer : public QWidget {
   Playlist *playlist_;
 
   bool starting_up_;
+  bool manager_initialized_;
+  bool restore_mode_pending_;
+  ViewMode view_mode_;
+  ViewMode saved_view_mode_;
+  QAction *playlists_mode_action_;
+  QAction *album_mode_action_;
 
   Actions actions_;
   QMenu *menu_;

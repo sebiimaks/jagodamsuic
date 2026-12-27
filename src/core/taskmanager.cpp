@@ -99,6 +99,23 @@ void TaskManager::SetTaskProgress(const int id, const quint64 progress, const qu
   Q_EMIT TasksChanged();
 }
 
+void TaskManager::SetTaskProgress(const int id, const quint64 progress, const quint64 max, const QString &progress_text) {
+
+  {
+    QMutexLocker l(&mutex_);
+    if (!tasks_.contains(id)) return;
+
+    Task t = tasks_.value(id);
+    t.progress = progress;
+    if (max > 0) t.progress_max = max;
+    t.progress_text = progress_text;
+    tasks_[id] = t;
+  }
+
+  Q_EMIT TasksChanged();
+
+}
+
 void TaskManager::IncreaseTaskProgress(const int id, const quint64 progress, const quint64 max) {
 
   {

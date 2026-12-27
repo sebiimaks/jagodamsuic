@@ -63,6 +63,7 @@
 #include "core/mimedata.h"
 #include "core/song.h"
 #include "core/settings.h"
+#include "core/taskmanager.h"
 #include "core/songmimedata.h"
 #include "constants/timeconstants.h"
 #include "constants/playlistsettings.h"
@@ -168,6 +169,26 @@ bool ReadRowsMimeData(const QMimeData *data, Playlist **source_playlist, QList<i
 
 }  // namespace
 
+struct Playlist::RescanBatch {
+  RescanBatch(const SharedPtr<TaskManager> &manager, const int count)
+      : task_manager(manager), task_id(manager->StartTask(Playlist::tr("Rescanning local tracks"))), total(count) {}
+
+  ~RescanBatch() {
+    if (!finished) task_manager->SetTaskFinished(task_id);
+  }
+
+  SharedPtr<TaskManager> task_manager;
+  int task_id;
+  int total;
+  int completed = 0;
+  int succeeded = 0;
+  int failed = 0;
+  int cancelled = 0;
+  bool finished = false;
+  QStringList errors;
+  QList<QMetaObject::Connection> connections;
+};
+
 Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
                    const SharedPtr<UrlHandlers> url_handlers,
                    const SharedPtr<PlaylistBackend> playlist_backend,
@@ -241,6 +262,7 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
 }
 
 Playlist::~Playlist() {
+  CancelRescanItems();
   items_.clear();
   ClearCollectionItems();
 }
@@ -2595,6 +2617,98 @@ void Playlist::ReloadItems(const QList<int> &rows) {
     if (idx.isValid()) {
       ReloadItem(idx, item);
     }
+  }
+
+}
+
+void Playlist::RescanItems(const QList<int> &rows) {
+
+  QList<QPair<QPersistentModelIndex, PlaylistItemPtr>> items;
+  QSet<const PlaylistItem*> seen;
+  for (const int row : rows) {
+    if (!has_item_at(row)) continue;
+    const PlaylistItemPtr item = item_at(row);
+    const QPersistentModelIndex idx = index(row, 0);
+    if (!item || !idx.isValid() || seen.contains(item.get())) continue;
+    const Song song = item->OriginalMetadata();
+    if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile()) continue;
+    seen.insert(item.get());
+    items.append(qMakePair(idx, item));
+  }
+  if (items.isEmpty()) {
+    Q_EMIT StatusMessage(tr("No local tracks to rescan."), 5000);
+    return;
+  }
+  if (!task_manager_ || !tagger_client_) {
+    Q_EMIT StatusMessage(tr("Local file rescan could not start."), 8000);
+    Q_EMIT Error(tr("Local file rescan could not start because the metadata reader is unavailable."));
+    return;
+  }
+
+  const SharedPtr<RescanBatch> batch = make_shared<RescanBatch>(task_manager_, static_cast<int>(items.count()));
+  rescan_batches_.append(batch);
+  task_manager_->SetTaskProgress(batch->task_id, 0, batch->total);
+  Q_EMIT StatusMessage(tr("Rescanning %n local track(s)...", nullptr, batch->total), 5000);
+
+  for (const auto &[idx, item] : std::as_const(items)) {
+    const Song original = item->OriginalMetadata();
+    // Use the same persistent-index and edit-generation guards as ReloadItem().
+    const quint64 generation = item->save_generation();
+    TaggerReadFileReplyPtr reply = tagger_client_->ReadFileAsync(original.url().toLocalFile(), original);
+    const SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
+    *connection = QObject::connect(&*reply, &TaggerReadFileReply::Finished, this,
+                                  [this, reply, idx, item, generation, batch, connection](const QString &filename, const Song &song, const TaggerResult &result) {
+      QObject::disconnect(*connection);
+      if (batch->finished) return;
+      if (!idx.isValid() || item->save_generation() != generation) {
+        ++batch->cancelled;
+      }
+      else if (!result.success() || !song.is_valid()) {
+        ++batch->failed;
+        const QString reason = result.success() ? tr("No valid metadata was read") : result.error_string();
+        batch->errors.append(tr("%1: %2").arg(filename, reason));
+      }
+      else {
+        ReloadItemComplete(idx, item, song, false, generation, Song(), false);
+        ++batch->succeeded;
+      }
+      ++batch->completed;
+      batch->task_manager->SetTaskProgress(batch->task_id, batch->completed, batch->total);
+      if (batch->completed == batch->total) FinishRescanBatch(batch);
+    }, Qt::QueuedConnection);
+    batch->connections.append(*connection);
+  }
+
+}
+
+void Playlist::FinishRescanBatch(const SharedPtr<RescanBatch> &batch) {
+
+  if (batch->finished) return;
+  batch->finished = true;
+  for (const QMetaObject::Connection &connection : std::as_const(batch->connections)) QObject::disconnect(connection);
+  batch->connections.clear();
+  batch->task_manager->SetTaskFinished(batch->task_id);
+  rescan_batches_.removeAll(batch);
+
+  if (batch->failed) {
+    Q_EMIT StatusMessage(tr("Local file rescan finished: %1 scanned, %2 failed, %3 cancelled.").arg(batch->succeeded).arg(batch->failed).arg(batch->cancelled), 10000);
+    Q_EMIT Error(tr("Could not rescan these files:") + u'\n' + batch->errors.join(u'\n'));
+  }
+  else if (batch->cancelled) {
+    Q_EMIT StatusMessage(tr("Local file rescan cancelled: %1 scanned, %2 cancelled.").arg(batch->succeeded).arg(batch->cancelled), 8000);
+  }
+  else {
+    Q_EMIT StatusMessage(tr("Local file rescan complete: %n track(s) scanned.", nullptr, batch->succeeded), 8000);
+  }
+
+}
+
+void Playlist::CancelRescanItems() {
+
+  const QList<SharedPtr<RescanBatch>> batches = rescan_batches_;
+  for (const SharedPtr<RescanBatch> &batch : batches) {
+    batch->cancelled += batch->total - batch->completed;
+    FinishRescanBatch(batch);
   }
 
 }

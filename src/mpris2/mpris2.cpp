@@ -728,6 +728,11 @@ void Mpris2::SetPosition(const QDBusObjectPath &trackId, qint64 offset) {
 
 void Mpris2::OpenUri(const QString &uri) {
 
+  // Opening a URI is an explicit play request, so route it to a regular playlist rather than altering an album snapshot.
+  if (playlist_manager_->IsAlbumPlaylist(playlist_manager_->current_id()) || playlist_manager_->IsAlbumPlaylist(playlist_manager_->active_id())) {
+    playlist_manager_->ShowPlaylists();
+    playlist_manager_->SetActiveToCurrent();
+  }
   if (playlist_manager_->active()) {
     playlist_manager_->active()->InsertUrls(QList<QUrl>() << QUrl(uri), -1, true);
   }
@@ -759,7 +764,7 @@ Track_Ids Mpris2::Tracks() const {
 
 }
 
-bool Mpris2::CanEditTracks() const { return playlist_manager_->active() != nullptr; }
+bool Mpris2::CanEditTracks() const { return playlist_manager_->active() && !playlist_manager_->IsAlbumPlaylist(playlist_manager_->active_id()); }
 
 QUuid Mpris2::GetTrackObjectPathUuid(const QDBusObjectPath &track_object_path) {
 
@@ -807,7 +812,7 @@ TrackMetadata Mpris2::GetTracksMetadata(const Track_Ids &tracks) const {
 
 void Mpris2::AddTrack(const QString &uri, const QDBusObjectPath &afterTrack, bool setAsCurrent) {
 
-  if (!playlist_manager_->active() || playlist_manager_->active_id() < 0) {
+  if (!CanEditTracks()) {
     return;
   }
   int after_track_pos = playlist_manager_->active()->rowCount() - 1;
@@ -828,7 +833,7 @@ void Mpris2::AddTrack(const QString &uri, const QDBusObjectPath &afterTrack, boo
 
 void Mpris2::RemoveTrack(const QDBusObjectPath &trackId) {
 
-  if (!playlist_manager_->active()) {
+  if (!CanEditTracks()) {
     return;
   }
   const QUuid playlist_item_uuid = GetTrackObjectPathUuid(trackId);
@@ -855,7 +860,7 @@ void Mpris2::GoTo(const QDBusObjectPath &trackId) {
 }
 
 quint32 Mpris2::PlaylistCount() const {
-  return playlist_manager_->GetAllPlaylists().size();
+  return playlist_manager_->playlist_ids().size();
 }
 
 QStringList Mpris2::Orderings() const { return QStringList() << u"UserDefined"_s << u"Alphabetical"_s; }
@@ -868,9 +873,11 @@ MaybePlaylist Mpris2::ActivePlaylist() const {
 
   // The active playlist is the one being played, not the current one, which is the one shown.
   MaybePlaylist maybe_playlist;
+  // Even the placeholder in an invalid optional playlist must contain a valid D-Bus object path.
+  maybe_playlist.playlist.id = QDBusObjectPath(u"/"_s);
   Playlist *active_playlist = playlist_manager_->active();
-  maybe_playlist.valid = active_playlist != nullptr;
-  if (!active_playlist) {
+  maybe_playlist.valid = active_playlist && !playlist_manager_->IsAlbumPlaylist(active_playlist->id());
+  if (!maybe_playlist.valid) {
     return maybe_playlist;
   }
 
@@ -892,7 +899,7 @@ void Mpris2::ActivatePlaylist(const QDBusObjectPath &mpris2_playlist_id) {
   if (!ok) {
     return;
   }
-  if (!playlist_manager_->IsPlaylistOpen(playlist_id)) {
+  if (!playlist_manager_->IsPlaylistOpen(playlist_id) || playlist_manager_->IsAlbumPlaylist(playlist_id)) {
     qLog(Error) << "Playlist isn't opened!";
     return;
   }
@@ -909,13 +916,13 @@ void Mpris2::ActivatePlaylist(const QDBusObjectPath &mpris2_playlist_id) {
 
 MprisPlaylistList Mpris2::GetPlaylists(quint32 index, quint32 max_count, const QString &order, bool reverse_order) {
 
-  const QList<Playlist*> playlists = playlist_manager_->GetAllPlaylists();
+  const QList<int> playlists = playlist_manager_->playlist_ids();
   MprisPlaylistList ret;
   ret.reserve(playlists.count());
-  for (Playlist *playlist : playlists) {
+  for (const int id : playlists) {
     MprisPlaylist mpris_playlist;
-    mpris_playlist.id = MakePlaylistPath(playlist->id());
-    mpris_playlist.name = playlist_manager_->GetPlaylistName(playlist->id());
+    mpris_playlist.id = MakePlaylistPath(id);
+    mpris_playlist.name = playlist_manager_->GetPlaylistName(id);
     ret << mpris_playlist;
   }
 
@@ -940,11 +947,12 @@ MprisPlaylistList Mpris2::GetPlaylists(quint32 index, quint32 max_count, const Q
 
 void Mpris2::PlaylistChangedSlot(Playlist *playlist) {
 
-  MprisPlaylist mpris_playlist;
-  mpris_playlist.id = MakePlaylistPath(playlist->id());
-  mpris_playlist.name = playlist_manager_->GetPlaylistName(playlist->id());
-
-  Q_EMIT PlaylistChanged(mpris_playlist);
+  if (!playlist_manager_->IsAlbumPlaylist(playlist->id())) {
+    MprisPlaylist mpris_playlist;
+    mpris_playlist.id = MakePlaylistPath(playlist->id());
+    mpris_playlist.name = playlist_manager_->GetPlaylistName(playlist->id());
+    Q_EMIT PlaylistChanged(mpris_playlist);
+  }
 
   // Songs are added, removed or reordered, so songs can be played, or there can be a next or previous song now.
   // This is for all changes, the items added and removed signals are only sent for some, and the queue and album shuffle are updated after the songs are added, so notify when control returns to the event loop.
@@ -996,6 +1004,7 @@ void Mpris2::EmitActivePlaylistChanged() {
 
   // The track list is the one of the active playlist.
   EmitTrackListReplaced();
+  EmitNotification(u"CanEditTracks"_s, CanEditTracks(), u"org.mpris.MediaPlayer2.TrackList"_s);
 
   // The songs which can be played, and the next and previous songs are those of the active playlist.
   EmitCapabilities();

@@ -205,6 +205,10 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   SongList GetChildSongs(const QModelIndex &idx) const;
   SongList GetChildSongs(const QModelIndexList &indexes) const;
 
+  // Resolves a song or an album/descendant container to the complete album across discs.
+  // Search/rating filters are ignored, but the selected collection's directory scope is retained.
+  SongList AlbumSongs(const QModelIndex &source_index) const;
+
   bool CompareItems(CollectionItem *a, CollectionItem *b) const;
 
   bool HasParentAlbumGroupBy(CollectionItem *item) const;

@@ -42,6 +42,7 @@ class AutoExpandingTreeView : public QTreeView {
   void SetAutoOpen(bool v) { auto_open_ = v; }
   void SetExpandOnReset(bool v) { expand_on_reset_ = v; }
   void SetAddOnDoubleClick(bool v) { add_on_double_click_ = v; }
+  bool add_on_double_click() const { return add_on_double_click_; }
 
  public Q_SLOTS:
   void RecursivelyExpandSlot(const QModelIndex &idx);

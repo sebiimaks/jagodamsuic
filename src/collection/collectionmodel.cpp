@@ -1667,6 +1667,67 @@ bool CollectionModel::HasParentAlbumGroupBy(CollectionItem *item) const {
 
 }
 
+SongList CollectionModel::AlbumSongs(const QModelIndex &source_index) const {
+
+  if (!source_index.isValid() || source_index.model() != this) return SongList();
+  CollectionItem *selected_item = IndexToItem(source_index);
+  if (selected_item->type != CollectionItem::Type::Song &&
+      (selected_item->type != CollectionItem::Type::Container || !HasParentAlbumGroupBy(selected_item))) {
+    return SongList();
+  }
+
+  const auto in_collection = [this](const Song &song) {
+    return !filter_->filters_directories() || filter_->filter_directory_ids().contains(song.directory_id());
+  };
+
+  // Containers have no song metadata, and can include songs outside the named collection.
+  // Find an actual descendant in scope before using its album identity.
+  const Song *seed = nullptr;
+  QList<const CollectionItem*> pending;
+  pending << selected_item;
+  while (!pending.isEmpty() && !seed) {
+    const CollectionItem *item = pending.takeFirst();
+    if (item->type == CollectionItem::Type::Song) {
+      if (in_collection(item->metadata)) seed = &item->metadata;
+    }
+    else {
+      for (const CollectionItem *child : item->children) pending << child;
+    }
+  }
+  if (!seed) return SongList();
+
+  bool compare_year = false;
+  bool compare_original_year = false;
+  for (int level = 0; level < 3; ++level) {
+    const GroupBy group = options_active_.group_by[level];
+    if (group == GroupBy::None) break;
+    compare_year |= group == GroupBy::Year || group == GroupBy::YearAlbum || group == GroupBy::YearAlbumDisc;
+    compare_original_year |= group == GroupBy::OriginalYear || group == GroupBy::OriginalYearAlbum || group == GroupBy::OriginalYearAlbumDisc;
+  }
+
+  SongList songs;
+  for (const CollectionItem *item : song_nodes_) {
+    const Song &song = item->metadata;
+    if (!in_collection(song) || song.album() != seed->album() || song.album_id() != seed->album_id() ||
+        song.is_compilation() != seed->is_compilation() || (!song.is_compilation() && song.effective_albumartist() != seed->effective_albumartist()) ||
+        (options_active_.separate_albums_by_grouping && song.grouping() != seed->grouping()) ||
+        (compare_year && std::max(0, song.year()) != std::max(0, seed->year())) ||
+        (compare_original_year && std::max(0, song.effective_originalyear()) != std::max(0, seed->effective_originalyear()))) {
+      continue;
+    }
+    songs << song;
+  }
+
+  std::sort(songs.begin(), songs.end(), [](const Song &left, const Song &right) {
+    if (left.disc() != right.disc()) return left.disc() < right.disc();
+    if (left.track() != right.track()) return left.track() < right.track();
+    if (left.url() != right.url()) return left.url().toEncoded() < right.url().toEncoded();
+    return left.id() < right.id();
+  });
+  return songs;
+
+}
+
 qint64 CollectionModel::MaximumCacheSize(Settings *s, const char *size_id, const char *size_unit_id, const qint64 cache_size_default) {
 
   qint64 size = s->value(size_id, cache_size_default).toInt();

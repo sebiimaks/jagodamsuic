@@ -32,6 +32,7 @@
 #include <QFileInfo>
 #include <QList>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -174,6 +175,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void UpdateTotalAlbumCountAsync() override;
 
   SongList FindSongsInDirectory(const int id) override;
+  QSet<QString> FoldersWithUnavailableSongs(int id);
   SongList SongsWithMissingFingerprint(const int id) override;
   SongList SongsWithMissingLoudnessCharacteristics(const int id) override;
   CollectionSubdirectoryList SubdirsInDirectory(const int id) override;
@@ -300,6 +302,10 @@ class CollectionBackend : public CollectionBackendInterface {
   void ExpireSongs(const int directory_id, const int expire_unavailable_songs_days);
 
  Q_SIGNALS:
+  // Queued after the database updates of the scans before a manual scan, so it's received after the result of the scan before it.
+  void ManualScanStarted(quint64 request_id);
+  // Queued after a manual scan's database updates, before reporting its result to the UI.
+  void ManualScanFinished(quint64 request_id, const QString &message);
   void DirectoryAdded(const CollectionDirectory &dir, const CollectionSubdirectoryList &subdir);
   void DirectoryDeleted(const CollectionDirectory &dir);
 

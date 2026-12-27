@@ -43,6 +43,8 @@
 #include <QLabel>
 #include <QKeySequence>
 #include <QToolButton>
+#include <QActionGroup>
+#include <QSignalBlocker>
 #include <QUndoStack>
 #include <QtEvents>
 #include <QSettings>
@@ -61,6 +63,7 @@
 #include "playlistparsers/playlistparser.h"
 #include "ui_playlistcontainer.h"
 #include "widgets/searchfield.h"
+#include "widgets/headerdropdown.h"
 #include "constants/appearancesettings.h"
 #include "constants/playlistsettings.h"
 
@@ -69,6 +72,7 @@ using namespace Qt::Literals::StringLiterals;
 namespace {
 constexpr char kSettingsGroup[] = "Playlist";
 constexpr char kCurrentPlaylist[] = "current_playlist";
+constexpr char kViewMode[] = "view_mode";
 constexpr char kLastLoadPlaylist[] = "last_load_playlist";
 constexpr int kFilterDelayMs = 100;
 constexpr int kFilterDelayPlaylistSizeThreshold = 5000;
@@ -82,12 +86,41 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
       redo_(nullptr),
       playlist_(nullptr),
       starting_up_(true),
+      manager_initialized_(false),
+      restore_mode_pending_(true),
+      view_mode_(ViewMode::Playlists),
+      saved_view_mode_(ViewMode::Playlists),
+      playlists_mode_action_(nullptr),
+      album_mode_action_(nullptr),
       menu_(new QMenu(this)),
       show_clear_(true),
       no_matches_label_(nullptr),
       filter_timer_(new QTimer(this)) {
 
   ui_->setupUi(this);
+
+  Settings settings;
+  settings.beginGroup(kSettingsGroup);
+  if (settings.value(kViewMode, static_cast<int>(ViewMode::Playlists)).toInt() == static_cast<int>(ViewMode::Album)) {
+    saved_view_mode_ = ViewMode::Album;
+  }
+  settings.endGroup();
+
+  QMenu *mode_menu = new QMenu(ui_->view_mode_button);
+  QActionGroup *mode_actions = new QActionGroup(mode_menu);
+  mode_actions->setExclusive(true);
+  playlists_mode_action_ = mode_menu->addAction(tr("Playlist Mode"));
+  album_mode_action_ = mode_menu->addAction(tr("Album Mode"));
+  for (QAction *action : { playlists_mode_action_, album_mode_action_ }) {
+    action->setCheckable(true);
+    mode_actions->addAction(action);
+  }
+  QObject::connect(playlists_mode_action_, &QAction::triggered, this, [this]() { SetViewMode(ViewMode::Playlists); });
+  QObject::connect(album_mode_action_, &QAction::triggered, this, [this]() { SetViewMode(ViewMode::Album); });
+  ui_->view_mode_button->setMenu(mode_menu);
+  ui_->view_mode_button->SetWidthLabels({ tr("Playlist Mode"), tr("Album Mode") });
+  ui_->view_mode_button->setToolTip(tr("Choose the view to show"));
+  UpdateModeControls();
 
   no_matches_label_ = new QLabel(ui_->playlist);
   no_matches_label_->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
@@ -108,7 +141,7 @@ PlaylistContainer::PlaylistContainer(QWidget *parent)
   no_matches_font.setBold(true);
   no_matches_label_->setFont(no_matches_font);
 
-  // Tab bar, it's always shown since it shares its row with the filter field.
+  // The tab bar remains alive while Album mode shows a temporary playlist.
   ui_->tab_bar->setExpanding(false);
   ui_->tab_bar->setMovable(true);
   ui_->tab_bar->setDrawBase(false);
@@ -145,6 +178,61 @@ PlaylistContainer::~PlaylistContainer() { delete ui_; }
 
 PlaylistView *PlaylistContainer::view() const { return ui_->playlist; }
 
+void PlaylistContainer::SetViewMode(const ViewMode mode) {
+
+  restore_mode_pending_ = false;
+  if (view_mode_ == mode) {
+    SaveViewMode();
+    return;
+  }
+
+  view_mode_ = mode;
+  UpdateModeControls();
+  SaveViewMode();
+  // Change the UI before the synchronous CurrentChanged signal, so it cannot enter this transition again.
+  if (mode == ViewMode::Playlists && manager_) manager_->ShowPlaylists();
+  Q_EMIT ViewModeChanged(mode);
+
+}
+
+void PlaylistContainer::UpdateModeControls() {
+
+  const bool album = view_mode_ == ViewMode::Album;
+  playlists_mode_action_->setChecked(!album);
+  album_mode_action_->setChecked(album);
+  ui_->view_mode_button->SetLabel(album ? tr("Album Mode") : tr("Playlist Mode"));
+  ui_->view_mode_button->setAccessibleName(tr("View: %1").arg(album ? tr("Album Mode") : tr("Playlist Mode")));
+  ui_->tab_bar->setVisible(!album);
+  ui_->create_new->setVisible(!album);
+  ui_->menu_button->setVisible(!album);
+  ui_->album_title->setVisible(album);
+  const QString title = manager_ && manager_->IsAlbumPlaylist(manager_->current_id()) ? manager_->playlist_name(manager_->current_id()) : QString();
+  ui_->album_title->setText(title.isEmpty() ? tr("Select an album") : title);
+  ui_->album_title->setToolTip(title);
+  ui_->search_field->setPlaceholderText(album ? tr("Filter album") : tr("Filter playlist"));
+
+}
+
+void PlaylistContainer::SaveViewMode() {
+
+  if (restore_mode_pending_) return;
+  Settings settings;
+  settings.beginGroup(kSettingsGroup);
+  settings.setValue(kViewMode, static_cast<int>(view_mode_));
+
+}
+
+void PlaylistContainer::RestoreViewMode() {
+
+  if (!restore_mode_pending_ || !manager_initialized_ || !playlist_) return;
+  // MainWindow finishes connecting its album controller after the playlist manager is initialized.
+  QTimer::singleShot(0, this, [this]() {
+    if (!restore_mode_pending_) return;
+    SetViewMode(saved_view_mode_);
+  });
+
+}
+
 void PlaylistContainer::SetActions(const Actions &actions) {
 
   actions_ = actions;
@@ -161,7 +249,7 @@ void PlaylistContainer::SetActions(const Actions &actions) {
   QObject::connect(actions.previous_playlist, &QAction::triggered, this, &PlaylistContainer::GoToPreviousPlaylistTab);
   QObject::connect(actions.last_playlist, &QAction::triggered, this, &PlaylistContainer::GoToLastPlaylistTab);
   QObject::connect(actions.active_playlist, &QAction::triggered, this, &PlaylistContainer::GoToActivePlaylistTab);
-  QObject::connect(actions.close_playlist, &QAction::triggered, &*ui_->tab_bar, &PlaylistTabBar::CloseCurrentTab);
+  QObject::connect(actions.close_playlist, &QAction::triggered, this, &PlaylistContainer::CloseCurrentPlaylist);
   QObject::connect(&*ui_->tab_bar, &PlaylistTabBar::LastTabCloseRequested, this, &PlaylistContainer::LastTabCloseRequested);
   if (manager_) {
     QObject::connect(actions.save_all_playlists, &QAction::triggered, &*manager_, &PlaylistManager::SaveAllPlaylists);
@@ -191,6 +279,9 @@ void PlaylistContainer::SetManager(SharedPtr<PlaylistManager> manager) {
 
 void PlaylistContainer::SetViewModel(Playlist *playlist, const int scroll_position) {
 
+  const bool pending_filter = filter_timer_->isActive();
+  filter_timer_->stop();
+
   if (view()->selectionModel()) {
     QObject::disconnect(view()->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PlaylistContainer::SelectionChanged);
   }
@@ -205,21 +296,32 @@ void PlaylistContainer::SetViewModel(Playlist *playlist, const int scroll_positi
     QObject::disconnect(playlist_, &Playlist::rowsRemoved, this, &PlaylistContainer::UpdateNoMatchesLabel);
   }
 
+  // A mode change can arrive before the delayed filter update of a large playlist.
+  if (pending_filter && playlist_ && playlist_ != playlist) {
+    playlist_->filter()->SetFilterString(ui_->search_field->text());
+  }
+
   playlist_ = playlist;
 
   // Set the view
   playlist->IgnoreSorting(true);
   view()->setModel(playlist->filter());
   view()->SetPlaylist(playlist);
+  const bool album = manager_->IsAlbumPlaylist(manager_->current_id());
+  view()->SetStructuralEditingEnabled(!album);
   view()->selectionModel()->select(manager_->current_selection(), QItemSelectionModel::ClearAndSelect);
-  if (scroll_position != 0) view()->verticalScrollBar()->setValue(scroll_position);
+  view()->verticalScrollBar()->setValue(scroll_position);
   playlist->IgnoreSorting(false);
 
   QObject::connect(view()->selectionModel(), &QItemSelectionModel::selectionChanged, this, &PlaylistContainer::SelectionChanged);
   Q_EMIT ViewSelectionModelChanged();
 
   // Update filter
-  ui_->search_field->setText(playlist->filter()->filter_string());
+  {
+    // Restoring the text must not apply a filter again or jump to the playing track.
+    const QSignalBlocker blocker(ui_->search_field);
+    ui_->search_field->setText(playlist->filter()->filter_string());
+  }
 
   // Update the no matches label
   QObject::connect(playlist_->filter(), &QSortFilterProxyModel::modelReset, this, &PlaylistContainer::UpdateNoMatchesLabel);
@@ -231,15 +333,20 @@ void PlaylistContainer::SetViewModel(Playlist *playlist, const int scroll_positi
   UpdateNoMatchesLabel();
 
   // Ensure that tab is current
-  if (ui_->tab_bar->current_id() != manager_->current_id()) {
+  if (!album && ui_->tab_bar->current_id() != manager_->current_id()) {
     ui_->tab_bar->set_current_id(manager_->current_id());
   }
 
   // Sort out the undo/redo actions
   delete undo_;
   delete redo_;
-  undo_ = playlist->undo_stack()->createUndoAction(this, tr("Undo"));
-  redo_ = playlist->undo_stack()->createRedoAction(this, tr("Redo"));
+  // Disconnected actions cannot become enabled again when metadata updates touch the preview's undo stack.
+  undo_ = album ? new QAction(tr("Undo"), this) : playlist->undo_stack()->createUndoAction(this, tr("Undo"));
+  redo_ = album ? new QAction(tr("Redo"), this) : playlist->undo_stack()->createRedoAction(this, tr("Redo"));
+  if (album) {
+    undo_->setEnabled(false);
+    redo_->setEnabled(false);
+  }
   undo_->setIcon(IconLoader::Load(u"edit-undo"_s));
   undo_->setShortcut(QKeySequence::Undo);
   redo_->setIcon(IconLoader::Load(u"edit-redo"_s));
@@ -250,6 +357,14 @@ void PlaylistContainer::SetViewModel(Playlist *playlist, const int scroll_positi
   addAction(redo_);
 
   Q_EMIT UndoRedoActionsChanged(undo_, redo_);
+
+  const ViewMode mode = album ? ViewMode::Album : ViewMode::Playlists;
+  const bool mode_changed = view_mode_ != mode;
+  view_mode_ = mode;
+  UpdateModeControls();
+  SaveViewMode();
+  RestoreViewMode();
+  if (mode_changed) Q_EMIT ViewModeChanged(mode);
 
 }
 
@@ -319,7 +434,11 @@ void PlaylistContainer::PlaylistAdded(const int id, const QString &name, const b
 
 }
 
-void PlaylistContainer::Started() { starting_up_ = false; }
+void PlaylistContainer::Started() {
+  starting_up_ = false;
+  manager_initialized_ = true;
+  RestoreViewMode();
+}
 
 void PlaylistContainer::PlaylistClosed(const int id) {
 
@@ -331,7 +450,10 @@ void PlaylistContainer::PlaylistRenamed(const int id, const QString &new_name) {
   ui_->tab_bar->set_text_by_id(id, new_name);
 }
 
-void PlaylistContainer::NewPlaylist() { manager_->New(tr("Playlist")); }
+void PlaylistContainer::NewPlaylist() {
+  SetViewMode(ViewMode::Playlists);
+  manager_->New(tr("Playlist"));
+}
 
 void PlaylistContainer::LoadPlaylist() {
 
@@ -344,11 +466,14 @@ void PlaylistContainer::LoadPlaylist() {
 
   s.setValue(kLastLoadPlaylist, filename);
 
+  SetViewMode(ViewMode::Playlists);
   manager_->Load(filename);
 
 }
 
 void PlaylistContainer::SavePlaylist(const int id) {
+
+  if (view_mode_ == ViewMode::Album) return;
 
   // Use the tab name as the suggested name, the playlist can be another than the current playlist when it's saved from the tab bar.
   const QString suggested_name = ui_->tab_bar->tabText(id == -1 ? ui_->tab_bar->currentIndex() : ui_->tab_bar->index_of(id));
@@ -359,7 +484,19 @@ void PlaylistContainer::SavePlaylist(const int id) {
 
 void PlaylistContainer::ClearPlaylist() {}
 
+void PlaylistContainer::CloseCurrentPlaylist() {
+
+  if (view_mode_ == ViewMode::Album) {
+    SetViewMode(ViewMode::Playlists);
+    return;
+  }
+  ui_->tab_bar->CloseCurrentTab();
+
+}
+
 void PlaylistContainer::GoToNextPlaylistTab() {
+
+  if (ui_->tab_bar->count() == 0) return;
 
   // Get the next tab's id
   int id_next = ui_->tab_bar->id_of((ui_->tab_bar->currentIndex() + 1) % ui_->tab_bar->count());
@@ -369,6 +506,8 @@ void PlaylistContainer::GoToNextPlaylistTab() {
 }
 
 void PlaylistContainer::GoToPreviousPlaylistTab() {
+
+  if (ui_->tab_bar->count() == 0) return;
 
   // Get the next tab's id
   int id_previous = ui_->tab_bar->id_of((ui_->tab_bar->currentIndex() + ui_->tab_bar->count() - 1) % ui_->tab_bar->count());
@@ -399,7 +538,7 @@ void PlaylistContainer::GoToActivePlaylistTab() {
 
 void PlaylistContainer::Save() {
 
-  if (starting_up_) return;
+  if (starting_up_ || (manager_ && manager_->IsAlbumPlaylist(manager_->current_id()))) return;
 
   Settings s;
   s.beginGroup(kSettingsGroup);
@@ -410,7 +549,7 @@ void PlaylistContainer::Save() {
 
 void PlaylistContainer::AddHeaderWidget(QWidget *widget) {
 
-  ui_->layout_header->insertWidget(ui_->layout_header->indexOf(ui_->toolbar), widget);
+  ui_->layout_header->insertWidget(ui_->layout_header->indexOf(ui_->toolbar), widget, 0, Qt::AlignRight | Qt::AlignVCenter);
 
 }
 

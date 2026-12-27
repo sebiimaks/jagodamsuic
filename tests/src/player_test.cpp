@@ -223,6 +223,10 @@ class PlayerTest : public ::testing::Test {
     url_handler_.load_asynchronously = true;
   }
 
+  void UsePlayingTestEngine() {
+    player_->engine_ = make_shared<TestEngine>();
+  }
+
   // Saves that the playlist was playing when exiting, and enables resuming playback.
   static void SavePlaybackStatus(const int playlist_id, const EngineBase::State state = EngineBase::State::Playing) {
     Settings s;
@@ -273,6 +277,36 @@ class PlayerTest : public ::testing::Test {
 };
 
 namespace {
+
+TEST_F(PlayerTest, BrowsingAlbumKeepsPreloadingFromPlayingPlaylist) {
+
+  Playlist *playing = playlist_manager_->active();
+  const auto current_item = playing->current_item();
+  playlist_manager_->ShowAlbum(SongList{MakeItem(u"other album"_s)->EffectiveMetadata()}, u"Other album"_s);
+
+  TrackAboutToEnd();
+
+  EXPECT_EQ(playing, playlist_manager_->active());
+  EXPECT_EQ(current_item, playing->current_item());
+  EXPECT_EQ(QList<QUrl>() << QUrl(u"test:second"_s), url_handler_.started_urls);
+
+}
+
+TEST_F(PlayerTest, AlbumPlaybackIsNotSavedAsAResumablePlaylist) {
+
+  const QScopeGuard cleanup([]() { RemoveResumeSettings(); });
+  UsePlayingTestEngine();
+  playlist_manager_->ShowAlbum(SongList{MakeItem(u"album"_s)->EffectiveMetadata()}, u"Album"_s);
+  playlist_manager_->SetActiveToCurrent();
+  player_->SavePlaybackStatus();
+
+  Settings s;
+  s.beginGroup("Player");
+  EXPECT_EQ(static_cast<int>(EngineBase::State::Empty), s.value("playback_state").toInt());
+  EXPECT_EQ(-1, s.value("playback_playlist").toInt());
+  EXPECT_EQ(0, s.value("playback_position").toInt());
+
+}
 
 // The next track is preloaded when the current track is about to end.
 TEST_F(PlayerTest, PreloadsNextTrack) {

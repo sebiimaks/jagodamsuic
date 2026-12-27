@@ -67,11 +67,17 @@ class PlaylistManager : public PlaylistManagerInterface {
   int current_id() const override { return current_; }
   int active_id() const override { return active_; }
 
-  QList<int> playlist_ids() const override { return playlists_.keys(); }
+  QList<int> playlist_ids() const override;
   QString playlist_name(const int id) const override { return playlists_[id].name; }
   Playlist *playlist(const int id) const override { return playlists_[id].p; }
   Playlist *current() const override { return playlist(current_id()); }
   Playlist *active() const override { return playlist(active_id()); }
+
+  bool IsAlbumPlaylist(const int id) const;
+  int last_playlist_id() const { return last_playlist_; }
+  // Album previews are kept only for this session, independently of the user's playlists.
+  Playlist *ShowAlbum(const SongList &songs, const QString &title);
+  void ShowPlaylists();
 
   // Returns the collection of playlists managed by this PlaylistManager.
   QList<Playlist*> GetAllPlaylists() const override;
@@ -151,6 +157,7 @@ class PlaylistManager : public PlaylistManagerInterface {
 
  Q_SIGNALS:
   void PendingPlaylistsSaved();
+  void StatusMessage(const QString &message, int timeout);
 
  private Q_SLOTS:
   void OneOfPlaylistsChanged();
@@ -166,7 +173,8 @@ class PlaylistManager : public PlaylistManagerInterface {
   // Closes the playlist, and removes it when delete_playlist is true or it's not a favorite, otherwise its pending changes are saved.
   bool ClosePlaylist(const int id, const bool delete_playlist);
   // Connects the playlist to the playlist manager, and adds it to the open playlists.
-  void RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite);
+  void RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite, const bool album = false);
+  void RemoveUnusedAlbumPlaylists();
   // Disconnects the connections made by RegisterPlaylist(), the other connections, like saving the pending changes when exiting, are kept.
   void UnregisterPlaylist(Playlist *playlist);
   // Keeps a closed favorite playlist until its pending changes are saved, after it's restored when it's still restoring.
@@ -180,11 +188,12 @@ class PlaylistManager : public PlaylistManagerInterface {
 
  private:
   struct Data {
-    explicit Data(Playlist *_p = nullptr, const QString &_name = QString()) : p(_p), name(_name), scroll_position(0) {}
+    explicit Data(Playlist *_p = nullptr, const QString &_name = QString(), const bool _album = false) : p(_p), name(_name), scroll_position(0), album(_album) {}
     Playlist *p;
     QString name;
     QItemSelection selection;
     int scroll_position;
+    bool album;
   };
 
   const SharedPtr<TaskManager> task_manager_;
@@ -208,6 +217,9 @@ class PlaylistManager : public PlaylistManagerInterface {
 
   int current_;
   int active_;
+  int last_playlist_;
+  int album_preview_;
+  int next_album_id_;
 
   // Closed favorite playlists, kept until their pending changes are saved, they are used again when they are opened before that.
   struct ClosedPlaylist {
