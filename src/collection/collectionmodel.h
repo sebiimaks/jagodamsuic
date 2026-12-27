@@ -242,11 +242,16 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void UpdateSongsInternal(const SongList &songs);
   void RemoveSongsInternal(const SongList &songs);
   void RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &sort_text_containers);
-  void UpdateContainerSortTexts(const CollectionItem *item, const Song &old_song, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
+  struct RegroupedSong {
+    Song old_song;
+    int first_changed_level;
+  };
+  void RefreshDirectorySortTexts();
+  void UpdateContainerSortTexts(const CollectionItem *item, const Song &old_song, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys, int unchanged_levels = 3);
   QString ContainerSortText(const int container_level, const Song &song, QString &divider_key) const;
   void SetContainerSortText(CollectionItem *container, const QString &sort_text, const QString &divider_key, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
   void UpdateContainerSortTextFromSongs(CollectionItem *container, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
-  void UpdateContainerSortTextsFromSongs(const QSet<CollectionItem*> &containers);
+  void UpdateContainerSortTextsFromSongs(const QSet<CollectionItem*> &containers, const QList<RegroupedSong> &regrouped = {});
   void RemoveUnusedDividers(const QSet<QString> &divider_keys);
   void RemoveSiblingNodes(CollectionItem *parent, QList<CollectionItem*> nodes);
   void DispatchUpdate(const CollectionModelUpdate &update);

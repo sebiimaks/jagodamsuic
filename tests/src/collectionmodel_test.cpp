@@ -704,6 +704,90 @@ TEST_F(CollectionModelTest, ContainerIsNotMovedWhenSongWithItsSortTextIsMovedToO
 
 }
 
+TEST_F(CollectionModelTest, RenamingAnAlbumAlsoRefreshesItsArtistSortTag) {
+
+  Song edited = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  edited.set_albumartist(u"Frank Zappa"_s);
+  Song other = MakeSongWithId(2, u"Frank Zappa"_s, u"Apostrophe"_s);
+  other.set_albumartist(u"Frank Zappa"_s);
+  model_->AddReAddOrUpdate(SongList() << edited << other);
+  Drain();
+  ASSERT_EQ(QStringList() << u"F"_s << u"Frank Zappa"_s, TopLevelTexts());
+
+  edited.set_album(u"Hot Rats (Remaster)"_s);
+  edited.set_albumartistsort(u"Zappa, Frank"_s);
+  model_->AddReAddOrUpdate(SongList() << edited);
+  Drain();
+  EXPECT_EQ(QStringList() << u"Z"_s << u"Frank Zappa"_s, TopLevelTexts());
+
+}
+
+TEST_F(CollectionModelTest, HiddenSortEditsOnlyAffectTheirOwnCollection) {
+
+  Song first = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  first.set_albumartist(u"Frank Zappa"_s);
+  first.set_directory_id(1);
+  Song second = MakeSongWithId(2, u"Frank Zappa"_s, u"Hot Rats"_s);
+  second.set_albumartist(u"Frank Zappa"_s);
+  second.set_directory_id(2);
+  model_->AddReAddOrUpdate(SongList() << first << second);
+  Drain();
+  collection_filter_->SetFilterDirectoryIds({1});
+  const QStringList first_group = QStringList() << u"F"_s << u"Frank Zappa"_s;
+  const QStringList second_group = QStringList() << u"Z"_s << u"Frank Zappa"_s;
+  ASSERT_EQ(first_group, TopLevelTexts());
+
+  second.set_albumartistsort(u"Zappa, Frank"_s);
+  model_->AddReAddOrUpdate(SongList() << second);
+  Drain();
+  EXPECT_EQ(first_group, TopLevelTexts());
+  collection_filter_->SetFilterDirectoryIds({2});
+  EXPECT_EQ(second_group, TopLevelTexts());
+  EXPECT_EQ(QList<int>({2}), SongIds(VisibleSongs()));
+  collection_filter_->SetFilterDirectoryIds({1});
+  EXPECT_EQ(first_group, TopLevelTexts());
+  EXPECT_EQ(QList<int>({1}), SongIds(VisibleSongs()));
+
+}
+
+TEST_F(CollectionModelTest, SortKeysFollowVisibleAdditionsMovesAndRemovals) {
+
+  collection_filter_->SetFilterDirectoryIds({1});
+  Song hidden = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  hidden.set_albumartist(u"Frank Zappa"_s);
+  hidden.set_directory_id(2);
+  model_->AddReAddOrUpdate(SongList() << hidden);
+  Drain();
+  ASSERT_TRUE(TopLevelTexts().isEmpty());
+
+  Song shown = MakeSongWithId(2, u"Frank Zappa"_s, u"Hot Rats"_s);
+  shown.set_albumartist(u"Frank Zappa"_s);
+  shown.set_albumartistsort(u"Zappa, Frank"_s);
+  shown.set_directory_id(1);
+  model_->AddReAddOrUpdate(SongList() << shown);
+  Drain();
+  const QStringList shown_group = QStringList() << u"Z"_s << u"Frank Zappa"_s;
+  EXPECT_EQ(shown_group, TopLevelTexts());
+
+  Song moved = MakeSongWithId(3, u"Frank Zappa"_s, u"Hot Rats"_s);
+  moved.set_albumartist(u"Frank Zappa"_s);
+  moved.set_albumartistsort(u"Artist name"_s);
+  moved.set_directory_id(1);
+  model_->AddReAddOrUpdate(SongList() << moved);
+  Drain();
+  model_->RemoveSongs(SongList() << shown);
+  Drain();
+  EXPECT_EQ(QStringList() << u"A"_s << u"Frank Zappa"_s, TopLevelTexts());
+
+  moved.set_directory_id(2);
+  hidden.set_directory_id(1);
+  model_->AddReAddOrUpdate(SongList() << moved << hidden);
+  Drain();
+  EXPECT_EQ(QStringList() << u"F"_s << u"Frank Zappa"_s, TopLevelTexts());
+  EXPECT_EQ(QList<int>({1}), SongIds(VisibleSongs()));
+
+}
+
 TEST_F(CollectionModelTest, BulkSortTagChangesRespectDirectoryScope) {
 
   SongList songs;

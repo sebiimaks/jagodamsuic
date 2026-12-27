@@ -274,6 +274,7 @@ void CollectionFilter::SetFilterDirectoryIds(const QSet<int> &directory_ids) {
   filter_options_.set_directory_ids(directory_ids);
   CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
   EndRowsFilterChange();
+  Q_EMIT DirectoryFilterChanged();
 
 }
 
@@ -285,6 +286,7 @@ void CollectionFilter::ClearFilterDirectoryIds() {
   filter_options_.clear_directory_ids();
   CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
   EndRowsFilterChange();
+  Q_EMIT DirectoryFilterChanged();
 
 }
 
