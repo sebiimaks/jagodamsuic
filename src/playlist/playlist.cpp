@@ -635,7 +635,8 @@ void Playlist::ReloadItem(const QPersistentModelIndex &idx, PlaylistItemPtr item
   const quint64 current_save_generation = saved ? save_generation : item->save_generation();
 
   const Song original_song = item->OriginalMetadata();
-  if (!original_song.url().isLocalFile()) {
+  // The backing file's tags and duration describe the whole recording, not this CUE track.
+  if (!original_song.url().isLocalFile() || original_song.has_cue()) {
     ReloadItemComplete(idx, item, Song(), saved, current_save_generation, fallback_metadata, editing_finished);
     return;
   }
@@ -2625,6 +2626,7 @@ void Playlist::RescanItems(const QList<int> &rows) {
 
   QList<QPair<QPersistentModelIndex, PlaylistItemPtr>> items;
   QSet<const PlaylistItem*> seen;
+  bool skipped_cue_tracks = false;
   for (const int row : rows) {
     if (!has_item_at(row)) continue;
     const PlaylistItemPtr item = item_at(row);
@@ -2632,11 +2634,15 @@ void Playlist::RescanItems(const QList<int> &rows) {
     if (!item || !idx.isValid() || seen.contains(item.get())) continue;
     const Song song = item->OriginalMetadata();
     if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile()) continue;
+    if (song.has_cue()) {
+      skipped_cue_tracks = true;
+      continue;
+    }
     seen.insert(item.get());
     items.append(qMakePair(idx, item));
   }
   if (items.isEmpty()) {
-    Q_EMIT StatusMessage(tr("No local tracks to rescan."), 5000);
+    Q_EMIT StatusMessage(skipped_cue_tracks ? tr("Skipped CUE tracks to preserve their individual tags.") : tr("No local tracks to rescan."), 5000);
     return;
   }
   if (!task_manager_ || !tagger_client_) {

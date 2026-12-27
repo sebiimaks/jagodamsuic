@@ -418,6 +418,73 @@ bool IsCoverPicture(const TagLib::ID3v2::AttachedPictureFrame::Type type) {
   return type == TagLib::ID3v2::AttachedPictureFrame::FrontCover || type == TagLib::ID3v2::AttachedPictureFrame::Other;
 }
 
+bool IsVariousArtists(const Song &song) {
+
+  return song.artist().compare("various artists"_L1, Qt::CaseInsensitive) == 0 || song.albumartist().compare("various artists"_L1, Qt::CaseInsensitive) == 0;
+
+}
+
+// Keep an explicit "0" when removing the flag would make the next read infer a compilation.
+QString CompilationValue(const Song &song, const bool has_compilation) {
+
+  if (song.compilation()) return u"1"_s;
+  if (has_compilation || IsVariousArtists(song)) return u"0"_s;
+  return QString();
+
+}
+
+void ClearTags(Song *song) {
+
+  song->set_title(QString());
+  song->set_titlesort(QString());
+  song->set_artist(QString());
+  song->set_artistsort(QString());
+  song->set_album(QString());
+  song->set_albumsort(QString());
+  song->set_albumartist(QString());
+  song->set_albumartistsort(QString());
+  song->set_composer(QString());
+  song->set_composersort(QString());
+  song->set_performer(QString());
+  song->set_performersort(QString());
+  song->set_grouping(QString());
+  song->set_genre(QString());
+  song->set_comment(QString());
+  song->set_track(-1);
+  song->set_disc(-1);
+  song->set_year(-1);
+  song->set_originalyear(-1);
+  song->set_compilation(false);
+  song->set_bpm(-1);
+  song->set_mood(QString());
+  song->set_initial_key(QString());
+  song->set_art_embedded(false);
+  song->set_id3v2_version(0);
+
+  song->set_acoustid_id(QString());
+  song->set_acoustid_fingerprint(QString());
+  song->set_musicbrainz_album_artist_id(QString());
+  song->set_musicbrainz_artist_id(QString());
+  song->set_musicbrainz_original_artist_id(QString());
+  song->set_musicbrainz_album_id(QString());
+  song->set_musicbrainz_original_album_id(QString());
+  song->set_musicbrainz_recording_id(QString());
+  song->set_musicbrainz_track_id(QString());
+  song->set_musicbrainz_disc_id(QString());
+  song->set_musicbrainz_release_group_id(QString());
+  song->set_musicbrainz_work_id(QString());
+
+  if (song->lyrics_storage_type() == Song::StorageType::Tag) {
+    song->set_lyrics(QString());
+    song->set_lyrics_storage_type(Song::StorageType::None);
+  }
+  if (song->synced_lyrics_storage_type() == Song::StorageType::Tag) {
+    song->set_synced_lyrics(QString());
+    song->set_synced_lyrics_storage_type(Song::StorageType::None);
+  }
+
+}
+
 }  // namespace
 
 class FileRefFactory {
@@ -591,7 +658,14 @@ bool TaggerTagLib::SaveFile(TagLib::FileRef *fileref, const TagID3v2Version tag_
 
 TaggerResult TaggerTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) const {
 
-  song->set_filetype(GuessFileType(&*fileref));
+  const Song::FileType filetype = GuessFileType(&*fileref);
+  if (filetype == Song::FileType::Unknown) {
+    return TaggerResult::ErrorCode::Unsupported;
+  }
+
+  // Only clear stale fields once TagLib has opened and recognized the file.
+  ClearTags(song);
+  song->set_filetype(filetype);
 
   if (fileref->audioProperties()) {
     song->set_bitrate(fileref->audioProperties()->bitrate());
@@ -749,18 +823,7 @@ TaggerResult TaggerTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) 
     }
   }
 
-  if (compilation.isEmpty()) {
-    // Compilation wasn't set, but if the artist is VA assume it's a compilation
-    const QString &albumartist = song->albumartist();
-    const QString &artist = song->artist();
-    if (artist.compare("various artists"_L1) == 0 || albumartist.compare("various artists"_L1) == 0) {
-      song->set_compilation(true);
-    }
-  }
-  else {
-    song->set_compilation(compilation.toInt() == 1);
-  }
-
+  song->set_compilation(compilation.isEmpty() ? IsVariousArtists(*song) : compilation.toInt() == 1);
 
   // Set integer fields to -1 if they're not valid
 
@@ -772,10 +835,6 @@ TaggerResult TaggerTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) 
   if (song->bitdepth() <= 0) { song->set_bitdepth(-1); }
   if (song->bitrate() <= 0) { song->set_bitrate(-1); }
   if (song->lastplayed() <= 0) { song->set_lastplayed(-1); }
-
-  if (song->filetype() == Song::FileType::Unknown) {
-    return TaggerResult::ErrorCode::Unsupported;
-  }
 
   return TaggerResult::ErrorCode::Success;
 
@@ -1074,19 +1133,11 @@ void TaggerTagLib::ParseVorbisComments(const TagLib::Ogg::FieldListMap &map, QSt
 
   if (map.contains(kVorbisComment_FMPS_Playcount) && song->playcount() <= 0) {
     const int playcount = TagLibStringToQString(map[kVorbisComment_FMPS_Playcount].front()).trimmed().toInt();
-    song->set_playcount(static_cast<uint>(playcount));
+    if (playcount > 0) {
+      song->set_playcount(static_cast<uint>(playcount));
+    }
   }
   if (map.contains(kVorbisComment_FMPS_Rating) && song->rating() <= 0) song->set_rating(TagLibStringToQString(map[kVorbisComment_FMPS_Rating].front()).trimmed().toFloat());
-
-  // When reading into an existing song, lyrics read from the tags before are cleared, since LYRICS can have changed between plain and synchronized lyrics, or the fields can have been removed.
-  if (song->lyrics_storage_type() == Song::StorageType::Tag) {
-    song->set_lyrics(QString());
-    song->set_lyrics_storage_type(Song::StorageType::None);
-  }
-  if (song->synced_lyrics_storage_type() == Song::StorageType::Tag) {
-    song->set_synced_lyrics(QString());
-    song->set_synced_lyrics_storage_type(Song::StorageType::None);
-  }
 
   // LYRICS can contain either synchronized or plain lyrics, synchronized lyrics in it take precedence over SYNCEDLYRICS and UNSYNCEDLYRICS takes precedence over plain lyrics in it.
   // SYNCEDLYRICS which is not valid LRC is read as plain lyrics, with the lowest precedence, since it can't be saved back as synchronized lyrics.
@@ -1207,8 +1258,6 @@ void TaggerTagLib::ParseAPETags(const TagLib::APE::ItemListMap &map, QString *di
 
 void TaggerTagLib::ParseMP4Tags(TagLib::MP4::Tag *tag, QString *disc, QString *compilation, Song *song) const {
 
-  Q_UNUSED(compilation);
-
   // Find album artists
   if (tag->item(kMP4_AlbumArtist).isValid()) {
     const TagLib::StringList album_artists = tag->item(kMP4_AlbumArtist).toStringList();
@@ -1240,8 +1289,9 @@ void TaggerTagLib::ParseMP4Tags(TagLib::MP4::Tag *tag, QString *disc, QString *c
     song->set_originalyear(TagLibStringToQString(tag->item(kMP4_OriginalYear).toStringList().toString('\n')).left(4).toInt());
   }
 
+  // An explicit false must take precedence over the artist fallback.
   if (tag->item(kMP4_Compilation).isValid()) {
-    song->set_compilation(tag->item(kMP4_Compilation).toBool());
+    *compilation = tag->item(kMP4_Compilation).toBool() ? u"1"_s : u"0"_s;
   }
 
   {
@@ -1702,7 +1752,7 @@ bool TaggerTagLib::SetID3v2Tag(TagLib::ID3v2::Tag *tag, const Song &song, const 
   SetTextFrame(kID3v2_AlbumSort, song.albumsort().isEmpty() ? QString() : song.albumsort(), tag);
   SetTextFrame(kID3v2_ArtistSort, song.artistsort().isEmpty() ? QString() : song.artistsort(), tag);
   SetTextFrame(kID3v2_TitleSort, song.titlesort().isEmpty() ? QString() : song.titlesort(), tag);
-  SetTextFrame(kID3v2_Compilation, song.compilation() ? QString::number(1) : QString(), tag);
+  SetTextFrame(kID3v2_Compilation, CompilationValue(song, !tag->frameList(kID3v2_Compilation).isEmpty()), tag);
   // Lyrics stored elsewhere, in the database only or in an LRC file next to the media file, are not written to the tags.
   if (WriteLyricsToTags(song.lyrics_storage_type())) {
     SetUnsyncLyricsFrame(song.lyrics().isEmpty() ? QString() : song.lyrics(), tag);
@@ -1721,31 +1771,28 @@ bool TaggerTagLib::SetID3v2Tag(TagLib::ID3v2::Tag *tag, const Song &song, const 
 void TaggerTagLib::SetTextFrame(const char *id, const QString &value, TagLib::ID3v2::Tag *tag) const {
 
   const TagLib::ByteVector id_vector(id);
-  QList<TagLib::ByteVector> frames_buffer;
 
-  // Store and clear existing frames
-  while (tag->frameListMap().contains(id_vector) && tag->frameListMap()[id_vector].size() != 0) {
-    frames_buffer.push_back(tag->frameListMap()[id_vector].front()->render());
-    tag->removeFrame(tag->frameListMap()[id_vector].front());
+  if (value.isEmpty()) {
+    tag->removeFrames(id_vector);
+    return;
   }
 
-  if (value.isEmpty()) return;
-
-  // If no frames stored create empty frame
-  if (frames_buffer.isEmpty()) {
-    TagLib::ID3v2::TextIdentificationFrame frame(id_vector, TagLib::String::UTF8);
-    frames_buffer.push_back(frame.render());
-  }
-
-  // Update and add the frames
-  for (int i = 0; i < frames_buffer.size(); ++i) {
-    TagLib::ID3v2::TextIdentificationFrame *frame = new TagLib::ID3v2::TextIdentificationFrame(frames_buffer.at(i));
-    if (i == 0) {
+  // The text of the first frame is replaced, and the other frames are kept as they are.
+  // The frames are not rendered and parsed again, since the frames of an ID3v2.3 tag are rendered with the ID3v2.3 frame size, which is parsed as an ID3v2.4 frame size, so the text of longer frames was truncated.
+  const TagLib::ID3v2::FrameList frames = tag->frameList(id_vector);
+  if (!frames.isEmpty()) {
+    if (TagLib::ID3v2::TextIdentificationFrame *frame = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frames.front())) {
       frame->setText(QStringToTagLibString(value));
+      return;
     }
-    // Add frame takes ownership and clears the memory
-    tag->addFrame(frame);
+    // A frame which could not be parsed as a text frame is replaced.
+    tag->removeFrame(frames.front());
   }
+
+  TagLib::ID3v2::TextIdentificationFrame *frame = new TagLib::ID3v2::TextIdentificationFrame(id_vector, TagLib::String::UTF8);
+  frame->setText(QStringToTagLibString(value));
+  // The tag takes ownership of the frame.
+  tag->addFrame(frame);
 
 }
 
@@ -1767,33 +1814,29 @@ void TaggerTagLib::SetUserTextFrame(const QString &description, const QString &v
 
 void TaggerTagLib::SetUnsyncLyricsFrame(const QString &value, TagLib::ID3v2::Tag *tag) const {
 
-  TagLib::ByteVector id_vector(kID3v2_UnsychronizedLyrics);
-  QList<TagLib::ByteVector> frames_buffer;
+  const TagLib::ByteVector id_vector(kID3v2_UnsychronizedLyrics);
 
-  // Store and clear existing frames
-  while (tag->frameListMap().contains(id_vector) && tag->frameListMap()[id_vector].size() != 0) {
-    frames_buffer.push_back(tag->frameListMap()[id_vector].front()->render());
-    tag->removeFrame(tag->frameListMap()[id_vector].front());
+  if (value.isEmpty()) {
+    tag->removeFrames(id_vector);
+    return;
   }
 
-  if (value.isEmpty()) return;
-
-  // If no frames stored create empty frame
-  if (frames_buffer.isEmpty()) {
-    TagLib::ID3v2::UnsynchronizedLyricsFrame frame(TagLib::String::UTF8);
-    frame.setDescription("Strawberry editor");
-    frames_buffer.push_back(frame.render());
-  }
-
-  // Update and add the frames
-  for (int i = 0; i < frames_buffer.size(); ++i) {
-    TagLib::ID3v2::UnsynchronizedLyricsFrame *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(frames_buffer.at(i));
-    if (i == 0) {
+  // The lyrics of the first frame are replaced, and the other frames are kept as they are, see SetTextFrame().
+  const TagLib::ID3v2::FrameList frames = tag->frameList(id_vector);
+  if (!frames.isEmpty()) {
+    if (TagLib::ID3v2::UnsynchronizedLyricsFrame *frame = dynamic_cast<TagLib::ID3v2::UnsynchronizedLyricsFrame*>(frames.front())) {
       frame->setText(QStringToTagLibString(value));
+      return;
     }
-    // add frame takes ownership and clears the memory
-    tag->addFrame(frame);
+    // A frame which could not be parsed as a lyrics frame is replaced.
+    tag->removeFrame(frames.front());
   }
+
+  TagLib::ID3v2::UnsynchronizedLyricsFrame *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
+  frame->setDescription("Strawberry editor");
+  frame->setText(QStringToTagLibString(value));
+  // The tag takes ownership of the frame.
+  tag->addFrame(frame);
 
 }
 
@@ -1952,7 +1995,7 @@ bool TaggerTagLib::SetVorbisComments(TagLib::Ogg::XiphComment *vorbis_comment, c
   vorbis_comment->addField(kVorbisComment_Grouping1, QStringToTagLibString(song.grouping()), true);
   vorbis_comment->addField(kVorbisComment_Track, QStringToTagLibString(NumberWithTotal(song.track(), previous_track)), true);
   vorbis_comment->addField(kVorbisComment_Disc, QStringToTagLibString(NumberWithTotal(song.disc(), previous_disc)), true);
-  vorbis_comment->addField(kVorbisComment_Compilation, QStringToTagLibString(song.compilation() ? u"1"_s : QString()), true);
+  vorbis_comment->addField(kVorbisComment_Compilation, QStringToTagLibString(CompilationValue(song, fields.contains(kVorbisComment_Compilation))), true);
 
   // Try to be coherent, the two forms are used but the first one is preferred
 
@@ -1996,7 +2039,7 @@ void TaggerTagLib::SetAPETag(TagLib::APE::Tag *tag, const Song &song, const QStr
   if (WriteLyricsToTags(song.synced_lyrics_storage_type())) {
     SetSyncedLyrics(tag, song.synced_lyrics());
   }
-  tag->addValue(kAPE_Compilation, QStringToTagLibString(song.compilation() ? QString::number(1) : QString()), true);
+  tag->addValue(kAPE_Compilation, QStringToTagLibString(CompilationValue(song, items.contains(kAPE_Compilation))), true);
   if (!song.musicbrainz_recording_id().isEmpty()) {
     tag->setItem(kAPE_MusicBrainz_TackId, TagLib::APE::Item(kAPE_MusicBrainz_TackId, TagLib::StringList(QStringToTagLibString(song.musicbrainz_recording_id()))));
   }

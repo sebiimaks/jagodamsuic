@@ -58,6 +58,7 @@
 #include <taglib/popularimeterframe.h>
 #include <taglib/textidentificationframe.h>
 #include <taglib/commentsframe.h>
+#include <taglib/unsynchronizedlyricsframe.h>
 #include <taglib/flacfile.h>
 #include <taglib/xiphcomment.h>
 #include <taglib/wavpackfile.h>
@@ -139,6 +140,114 @@ class TaggerTest : public ::testing::Test {
     loop.exec();
 
     return reply->result();
+
+  }
+
+  // Check both the stored value and the interpretation after a fresh read.
+  void CheckNotCompilationIsKept(const QString &filename, const std::function<QStringList()> &compilation_values, const std::function<void()> &remove_compilation) const {
+
+    // Leave ordinary unmarked tracks unmarked.
+    remove_compilation();
+    Song song;
+    song.set_title(u"Title"_s);
+    ASSERT_TRUE(WriteSongToFile(song, filename).success());
+    EXPECT_TRUE(compilation_values().isEmpty());
+
+    song.set_compilation(true);
+    ASSERT_TRUE(WriteSongToFile(song, filename).success());
+    EXPECT_EQ(QStringList() << u"1"_s, compilation_values());
+
+    // Explicitly clearing an existing flag should persist.
+    song.set_compilation(false);
+    ASSERT_TRUE(WriteSongToFile(song, filename).success());
+    EXPECT_EQ(QStringList() << u"0"_s, compilation_values());
+
+    // An explicit zero prevents the artist fallback even on the first save.
+    remove_compilation();
+    song.set_albumartist(u"Various Artists"_s);
+    ASSERT_TRUE(WriteSongToFile(song, filename).success());
+    EXPECT_EQ(QStringList() << u"0"_s, compilation_values());
+    song = ReadSongFromFile(filename);
+    ASSERT_EQ(u"Various Artists"_s, song.albumartist());
+    EXPECT_FALSE(song.compilation());
+
+    // Editing an unrelated field must preserve the flag.
+    song.set_title(u"New Title"_s);
+    ASSERT_TRUE(WriteSongToFile(song, filename).success());
+    EXPECT_EQ(QStringList() << u"0"_s, compilation_values());
+    EXPECT_FALSE(ReadSongFromFile(filename).compilation());
+
+    // Without the compilation value, the artist still makes it a compilation.
+    remove_compilation();
+    EXPECT_TRUE(ReadSongFromFile(filename).compilation());
+
+  }
+
+  // Writes all the tags, reads them, then writes only a title and reads the file again into the song read before, like when a playlist item or the song editor reloads a file.
+  void TestRereadingRemovedTags(const QString &resource) const {
+
+    TemporaryResource r(resource);
+
+    {
+      Song song;
+      song.set_title(u"strawberry title"_s);
+      song.set_titlesort(u"strawberry title sort"_s);
+      song.set_artist(u"strawberry artist"_s);
+      song.set_artistsort(u"strawberry artist sort"_s);
+      song.set_album(u"strawberry album"_s);
+      song.set_albumsort(u"strawberry album sort"_s);
+      song.set_albumartist(u"strawberry album artist"_s);
+      song.set_albumartistsort(u"strawberry album artist sort"_s);
+      song.set_composer(u"strawberry composer"_s);
+      song.set_composersort(u"strawberry composer sort"_s);
+      song.set_performer(u"strawberry performer"_s);
+      song.set_performersort(u"strawberry performer sort"_s);
+      song.set_grouping(u"strawberry grouping"_s);
+      song.set_genre(u"strawberry genre"_s);
+      song.set_comment(u"strawberry comment"_s);
+      song.set_lyrics(u"strawberry lyrics"_s);
+      song.set_lyrics_storage_type(Song::StorageType::Tag);
+      song.set_track(12);
+      song.set_disc(3);
+      song.set_year(2019);
+      song.set_compilation(true);
+      ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+    }
+
+    const Song song = ReadSongFromFile(r.fileName());
+    ASSERT_EQ(u"strawberry album artist"_s, song.albumartist());
+    ASSERT_EQ(u"strawberry lyrics"_s, song.lyrics());
+    ASSERT_TRUE(song.compilation());
+
+    {
+      Song song_title_only;
+      song_title_only.set_title(u"new title"_s);
+      ASSERT_TRUE(WriteSongToFile(song_title_only, r.fileName()).success());
+    }
+
+    const Song song_reread = ReadSongFromFile(r.fileName(), song);
+    EXPECT_EQ(u"new title"_s, song_reread.title());
+    EXPECT_TRUE(song_reread.titlesort().isEmpty());
+    EXPECT_TRUE(song_reread.artist().isEmpty());
+    EXPECT_TRUE(song_reread.artistsort().isEmpty());
+    EXPECT_TRUE(song_reread.album().isEmpty());
+    EXPECT_TRUE(song_reread.albumsort().isEmpty());
+    EXPECT_TRUE(song_reread.albumartist().isEmpty());
+    EXPECT_TRUE(song_reread.albumartistsort().isEmpty());
+    EXPECT_TRUE(song_reread.composer().isEmpty());
+    EXPECT_TRUE(song_reread.composersort().isEmpty());
+    EXPECT_TRUE(song_reread.performer().isEmpty());
+    EXPECT_TRUE(song_reread.performersort().isEmpty());
+    // The test files can have a grouping in another field than the one written, so it's compared with the grouping read into a new song.
+    EXPECT_EQ(ReadSongFromFile(r.fileName()).grouping(), song_reread.grouping());
+    EXPECT_TRUE(song_reread.genre().isEmpty());
+    EXPECT_TRUE(song_reread.comment().isEmpty());
+    EXPECT_TRUE(song_reread.lyrics().isEmpty());
+    EXPECT_EQ(Song::StorageType::None, song_reread.lyrics_storage_type());
+    EXPECT_EQ(-1, song_reread.track());
+    EXPECT_EQ(-1, song_reread.disc());
+    EXPECT_EQ(-1, song_reread.year());
+    EXPECT_FALSE(song_reread.compilation());
 
   }
 
@@ -2285,6 +2394,165 @@ TEST_F(TaggerTest, TestMP4AudioFileCompilation) {
 
 }
 
+// A false MP4 compilation flag used to be overwritten by the artist fallback.
+TEST_F(TaggerTest, TestMP4AudioFileNotCompilationWithVariousArtists) {
+
+  TemporaryResource r(u":/audio/strawberry.m4a"_s);
+
+  const auto compilation_item = [&r]() {
+    TagLib::MP4::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.tag()->contains("cpil")) return -1;
+    return file.tag()->item("cpil").toBool() ? 1 : 0;
+  };
+
+  {
+    TagLib::MP4::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.tag()->setItem("aART", TagLib::StringList("Various Artists"));
+    file.tag()->setItem("cpil", TagLib::MP4::Item(false));
+    ASSERT_TRUE(file.save());
+  }
+
+  Song song = ReadSongFromFile(r.fileName());
+  ASSERT_EQ(u"Various Artists"_s, song.albumartist());
+  EXPECT_FALSE(song.compilation());
+
+  song.set_title(u"New Title"_s);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(0, compilation_item());
+
+  // Without the compilation item, the artist still makes it a compilation.
+  {
+    TagLib::MP4::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.tag()->removeItem("cpil");
+    ASSERT_TRUE(file.save());
+  }
+  EXPECT_TRUE(ReadSongFromFile(r.fileName()).compilation());
+
+}
+
+TEST_F(TaggerTest, TestMP3AudioFileNotCompilationWithVariousArtists) {
+
+  TemporaryResource r(u":/audio/strawberry.mp3"_s);
+
+  const auto compilation_values = [&r]() {
+    QStringList values;
+    TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.hasID3v2Tag()) return values;
+    for (const TagLib::ID3v2::Frame *frame : file.ID3v2Tag()->frameList("TCMP")) {
+      values << TaggerTagLib::TagLibStringToQString(frame->toString());
+    }
+    return values;
+  };
+
+  const auto remove_compilation = [&r]() {
+    TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.ID3v2Tag(true)->removeFrames("TCMP");
+    ASSERT_TRUE(file.save(TagLib::MPEG::File::ID3v2));
+  };
+
+  CheckNotCompilationIsKept(r.fileName(), compilation_values, remove_compilation);
+
+}
+
+TEST_F(TaggerTest, TestFLACAudioFileNotCompilationWithVariousArtists) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+
+  const auto compilation_values = [&r]() {
+    QStringList values;
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.hasXiphComment()) return values;
+    const TagLib::Ogg::FieldListMap map = file.xiphComment()->fieldListMap();
+    if (!map.contains("COMPILATION")) return values;
+    for (const TagLib::String &value : map["COMPILATION"]) {
+      values << TaggerTagLib::TagLibStringToQString(value);
+    }
+    return values;
+  };
+
+  const auto remove_compilation = [&r]() {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.xiphComment(true)->removeFields("COMPILATION");
+    ASSERT_TRUE(file.save());
+  };
+
+  CheckNotCompilationIsKept(r.fileName(), compilation_values, remove_compilation);
+
+}
+
+TEST_F(TaggerTest, TestWavPackAudioFileNotCompilationWithVariousArtists) {
+
+  TemporaryResource r(u":/audio/strawberry.wv"_s);
+
+  const auto compilation_values = [&r]() {
+    QStringList values;
+    TagLib::WavPack::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.hasAPETag()) return values;
+    const TagLib::APE::ItemListMap items = file.APETag()->itemListMap();
+    if (!items.contains("COMPILATION")) return values;
+    for (const TagLib::String &value : items["COMPILATION"].values()) {
+      values << TaggerTagLib::TagLibStringToQString(value);
+    }
+    return values;
+  };
+
+  const auto remove_compilation = [&r]() {
+    TagLib::WavPack::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.APETag(true)->removeItem("COMPILATION");
+    ASSERT_TRUE(file.save());
+  };
+
+  CheckNotCompilationIsKept(r.fileName(), compilation_values, remove_compilation);
+
+}
+
+// A song without a compilation tag with the album artist or the artist Various Artists, in any case, is a compilation.
+TEST_F(TaggerTest, TestFLACAudioFileVariousArtistsIsCompilation) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+
+  // Remove the explicit zero written on save to exercise the fallback.
+  const auto remove_compilation = [&r]() {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.xiphComment(true)->removeFields("COMPILATION");
+    ASSERT_TRUE(file.save());
+  };
+
+  {
+    Song song;
+    song.set_artist(u"strawberry artist"_s);
+    song.set_albumartist(u"Various Artists"_s);
+    WriteSongToFile(song, r.fileName());
+    remove_compilation();
+  }
+
+  {
+    const Song song = ReadSongFromFile(r.fileName());
+    ASSERT_EQ(u"Various Artists"_s, song.albumartist());
+    EXPECT_TRUE(song.compilation());
+  }
+
+  {
+    Song song;
+    song.set_artist(u"VARIOUS ARTISTS"_s);
+    WriteSongToFile(song, r.fileName());
+    remove_compilation();
+  }
+
+  {
+    const Song song = ReadSongFromFile(r.fileName());
+    ASSERT_EQ(u"VARIOUS ARTISTS"_s, song.artist());
+    EXPECT_TRUE(song.compilation());
+  }
+
+}
+
 TEST_F(TaggerTest, TestFLACAudioFilePlaycount) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
@@ -2518,6 +2786,19 @@ TagLib::Ogg::FieldListMap FLACVorbisCommentFields(const QString &filename) {
 
 }  // namespace
 
+// Regression test: a negative play count in the Vorbis comment was converted to an unsigned play count of about 4 billion.
+TEST_F(TaggerTest, TestFLACAudioFileNegativePlaycountIsIgnored) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+
+  SetFLACVorbisCommentField(r.fileName(), "FMPS_PLAYCOUNT", "-1");
+  EXPECT_EQ(0U, ReadSongFromFile(r.fileName()).playcount());
+
+  SetFLACVorbisCommentField(r.fileName(), "FMPS_PLAYCOUNT", "7");
+  EXPECT_EQ(7U, ReadSongFromFile(r.fileName()).playcount());
+
+}
+
 TEST_F(TaggerTest, TestFLACAudioFileLyricsFieldWithSyncedLyrics) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
@@ -2694,6 +2975,36 @@ TEST_F(TaggerTest, TestFLACAudioFileRereadingKeepsLyricsStoredInDatabase) {
   EXPECT_EQ(Song::StorageType::Database, song_reread.lyrics_storage_type());
   EXPECT_EQ(u"[00:02.00]Database line"_s, song_reread.synced_lyrics());
   EXPECT_EQ(Song::StorageType::Database, song_reread.synced_lyrics_storage_type());
+
+}
+
+TEST_F(TaggerTest, FailedRereadKeepsExistingTags) {
+
+  TemporaryResource resource(u":/audio/strawberry.flac"_s);
+  Song song = ReadSongFromFile(resource.fileName());
+  ASSERT_TRUE(song.is_valid());
+  song.set_title(u"Saved title"_s);
+  song.set_albumartist(u"Saved album artist"_s);
+  song.set_disc(2);
+
+  // A file can exist but be incomplete while another program replaces it.
+  ASSERT_TRUE(QFile::resize(resource.fileName(), 0));
+  ASSERT_FALSE(tagger_client_->ReadFileBlocking(resource.fileName(), &song).success());
+  EXPECT_EQ(u"Saved title"_s, song.title());
+  EXPECT_EQ(u"Saved album artist"_s, song.albumartist());
+  EXPECT_EQ(2, song.disc());
+
+}
+
+TEST_F(TaggerTest, TestFLACAudioFileRereadingClearsRemovedTags) {
+
+  TestRereadingRemovedTags(u":/audio/strawberry.flac"_s);
+
+}
+
+TEST_F(TaggerTest, TestMP3AudioFileRereadingClearsRemovedTags) {
+
+  TestRereadingRemovedTags(u":/audio/strawberry.mp3"_s);
 
 }
 
@@ -3808,6 +4119,68 @@ TEST_F(TaggerTest, TestMP3KeepsID3v2VersionWhenSaving) {
     EXPECT_TRUE(reply->result().success());
   }
   EXPECT_EQ(4, id3v2_version());
+
+}
+
+// Regression test: the frames were rendered and parsed again when saving, the frames of an ID3v2.3 tag are rendered with the ID3v2.3 frame size, which was parsed as an ID3v2.4 frame size, so the text of the other frames with the same ID was truncated.
+TEST_F(TaggerTest, TestMP3ID3v23KeepsTextOfOtherFramesWhenSaving) {
+
+  TemporaryResource r(u":/audio/strawberry.mp3"_s);
+
+  // A frame size of 300 has no bytes with the high bit set, so it's parsed as 172 as an ID3v2.4 frame size.
+  const TagLib::String second_composer(std::string(299, 'c'));
+  const TagLib::String second_lyrics(std::string(295, 'l'));
+  {
+    TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    TagLib::ID3v2::Tag *tag = file.ID3v2Tag(true);
+    tag->removeFrames("TCOM");
+    tag->removeFrames("USLT");
+    for (const TagLib::String &composer : { TagLib::String("First Composer"), second_composer }) {
+      TagLib::ID3v2::TextIdentificationFrame *frame = new TagLib::ID3v2::TextIdentificationFrame("TCOM", TagLib::String::Latin1);
+      frame->setText(composer);
+      tag->addFrame(frame);
+    }
+    for (const TagLib::String &lyrics : { TagLib::String("First lyrics"), second_lyrics }) {
+      TagLib::ID3v2::UnsynchronizedLyricsFrame *frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::Latin1);
+      frame->setText(lyrics);
+      tag->addFrame(frame);
+    }
+    ASSERT_TRUE(file.save(TagLib::MPEG::File::ID3v2, TagLib::File::StripOthers, TagLib::ID3v2::v3));
+  }
+
+  Song song = ReadSongFromFile(r.fileName());
+  ASSERT_TRUE(song.is_valid());
+  song.set_composer(u"New Composer"_s);
+  song.set_lyrics(u"New lyrics"_s);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+
+  TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+  ASSERT_TRUE(file.isValid() && file.hasID3v2Tag());
+  EXPECT_EQ(3U, file.ID3v2Tag()->header()->majorVersion());
+
+  const TagLib::ID3v2::FrameList composer_frames = file.ID3v2Tag()->frameList("TCOM");
+  ASSERT_EQ(2U, composer_frames.size());
+  EXPECT_EQ(TagLib::String("New Composer"), composer_frames.front()->toString());
+  EXPECT_EQ(second_composer, composer_frames.back()->toString());
+
+  const TagLib::ID3v2::FrameList lyrics_frames = file.ID3v2Tag()->frameList("USLT");
+  ASSERT_EQ(2U, lyrics_frames.size());
+  const TagLib::ID3v2::UnsynchronizedLyricsFrame *first_lyrics_frame = dynamic_cast<const TagLib::ID3v2::UnsynchronizedLyricsFrame*>(lyrics_frames.front());
+  const TagLib::ID3v2::UnsynchronizedLyricsFrame *second_lyrics_frame = dynamic_cast<const TagLib::ID3v2::UnsynchronizedLyricsFrame*>(lyrics_frames.back());
+  ASSERT_NE(nullptr, first_lyrics_frame);
+  ASSERT_NE(nullptr, second_lyrics_frame);
+  EXPECT_EQ(TagLib::String("New lyrics"), first_lyrics_frame->text());
+  EXPECT_EQ(second_lyrics, second_lyrics_frame->text());
+
+  // Clearing the value removes all the frames.
+  song.set_composer(QString());
+  song.set_lyrics(QString());
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  TagLib::MPEG::File cleared_file(TagLibFileName(r.fileName()).data());
+  ASSERT_TRUE(cleared_file.isValid() && cleared_file.hasID3v2Tag());
+  EXPECT_TRUE(cleared_file.ID3v2Tag()->frameList("TCOM").isEmpty());
+  EXPECT_TRUE(cleared_file.ID3v2Tag()->frameList("USLT").isEmpty());
 
 }
 
