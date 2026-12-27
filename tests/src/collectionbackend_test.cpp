@@ -1064,6 +1064,39 @@ TEST_F(SingleSong, MarkSongsUnavailableIgnoresMovedSongs) {
 
 }
 
+TEST_F(CollectionBackendTest, MTimeUpdatesIgnoreOldPathAfterScanMovesSongAcrossDirectories) {
+
+  backend_->AddDirectory(u"/music/old"_s);
+  backend_->AddDirectory(u"/music/new"_s);
+  Song first = MakeDummySong(1);
+  first.set_url(QUrl::fromLocalFile(u"/music/old/01.flac"_s));
+  Song second = MakeDummySong(1);
+  second.set_url(QUrl::fromLocalFile(u"/music/old/02.flac"_s));
+  backend_->AddOrUpdateSongs(SongList() << first << second);
+  first = backend_->GetSongById(1);
+  second = backend_->GetSongById(2);
+  ASSERT_TRUE(first.is_valid());
+  ASSERT_TRUE(second.is_valid());
+
+  // A fingerprint match in a different root legitimately updates the track's path.
+  Song moved = first;
+  moved.set_directory_id(2);
+  moved.set_url(QUrl::fromLocalFile(u"/music/new/01.flac"_s));
+  moved.set_mtime(50);
+  backend_->AddOrUpdateScannedSongs(SongList() << moved, SongList() << first, u"/music/new"_s);
+  ASSERT_EQ(moved.url(), backend_->GetSongById(first.id()).url());
+
+  first.set_mtime(22);
+  second.set_mtime(23);
+  backend_->UpdateMTimesOnly(SongList() << first << second);
+  EXPECT_EQ(50, backend_->GetSongById(first.id()).mtime());
+  EXPECT_EQ(23, backend_->GetSongById(second.id()).mtime());
+  moved.set_mtime(51);
+  backend_->UpdateMTimesOnly(SongList() << moved);
+  EXPECT_EQ(51, backend_->GetSongById(first.id()).mtime());
+
+}
+
 TEST_F(SingleSong, StaleScanMoveAndDeletionLeaveMovedSongAlone) {
 
   ASSERT_NO_FATAL_FAILURE(AddDummySong());

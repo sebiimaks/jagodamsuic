@@ -134,6 +134,19 @@ class CollectionWatcherTest : public ::testing::Test {
     return songs;
   }
 
+  // Reproduce rows saved by older releases that treated a nested symlink as the
+  // collection root. Today's scan handler correctly rejects that mismatched root.
+  void SeedLegacyLinkedDirectory(const QString &path) {
+    CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+    QObject::connect(&watcher, &CollectionWatcher::NewOrUpdatedSongs, &*backend_, &CollectionBackend::AddOrUpdateSongs);
+    QObject::connect(&watcher, &CollectionWatcher::SubdirsDiscovered, &*backend_, &CollectionBackend::AddOrUpdateSubdirs);
+    CollectionDirectory linked;
+    linked.id = 1;
+    linked.path = path;
+    watcher.AddDirectory(linked, CollectionSubdirectoryList());
+    ASSERT_FALSE(backend_->SubdirsInDirectory(linked.id).isEmpty());
+  }
+
   // Scans the directory like the collection does, storing the songs in the collection backend.
   // Returns the number of songs which were added or updated, deleted, marked unavailable and rescanned without changes.
   struct ScanResult {
@@ -390,6 +403,45 @@ class CollectionWatcherTest : public ::testing::Test {
   SharedPtr<Database> database_;
   SharedPtr<CollectionBackend> backend_;
 };
+
+TEST_F(CollectionWatcherTest, QueuedDiscoveriesCannotEnterAReplacementDirectory) {
+  QTemporaryDir old_root(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  QTemporaryDir new_root(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(old_root.isValid());
+  ASSERT_TRUE(new_root.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, old_root.filePath(u"01.flac"_s)));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, new_root.filePath(u"02.flac"_s)));
+  MakeReadable(old_root.filePath(u"01.flac"_s));
+  MakeReadable(new_root.filePath(u"02.flac"_s));
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  QObject::connect(&watcher, &CollectionWatcher::NewOrUpdatedSongs, &*backend_, &CollectionBackend::AddOrUpdateScannedSongs, Qt::QueuedConnection);
+  QSignalSpy discovered(&watcher, &CollectionWatcher::NewOrUpdatedSongs);
+  QSignalSpy added(&*backend_, &CollectionBackend::SongsAdded);
+  backend_->AddDirectory(old_root.path());
+  const CollectionDirectoryList old_dirs = backend_->GetAllDirectories();
+  ASSERT_EQ(1, old_dirs.size());
+  watcher.AddDirectory(old_dirs.constFirst(), CollectionSubdirectoryList());
+  ASSERT_EQ(1, discovered.size());
+
+  // Reuse the directory ID before the backend receives the first scan's results.
+  backend_->RemoveDirectory(old_dirs.constFirst());
+  backend_->AddDirectory(new_root.path());
+  const CollectionDirectoryList new_dirs = backend_->GetAllDirectories();
+  ASSERT_EQ(1, new_dirs.size());
+  ASSERT_EQ(old_dirs.constFirst().id, new_dirs.constFirst().id);
+  QCoreApplication::processEvents();
+  EXPECT_TRUE(added.isEmpty());
+  EXPECT_TRUE(backend_->GetAllSongs().isEmpty());
+
+  watcher.RemoveDirectory(old_dirs.constFirst());
+  watcher.AddDirectory(new_dirs.constFirst(), CollectionSubdirectoryList());
+  QCoreApplication::processEvents();
+  ASSERT_EQ(1, added.size());
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  EXPECT_EQ(new_root.filePath(u"02.flac"_s), songs.constFirst().url().toLocalFile());
+}
 
 TEST_F(CollectionWatcherTest, FullScanReadsExternallyChangedFlacTagsWithPreservedMtime) {
   CheckForcedFlacRescan(false, false);
@@ -2244,9 +2296,8 @@ TEST_F(CollectionWatcherTest, SavedSubdirectoryInLinkToParentDirectoryIsRemoved)
   ASSERT_TRUE(QFile::link(temp_dir.path(), collection_path + u"/Album/Up"_s));
   const QString linked_album_path = collection_path + u"/Album/Up/Music/Album"_s;
 
-  // The songs in the link were saved by a version which scanned it, it's scanned like a collection directory, since that's not checked.
   backend_->AddDirectory(collection_path);
-  ScanDirectoryToCollection(linked_album_path);
+  ASSERT_NO_FATAL_FAILURE(SeedLegacyLinkedDirectory(linked_album_path));
   ASSERT_EQ(1, backend_->GetAllSongs().count());
 
   const ScanResult result = ScanDirectoryToCollection(collection_path, false, QStringList() << collection_path << linked_album_path);
@@ -2475,9 +2526,8 @@ TEST_F(CollectionWatcherTest, ChangedLinkToParentDirectoryRemovesSavedSubdirecto
   const QString link_path = collection_path + u"/Up"_s;
   ASSERT_TRUE(QFile::link(temp_dir.path(), link_path));
 
-  // The songs and subdirectories in the link were saved by a version which scanned it, it's scanned like a collection directory, since that's not checked.
   backend_->AddDirectory(collection_path);
-  ScanDirectoryToCollection(link_path + u"/Music"_s);
+  ASSERT_NO_FATAL_FAILURE(SeedLegacyLinkedDirectory(link_path + u"/Music"_s));
   CollectionSubdirectory link_subdir;
   link_subdir.directory_id = 1;
   link_subdir.path = link_path;

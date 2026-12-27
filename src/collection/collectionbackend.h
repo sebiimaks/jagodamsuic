@@ -265,7 +265,8 @@ class CollectionBackend : public CollectionBackendInterface {
   void AddOrUpdateSongs(const SongList &songs);
   // Like AddOrUpdateSongs(), for songs read by a scan, previous_songs are the songs in the collection which the updated songs were made from.
   // The user set data changed in the collection since then, for example the play count while the song was played during the scan, is kept.
-  void AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs);
+  // The root captured at scan start distinguishes directories which reused the same ID.
+  void AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs, const QString &scan_root = QString());
   void UpdateSongsBySongID(const SongMap &new_songs, const bool delete_missing_songs = true);
   void UpdateMTimesOnly(const SongList &songs);
   void DeleteSongs(const SongList &songs);
@@ -312,6 +313,8 @@ class CollectionBackend : public CollectionBackendInterface {
   void GotSongs(const SongList &songs, const int id);
   void SongsAdded(const SongList &songs);
   void SongsDeleted(const SongList &songs);
+  // Corresponding rows before and after a committed move. Sent before SongsChanged.
+  void SongsMoved(const SongList &before, const SongList &after);
   void SongsChanged(const SongList &songs);
   void SongsStatisticsChanged(const SongList &songs, const bool save_tags = false);
 
@@ -343,7 +346,7 @@ class CollectionBackend : public CollectionBackendInterface {
   CollectionSubdirectoryList SubdirsInDirectory(const int id, QSqlDatabase &db);
 
   // previous_songs are the songs which updated songs were made from, by song ID, the user set data changed in the database since then is kept.
-  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs);
+  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root);
 
   Song GetSongById(const int id, QSqlDatabase &db);
   SongList GetSongsById(const QStringList &ids, QSqlDatabase &db);
@@ -358,6 +361,9 @@ class CollectionBackend : public CollectionBackendInterface {
   QString songs_table_;
   QString dirs_table_;
   QString subdirs_table_;
+  // SQLite can reuse deleted ROWIDs still referenced by a saved playlist or undo command.
+  int reserved_song_id_ = 0;
+  bool checked_playlist_ids_ = false;
   QThread *original_thread_;
 };
 

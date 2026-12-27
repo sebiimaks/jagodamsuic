@@ -660,7 +660,7 @@ void CollectionWatcher::ScanTransaction::CommitNewOrUpdatedSongs() {
   if (!new_songs.isEmpty()) {
     songs_added_or_changed_ += static_cast<quint64>(new_songs.count());
     if (watcher_->manual_scan_summary_) watcher_->manual_scan_summary_->changes += new_songs.count();
-    Q_EMIT watcher_->NewOrUpdatedSongs(new_songs, previous_songs);
+    Q_EMIT watcher_->NewOrUpdatedSongs(new_songs, previous_songs, path_);
     new_songs.clear();
     previous_songs.clear();
     song_changes.clear();
