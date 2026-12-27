@@ -36,6 +36,7 @@
 #include "core/settings.h"
 #include "core/database.h"
 #include "core/memorydatabase.h"
+#include "core/musicstorage.h"
 #include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmodel.h"
@@ -142,6 +143,37 @@ TEST_F(CollectionSettingsPageTest, LoadingLargeSizeInKBKeepsSize) {
 
 }
 
+
+TEST_F(CollectionSettingsPageTest, RemovedDirectoryRowMatchesStorage) {
+
+  backend_->AddDirectory(u"/music"_s);
+  backend_->AddDirectory(u"/books"_s);
+  ASSERT_EQ(2, directory_model_->rowCount());
+  const CollectionDirectory first = directory_model_->directories().first();
+  ASSERT_EQ(u"/music"_s, first.path);
+
+  // An open organize dialog can request a destination during either signal.
+  QStringList before;
+  QStringList after;
+  QObject observer;
+  const auto read_storage = [this](QStringList &paths) {
+    for (int row = 0; row < directory_model_->rowCount(); ++row) {
+      const QModelIndex index = directory_model_->index(row, 0);
+      const SharedPtr<MusicStorage> storage = index.data(MusicStorage::Role_Storage).value<SharedPtr<MusicStorage>>();
+      ASSERT_TRUE(storage);
+      EXPECT_EQ(storage, index.data(MusicStorage::Role_StorageForceConnect).value<SharedPtr<MusicStorage>>());
+      EXPECT_EQ(index.data().toString(), storage->LocalPath());
+      paths << storage->LocalPath();
+    }
+  };
+  QObject::connect(&*directory_model_, &QAbstractItemModel::rowsAboutToBeRemoved, &observer, [&]() { read_storage(before); });
+  QObject::connect(&*directory_model_, &QAbstractItemModel::rowsRemoved, &observer, [&]() { read_storage(after); });
+
+  backend_->RemoveDirectory(first);
+  EXPECT_EQ(QStringList({u"/music"_s, u"/books"_s}), before);
+  EXPECT_EQ(QStringList({u"/books"_s}), after);
+
+}
 
 TEST_F(CollectionSettingsPageTest, NewCollectionWithAFolderIsSaved) {
 

@@ -92,7 +92,7 @@ class CollectionWatcher : public QObject {
 
  Q_SIGNALS:
   // previous_songs are the songs in the collection which the updated songs were made from, when the scan started, see CollectionBackend::AddOrUpdateScannedSongs().
-  void NewOrUpdatedSongs(const SongList &songs, const SongList &previous_songs);
+  void NewOrUpdatedSongs(const SongList &songs, const SongList &previous_songs, const QString &scan_root);
   void SongsMTimeUpdated(const SongList &songs);
   void SongsDeleted(const SongList &songs);
   void SongsUnavailable(const SongList &songs, const bool unavailable = true);

@@ -37,6 +37,9 @@ class PlaylistUndoCommandReOrderItems : public PlaylistUndoCommandBase {
   // Replaces the old items with the new items in the stored item orders, so undo and redo keep items that were replaced after the command was pushed.
   void ReplaceItems(const QHash<const PlaylistItem*, PlaylistItemPtr> &replacements);
 
+ protected:
+  void SetNewItems(const PlaylistItemPtrList &items) { new_items_ = items; }
+
  private:
   PlaylistItemPtrList old_items_;
   PlaylistItemPtrList new_items_;

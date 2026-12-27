@@ -21,6 +21,7 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -69,6 +70,14 @@ bool PathInDirectory(const QString &path, const QString &directory_path) {
 
 }
 
+// Older databases can store URLs as text or bytes, with or without escaping.
+void BindSongUrl(SqlQuery &query, const QUrl &url) {
+  query.BindValue(u":url1"_s, url.toString());
+  query.BindValue(u":url2"_s, url.toString(QUrl::FullyEncoded));
+  query.BindValue(u":url3"_s, url.toEncoded(QUrl::FullyDecoded));
+  query.BindValue(u":url4"_s, url.toEncoded(QUrl::FullyEncoded));
+}
+
 }  // namespace
 
 CollectionBackend::CollectionBackend(QObject *parent)
@@ -98,6 +107,8 @@ void CollectionBackend::Init(SharedPtr<Database> db, SharedPtr<TaskManager> task
   songs_table_ = songs_table;
   dirs_table_ = dirs_table;
   subdirs_table_ = subdirs_table;
+  reserved_song_id_ = 0;
+  checked_playlist_ids_ = false;
 
 }
 
@@ -448,38 +459,57 @@ void CollectionBackend::RemoveDirectoryAsync(const CollectionDirectory &dir) {
 
 void CollectionBackend::RemoveDirectory(const CollectionDirectory &dir) {
 
-  // Remove songs first
-  DeleteSongs(FindSongsInDirectory(dir.id));
-
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  // A second settings save may refer to an ID already reused by a different directory.
+  {
+    SqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id AND path = :path").arg(dirs_table_));
+    q.BindValue(u":id"_s, dir.id);
+    q.BindValue(u":path"_s, dir.path);
+    if (!q.Exec()) {
+      db_->ReportErrors(q);
+      return;
+    }
+    if (!q.next()) {
+      qLog(Debug) << "Collection directory" << dir.path << "with ID" << dir.id << "was already removed";
+      return;
+    }
+  }
+
+  // Remove the whole tree atomically. A rollback must leave both the database and UI intact.
   ScopedTransaction transaction(&db);
-
-  // Delete the subdirs that were in this directory
-  {
+  if (!transaction.started()) return;
+  const SongList songs = FindSongsInDirectory(dir.id);
+  for (const QString &table : {songs_table_, subdirs_table_}) {
     SqlQuery q(db);
-    q.prepare(QStringLiteral("DELETE FROM %1 WHERE directory_id = :id").arg(subdirs_table_));
+    q.prepare(QStringLiteral("DELETE FROM %1 WHERE directory_id = :id").arg(table));
     q.BindValue(u":id"_s, dir.id);
     if (!q.Exec()) {
       db_->ReportErrors(q);
       return;
     }
+    if (table == songs_table_ && q.numRowsAffected() != songs.size()) return;
   }
 
-  // Now remove the directory itself
-  {
-    SqlQuery q(db);
-    q.prepare(QStringLiteral("DELETE FROM %1 WHERE ROWID = :id").arg(dirs_table_));
-    q.BindValue(u":id"_s, dir.id);
-    if (!q.Exec()) {
-      db_->ReportErrors(q);
-      return;
-    }
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("DELETE FROM %1 WHERE ROWID = :id AND path = :path").arg(dirs_table_));
+  q.BindValue(u":id"_s, dir.id);
+  q.BindValue(u":path"_s, dir.path);
+  if (!q.Exec()) {
+    db_->ReportErrors(q);
+    return;
   }
+  if (q.numRowsAffected() != 1 || !transaction.Commit()) return;
 
-  transaction.Commit();
-
+  if (!songs.isEmpty()) {
+    for (const Song &song : songs) reserved_song_id_ = std::max(reserved_song_id_, song.id());
+    Q_EMIT SongsDeleted(songs);
+    UpdateTotalSongCountAsync();
+    UpdateTotalArtistCountAsync();
+    UpdateTotalAlbumCountAsync();
+  }
   Q_EMIT DirectoryDeleted(dir);
 
 }
@@ -575,8 +605,15 @@ SongList CollectionBackend::SongsWithMissingLoudnessCharacteristics(const int id
 
 void CollectionBackend::SongPathChanged(const Song &song, const QFileInfo &new_file, const std::optional<int> new_collection_directory_id) {
 
-  // Take a song and update its path
+  // Keep edits made during the move and ignore a job whose original file has already changed.
+  QMutexLocker l(db_->Mutex());
   Song updated_song = song;
+  if (song.id() != -1) {
+    updated_song = GetSongById(song.id());
+    if (!updated_song.is_valid() || updated_song.url() != song.url() || updated_song.directory_id() != song.directory_id()) return;
+    // The scan could have marked it unavailable when the original file was moved, it's at the new path.
+    updated_song.set_unavailable(false);
+  }
   updated_song.set_source(source_);
   updated_song.set_url(QUrl::fromLocalFile(QDir::cleanPath(new_file.filePath())));
   updated_song.set_basefilename(new_file.fileName());
@@ -699,41 +736,45 @@ void CollectionBackend::AddOrUpdateSongsAsync(const SongList &songs) {
 
 void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
 
-  AddOrUpdateSongsInternal(songs, QHash<int, Song>());
+  AddOrUpdateSongsInternal(songs, QHash<int, Song>(), QString());
 
 }
 
-void CollectionBackend::AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs) {
+void CollectionBackend::AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs, const QString &scan_root) {
 
   QHash<int, Song> previous_songs_by_id;
   for (const Song &previous_song : previous_songs) {
     if (previous_song.id() != -1) previous_songs_by_id.insert(previous_song.id(), previous_song);
   }
 
-  AddOrUpdateSongsInternal(songs, previous_songs_by_id);
+  AddOrUpdateSongsInternal(songs, previous_songs_by_id, scan_root);
 
 }
 
-void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs) {
+void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
   CollectionTask task(task_manager_, tr("Updating %1 database.").arg(Song::TextForSource(source_)));
   ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
 
   SongList added_songs;
   SongList changed_songs;
+  SongList before_move;
+  SongList after_move;
 
   // Prepare the queries once, and only bind the values for each song.
   SqlQuery q_check_dir(db);
   if (!dirs_table_.isEmpty()) {
-    q_check_dir.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id").arg(dirs_table_));
+    q_check_dir.prepare(QStringLiteral("SELECT path FROM %1 WHERE ROWID = :id").arg(dirs_table_));
   }
   SqlQuery q_song_exists(db);
   q_song_exists.prepare(QStringLiteral("SELECT ROWID FROM %1 WHERE ROWID = :id").arg(songs_table_));
   SqlQuery q_current_song(db);
-  if (!previous_songs.isEmpty()) {
+  const bool linked_collection = Song::IsLinkedCollectionSource(source_);
+  if (linked_collection || !previous_songs.isEmpty()) {
     q_current_song.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE ROWID = :id").arg(Song::kRowIdColumnSpec, songs_table_));
   }
   SqlQuery q_find_url(db);
@@ -742,17 +783,23 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
   SqlQuery q_update(db);
   q_update.prepare(QStringLiteral("UPDATE %1 SET %2 WHERE ROWID = :id").arg(songs_table_, Song::kUpdateSpec));
   SqlQuery q_insert(db);
-  q_insert.prepare(QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(songs_table_, Song::kColumnSpec, Song::kBindSpec));
+  q_insert.prepare(linked_collection
+                       ? QStringLiteral("INSERT INTO %1 (ROWID, %2) VALUES (:new_id, %3)").arg(songs_table_, Song::kColumnSpec, Song::kBindSpec)
+                       : QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)").arg(songs_table_, Song::kColumnSpec, Song::kBindSpec));
 
   // Songs are usually added in batches from the same directory, so remember which directories exist.
   QHash<int, bool> directory_exists;
 
-  const auto update_song = [this, &q_update](const Song &song_to_update) {
+  const auto update_song = [this, &q_update, &before_move, &after_move, linked_collection](const Song &song_to_update, const Song &current_song) {
     song_to_update.BindToQuery(&q_update);
     q_update.BindValue(u":id"_s, song_to_update.id());
     if (!q_update.Exec()) {
       db_->ReportErrors(q_update);
       return false;
+    }
+    if (linked_collection && (current_song.url() != song_to_update.url() || current_song.directory_id() != song_to_update.directory_id())) {
+      before_move << current_song;
+      after_move << song_to_update;
     }
     return true;
   };
@@ -761,8 +808,8 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
   // SQLite normally only rolls back the failed statement, but for some errors, like when the disk is full, it rolls back the transaction, then stop, the songs before it were not saved.
   for (const Song &song : songs) {
 
-    // Do a sanity check first - make sure the song's directory still exists
-    // This is to fix a possible race condition when a directory is removed while CollectionWatcher is scanning it.
+    // A directory ID may already belong to a different root when a queued scan arrives.
+    // Compare the registered paths, since a file can be reached through a link or an alias.
     if (!dirs_table_.isEmpty()) {
       QHash<int, bool>::const_iterator directory_it = directory_exists.constFind(song.directory_id());
       if (directory_it == directory_exists.constEnd()) {
@@ -772,7 +819,8 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
           if (!transaction.active()) return;
           continue;
         }
-        directory_it = directory_exists.insert(song.directory_id(), q_check_dir.next());
+        const bool matches = q_check_dir.next() && (scan_root.isEmpty() || q_check_dir.value(0).toString() == scan_root);
+        directory_it = directory_exists.insert(song.directory_id(), matches);
         q_check_dir.finish();
       }
 
@@ -783,9 +831,10 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
     if (song.id() != -1) {  // This song exists in the DB.
 
       Song updated_song = song;
+      Song current_song = song;
 
       QHash<int, Song>::const_iterator previous_song_it = previous_songs.constFind(song.id());
-      if (previous_song_it == previous_songs.constEnd()) {
+      if (!linked_collection && previous_song_it == previous_songs.constEnd()) {
         // Make sure it still exists
         q_song_exists.BindValue(u":id"_s, song.id());
         if (!q_song_exists.Exec()) {
@@ -798,25 +847,31 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
         if (!song_exists) continue;
       }
       else {
-        // The song was made from the previous song, which can be from long ago, a scan only updates the songs when it's finished.
-        // The current song is read in this transaction, so changes made since then, for example playing the song during the scan, are not reverted.
+        // Read the previous location in the same transaction as the update. Playlists
+        // need this identity to follow moves without following a recycled row ID.
         q_current_song.BindValue(u":id"_s, song.id());
         if (!q_current_song.Exec()) {
           db_->ReportErrors(q_current_song);
           if (!transaction.active()) return;
           continue;
         }
-        Song current_song(source_);
-        if (q_current_song.next()) {
-          current_song.InitFromQuery(q_current_song, true);
+        if (!q_current_song.next()) {
+          q_current_song.finish();
+          continue;
         }
+        current_song = Song(source_);
+        current_song.InitFromQuery(q_current_song, true);
         q_current_song.finish();
         if (!current_song.is_valid()) continue;
-        updated_song.MergeUserSetDataChangedSince(previous_song_it.value(), current_song);
+        if (previous_song_it != previous_songs.constEnd()) {
+          // A newer scan or organize job may have moved the file since this scan started.
+          if (current_song.url() != previous_song_it->url() || current_song.directory_id() != previous_song_it->directory_id()) continue;
+          updated_song.MergeUserSetDataChangedSince(*previous_song_it, current_song);
+        }
       }
 
       // Update
-      if (!update_song(updated_song)) {
+      if (!update_song(updated_song, current_song)) {
         if (!transaction.active()) return;
         continue;
       }
@@ -837,7 +892,7 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
         new_song.set_id(old_song.id());
 
         // Update
-        if (!update_song(new_song)) {
+        if (!update_song(new_song, old_song)) {
           if (!transaction.active()) return;
           continue;
         }
@@ -854,10 +909,7 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
       // and there is no UNIQUE(url) constraint to catch it.
       // Match by url and beginning (so distinct CUE tracks sharing one file are kept apart) and include unavailable rows, so a returning file restores its existing row instead of being duplicated.
       Song existing_song(source_);
-      q_find_url.BindValue(u":url1"_s, song.url().toString());
-      q_find_url.BindValue(u":url2"_s, song.url().toString(QUrl::FullyEncoded));
-      q_find_url.BindValue(u":url3"_s, song.url().toEncoded(QUrl::FullyDecoded));
-      q_find_url.BindValue(u":url4"_s, song.url().toEncoded(QUrl::FullyEncoded));
+      BindSongUrl(q_find_url, song.url());
       q_find_url.BindValue(u":beginning"_s, song.beginning_nanosec());
       // Not a null string, which would be bound as NULL.
       q_find_url.BindValue(u":cue_path"_s, song.has_cue() ? song.cue_path() : u""_s);
@@ -875,7 +927,7 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
         new_song.set_id(existing_song.id());
         // Don't lose user data: a missed match means the incoming song carries freshly-read (zeroed) statistics.
         new_song.MergeUserSetData(existing_song, true, true);
-        if (!update_song(new_song)) {
+        if (!update_song(new_song, existing_song)) {
           if (!transaction.active()) return;
           continue;
         }
@@ -884,7 +936,35 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
       }
     }
 
-    // Create new song
+    // A playlist stores only the collection ID. On the first insertion after
+    // startup, reserve IDs still referenced by saved playlists. Also protect
+    // recently removed songs which may exist only in an open playlist or undo.
+    if (linked_collection) {
+      if (!checked_playlist_ids_) {
+        SqlQuery saved(db);
+        saved.prepare(QStringLiteral("SELECT MAX(collection_id) FROM playlist_items WHERE type = :source"));
+        saved.BindValue(u":source"_s, static_cast<int>(source_));
+        if (!saved.Exec() || !saved.next()) {
+          db_->ReportErrors(saved);
+          return;
+        }
+        reserved_song_id_ = std::max(reserved_song_id_, saved.value(0).toInt());
+        checked_playlist_ids_ = true;
+      }
+      // NULL lets SQLite allocate as usual. Only the first insertion after
+      // a deletion can need an explicit jump past the reserved IDs.
+      QVariant new_id;
+      if (added_songs.isEmpty() && reserved_song_id_ > 0) {
+        SqlQuery highest(db);
+        highest.prepare(QStringLiteral("SELECT MAX(ROWID) FROM %1").arg(songs_table_));
+        if (!highest.Exec() || !highest.next()) {
+          db_->ReportErrors(highest);
+          return;
+        }
+        if (highest.value(0).toInt() < reserved_song_id_) new_id = static_cast<qint64>(reserved_song_id_) + 1;
+      }
+      q_insert.BindValue(u":new_id"_s, new_id);
+    }
 
     // Insert the row and create a new ID
     song.BindToQuery(&q_insert);
@@ -906,6 +986,8 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
 
   if (!transaction.Commit()) return;
 
+  if (!added_songs.isEmpty()) reserved_song_id_ = 0;
+  if (!after_move.isEmpty()) Q_EMIT SongsMoved(before_move, after_move);
   if (!added_songs.isEmpty()) Q_EMIT SongsAdded(added_songs);
   if (!changed_songs.isEmpty()) Q_EMIT SongsChanged(changed_songs);
 
@@ -1025,12 +1107,14 @@ void CollectionBackend::UpdateMTimesOnly(const SongList &songs) {
   QSqlDatabase db(db_->Connect());
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE ROWID = :id").arg(songs_table_));
+  q.prepare(QStringLiteral("UPDATE %1 SET mtime = :mtime WHERE ROWID = :id AND url IN (:url1, :url2, :url3, :url4)").arg(songs_table_));
 
   ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
   for (const Song &song : songs) {
     q.BindValue(u":mtime"_s, song.mtime());
     q.BindValue(u":id"_s, song.id());
+    BindSongUrl(q, song.url());
     if (!q.Exec()) {
       db_->ReportErrors(q);
       return;
@@ -1049,21 +1133,29 @@ void CollectionBackend::DeleteSongs(const SongList &songs) {
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
 
+  // A scan may request a permanent deletion after the song has moved to a different root.
+  const bool check_url = source_ == Song::Source::Collection;
   SqlQuery q(db);
-  q.prepare(QStringLiteral("DELETE FROM %1 WHERE ROWID = :id").arg(songs_table_));
+  q.prepare(check_url ? QStringLiteral("DELETE FROM %1 WHERE ROWID = :id AND url IN (:url1, :url2, :url3, :url4)").arg(songs_table_)
+                      : QStringLiteral("DELETE FROM %1 WHERE ROWID = :id").arg(songs_table_));
 
+  SongList deleted_songs;
   ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
   for (const Song &song : songs) {
     q.BindValue(u":id"_s, song.id());
+    if (check_url) BindSongUrl(q, song.url());
     if (!q.Exec()) {
       db_->ReportErrors(q);
       return;
     }
+    if (q.numRowsAffected() > 0) deleted_songs << song;
   }
 
-  transaction.Commit();
+  if (!transaction.Commit() || deleted_songs.isEmpty()) return;
 
-  Q_EMIT SongsDeleted(songs);
+  for (const Song &song : std::as_const(deleted_songs)) reserved_song_id_ = std::max(reserved_song_id_, song.id());
+  Q_EMIT SongsDeleted(deleted_songs);
 
   UpdateTotalSongCountAsync();
   UpdateTotalArtistCountAsync();
@@ -1097,18 +1189,22 @@ void CollectionBackend::MarkSongsUnavailable(const SongList &songs, const bool u
   // Songs are expired by when they were last seen, which is only updated for available songs after a scan.
   // A song which becomes unavailable is last seen now, otherwise the scan which marks it unavailable expires it right away when the previous scan was long ago, for example when Strawberry wasn't started for a long time and the drive with the music isn't mounted yet.
   // A song which was already unavailable keeps when it was last seen.
+  // Only the songs which still have the URL the scan found are changed, a song which was moved to another collection directory can be found by the scan of the directory it was in before the song was updated with the new URL by the scan of the other directory.
   SqlQuery query(db);
   if (unavailable) {
-    query.prepare(QStringLiteral("UPDATE %1 SET lastseen = CASE WHEN unavailable = 0 THEN :lastseen ELSE lastseen END, unavailable = 1 WHERE ROWID = :id").arg(songs_table_));
+    query.prepare(QStringLiteral("UPDATE %1 SET lastseen = CASE WHEN unavailable = 0 THEN :lastseen ELSE lastseen END, unavailable = 1 WHERE ROWID = :id AND url IN (:url1, :url2, :url3, :url4)").arg(songs_table_));
   }
   else {
-    query.prepare(QStringLiteral("UPDATE %1 SET unavailable = 0 WHERE ROWID = :id").arg(songs_table_));
+    query.prepare(QStringLiteral("UPDATE %1 SET unavailable = 0 WHERE ROWID = :id AND url IN (:url1, :url2, :url3, :url4)").arg(songs_table_));
   }
 
   const qint64 lastseen = QDateTime::currentSecsSinceEpoch();
+  SongList changed_songs;
   ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
   for (const Song &song : songs) {
     query.BindValue(u":id"_s, song.id());
+    BindSongUrl(query, song.url());
     if (unavailable) {
       query.BindValue(u":lastseen"_s, lastseen);
     }
@@ -1116,19 +1212,23 @@ void CollectionBackend::MarkSongsUnavailable(const SongList &songs, const bool u
       db_->ReportErrors(query);
       return;
     }
+    if (query.numRowsAffected() > 0) {
+      changed_songs << song;
+    }
   }
-  transaction.Commit();
+  if (!transaction.Commit()) return;
+
+  if (changed_songs.isEmpty()) return;
 
   if (unavailable) {
-    Q_EMIT SongsDeleted(songs);
+    Q_EMIT SongsDeleted(changed_songs);
   }
   else {
     // The songs were given as they were when unavailable, the receivers should get them as they are now.
-    SongList available_songs = songs;
-    for (Song &song : available_songs) {
+    for (Song &song : changed_songs) {
       song.set_unavailable(false);
     }
-    Q_EMIT SongsAdded(available_songs);
+    Q_EMIT SongsAdded(changed_songs);
   }
 
   UpdateTotalSongCountAsync();
@@ -2039,47 +2139,49 @@ void CollectionBackend::ClearAlbumArt(const QString &effective_albumartist, cons
 
 }
 
-void CollectionBackend::ForceCompilation(const QString &album, const QStringList &artists, const bool on) {
+void CollectionBackend::ForceCompilation(const QString &album, const QStringList &artists, const QStringList &directories, const bool on) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
-  SongList songs;
 
+  // Only the songs in the directories are changed, an album with the same name in another directory is another album, like when compilations are detected.
+  QStringList song_ids;
   for (const QString &artist : artists) {
-
-    // Update the songs
     // The songs without an artist are only the songs of the album without an artist, not the songs of all artists, an empty artist is stored as an empty string.
     SqlQuery q(db);
-    q.prepare(QStringLiteral("UPDATE %1 SET compilation_on = :compilation_on, compilation_off = :compilation_off, compilation_effective = ((compilation OR compilation_detected OR :compilation_on) AND NOT :compilation_off) + 0 WHERE album = :album AND artist = :artist AND unavailable = 0").arg(songs_table_));
-    q.BindValue(u":compilation_on"_s, on ? 1 : 0);
-    q.BindValue(u":compilation_off"_s, on ? 0 : 1);
+    q.prepare(QStringLiteral("SELECT ROWID, url FROM %1 WHERE album = :album AND artist = :artist AND unavailable = 0").arg(songs_table_));
     q.BindValue(u":album"_s, album);
     q.BindStringValue(u":artist"_s, artist);
-
     if (!q.Exec()) {
       db_->ReportErrors(q);
       return;
     }
-
-    // Get the updated songs
-
-    CollectionQuery query(db, songs_table_);
-    query.SetColumnSpec(Song::kRowIdColumnSpec);
-    query.AddWhere(u"album"_s, album);
-    query.AddWhere(u"artist"_s, artist);
-
-    if (!query.Exec()) {
-      ReportErrors(query);
-      return;
-    }
-
-    while (query.Next()) {
-      Song song(source_);
-      song.InitFromQuery(query, true);
-      songs << song;
+    while (q.next()) {
+      const QUrl url = QUrl::fromEncoded(q.value(1).toByteArray());
+      if (directories.contains(url.toString(QUrl::PreferLocalFile | QUrl::RemoveFilename))) {
+        song_ids << QString::number(q.value(0).toInt());
+      }
     }
   }
 
+  if (song_ids.isEmpty()) return;
+
+  ScopedTransaction transaction(&db);
+  if (!transaction.started()) return;
+  SqlQuery q(db);
+  q.prepare(QStringLiteral("UPDATE %1 SET compilation_on = :compilation_on, compilation_off = :compilation_off, compilation_effective = ((compilation OR compilation_detected OR :compilation_on) AND NOT :compilation_off) + 0 WHERE ROWID = :id").arg(songs_table_));
+  for (const QString &song_id : std::as_const(song_ids)) {
+    q.BindValue(u":compilation_on"_s, on ? 1 : 0);
+    q.BindValue(u":compilation_off"_s, on ? 0 : 1);
+    q.BindValue(u":id"_s, song_id.toInt());
+    if (!q.Exec()) {
+      db_->ReportErrors(q);
+      return;
+    }
+  }
+  if (!transaction.Commit()) return;
+
+  const SongList songs = GetSongsById(song_ids, db);
   if (!songs.isEmpty()) {
     Q_EMIT SongsChanged(songs);
   }
@@ -2542,7 +2644,9 @@ void CollectionBackend::ExpireSongs(const int directory_id, const int expire_una
     QMutexLocker l(db_->Mutex());
     QSqlDatabase db(db_->Connect());
     SqlQuery q(db);
-    q.prepare(QStringLiteral("SELECT %1 FROM %2 LEFT JOIN playlist_items ON %2.ROWID = playlist_items.collection_id WHERE %2.directory_id = :directory_id AND %2.unavailable = 1 AND %2.lastseen > 0 AND %2.lastseen < :time AND playlist_items.collection_id IS NULL").arg(Song::JoinSpec(songs_table_), songs_table_));
+    // The collection IDs of the playlist items are the IDs of the songs of their source, the songs of other sources can have the same IDs.
+    q.prepare(QStringLiteral("SELECT %1 FROM %2 LEFT JOIN playlist_items ON playlist_items.type = :source AND %2.ROWID = playlist_items.collection_id WHERE %2.directory_id = :directory_id AND %2.unavailable = 1 AND %2.lastseen > 0 AND %2.lastseen < :time AND playlist_items.collection_id IS NULL").arg(Song::JoinSpec(songs_table_), songs_table_));
+    q.BindValue(u":source"_s, static_cast<int>(source_));
     q.BindValue(u":directory_id"_s, directory_id);
     q.BindValue(u":time"_s, QDateTime::currentSecsSinceEpoch() - (expire_unavailable_songs_days * 86400LL));
     if (!q.Exec()) {

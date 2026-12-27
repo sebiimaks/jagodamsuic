@@ -274,6 +274,7 @@ void CollectionFilter::SetFilterDirectoryIds(const QSet<int> &directory_ids) {
   filter_options_.set_directory_ids(directory_ids);
   CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
   EndRowsFilterChange();
+  Q_EMIT DirectoryFilterChanged();
 
 }
 
@@ -285,6 +286,7 @@ void CollectionFilter::ClearFilterDirectoryIds() {
   filter_options_.clear_directory_ids();
   CalculateFilterData(&duplicate_song_ids_, &visible_divider_keys_);
   EndRowsFilterChange();
+  Q_EMIT DirectoryFilterChanged();
 
 }
 
@@ -371,7 +373,7 @@ void CollectionFilter::GetChildSongs(CollectionItem *item, QSet<int> &song_ids, 
   switch (item->type) {
     case CollectionItem::Type::Container:{
       QList<CollectionItem*> children = item->children;
-      std::sort(children.begin(), children.end(), std::bind(&CollectionModel::CompareItems, collection_model, std::placeholders::_1, std::placeholders::_2));
+      std::stable_sort(children.begin(), children.end(), std::bind(&CollectionModel::CompareItems, collection_model, std::placeholders::_1, std::placeholders::_2));
       for (CollectionItem *child : children) {
         GetChildSongs(child, song_ids, urls, songs);
       }

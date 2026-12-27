@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -59,7 +59,10 @@ void CollectionDirectoryModel::AddDirectory(const CollectionDirectory &dir) {
   QStandardItem *item = new QStandardItem(dir.path);
   item->setData(dir.id, kIdRole);
   item->setIcon(dir_icon_);
-  storage_ << make_shared<FilesystemMusicStorage>(backend_->source(), dir.path, dir.id);
+  // Store the destination on its own row so observers see the correct object
+  // both before and after Qt removes a directory.
+  const SharedPtr<MusicStorage> storage = make_shared<FilesystemMusicStorage>(backend_->source(), dir.path, dir.id);
+  item->setData(QVariant::fromValue(storage), MusicStorage::Role_Storage);
   appendRow(item);
 
 }
@@ -72,7 +75,6 @@ void CollectionDirectoryModel::RemoveDirectory(const CollectionDirectory &dir) {
   for (int i = 0; i < rowCount(); ++i) {
     if (item(i, 0)->data(kIdRole).toInt() == dir.id) {
       removeRow(i);
-      storage_.removeAt(i);
       break;
     }
   }
@@ -82,10 +84,8 @@ void CollectionDirectoryModel::RemoveDirectory(const CollectionDirectory &dir) {
 QVariant CollectionDirectoryModel::data(const QModelIndex &idx, int role) const {
 
   switch (role) {
-    case MusicStorage::Role_Storage:
     case MusicStorage::Role_StorageForceConnect:
-      if (idx.row() < 0 || idx.row() >= storage_.count()) return QVariant();
-      return QVariant::fromValue(storage_[idx.row()]);
+      return QStandardItemModel::data(idx, MusicStorage::Role_Storage);
     case MusicStorage::Role_FreeSpace:
       return Utilities::FileSystemFreeSpace(data(idx, Qt::DisplayRole).toString());
     case MusicStorage::Role_Capacity:

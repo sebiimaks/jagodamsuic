@@ -27,6 +27,8 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
+#include <QItemSelection>
 #include <QList>
 #include <QMimeData>
 #include <QModelIndex>
@@ -45,6 +47,7 @@
 
 #include "includes/scoped_ptr.h"
 #include "includes/shared_ptr.h"
+#include "constants/timeconstants.h"
 #include "core/database.h"
 #include "core/mimedata.h"
 #include "core/song.h"
@@ -216,6 +219,41 @@ class PlaylistManagerTest : public ::testing::Test {
 
   }
 
+  // Leave one copy in the worker's result, one in the playlist and one in the undo stack.
+  void PrepareCollectionSongCopies(const Song &song) {
+    const int id = playlist_manager_->current_id();
+    playlist_manager_->current()->InsertSongsOrCollectionItems({song});
+    playlist_manager_->current()->SavePending();
+    ASSERT_EQ(1, WaitForSavedItems(id).size());
+    RestartPlaylistManager();
+    ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+    Playlist *playlist = playlist_manager_->current();
+    ASSERT_EQ(id, playlist->id());
+    ASSERT_TRUE(playlist->is_restoring());
+    ASSERT_EQ(0, playlist->rowCount());
+    playlist->InsertSongsOrCollectionItems({song, song});
+    playlist->undo_stack()->clear();
+    ASSERT_TRUE(playlist->removeRows(1, 1));
+  }
+
+  void CheckCollectionSongCopies(const Song &expected) {
+    Playlist *playlist = playlist_manager_->current();
+    ASSERT_TRUE(playlist->is_restoring());
+    ASSERT_TRUE(playlist->undo_stack()->canUndo());
+    playlist->undo_stack()->undo();
+    ASSERT_EQ(2, playlist->rowCount());
+    WaitForRestoreFinished(playlist);
+    ASSERT_EQ(3, playlist->rowCount());
+    for (int row = 0; row < playlist->rowCount(); ++row) {
+      SCOPED_TRACE(row);
+      const Song stored = playlist->item_at(row)->OriginalMetadata();
+      EXPECT_EQ(expected.id(), stored.id());
+      EXPECT_EQ(expected.directory_id(), stored.directory_id());
+      EXPECT_EQ(expected.url(), stored.url());
+      EXPECT_EQ(expected.title(), stored.title());
+    }
+  }
+
   // Adds a second playlist, so it can be closed, and adds an item to it, which only starts the save timer.
   int AddPlaylistWithPendingItem(const bool favorite) {
 
@@ -342,6 +380,189 @@ TEST_F(PlaylistManagerTest, SortingAfterCollectionRefreshAndStopUsesRefreshedTag
   playlist->sort(static_cast<int>(Playlist::Column::Track), Qt::AscendingOrder);
   EXPECT_EQ(changed_item, playlist->item_at(0));
   EXPECT_EQ(other_item, playlist->item_at(1));
+
+}
+
+TEST_F(PlaylistManagerTest, RemovedCollectionSongsAreUpdated) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.count());
+  Playlist *playlist = playlist_manager_->current();
+  Song other_directory = songs.first();
+  other_directory.set_directory_id(other_directory.directory_id() + 1);
+  playlist->InsertSongsOrCollectionItems({songs.first(), other_directory});
+  // Make the remove command the only reference in the undo history.
+  playlist->undo_stack()->clear();
+  Song decoder = songs.first();
+  decoder.set_samplerate(96000);
+  ASSERT_TRUE(playlist->UpdateItemMetadata(playlist->item_at(0), decoder, true));
+  ASSERT_TRUE(playlist->removeRows(0, 2));
+
+  // Refresh the same song while it is visible in Album Mode.
+  Playlist *preview = playlist_manager_->ShowAlbum(songs, u"Album"_s);
+  Song changed = songs.first();
+  changed.set_title(u"Alpha"_s);
+  collection_backend_->AddOrUpdateScannedSongs({changed}, {songs.first()});
+  EXPECT_EQ(changed.title(), preview->item_at(0)->OriginalMetadata().title());
+
+  playlist->undo_stack()->undo();
+  ASSERT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(changed.title(), playlist->item_at(0)->OriginalMetadata().title());
+  EXPECT_EQ(changed.title(), playlist->item_at(0)->EffectiveMetadata().title());
+  EXPECT_EQ(96000, playlist->item_at(0)->EffectiveMetadata().samplerate());
+  EXPECT_EQ(other_directory.title(), playlist->item_at(1)->OriginalMetadata().title());
+
+}
+
+TEST_F(PlaylistManagerTest, RedoneCollectionInsertsUseUpdatedTags) {
+
+  WaitForOpenPlaylistsRestored();
+  SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.count());
+  Playlist *playlist = playlist_manager_->current();
+  playlist->sort(static_cast<int>(Playlist::Column::Title), Qt::AscendingOrder);
+  // With automatic sorting the insert is a child of a macro.
+  for (const bool auto_sort : {false, true}) {
+    SCOPED_TRACE(auto_sort);
+    playlist->set_auto_sort(auto_sort);
+    playlist->InsertSongsOrCollectionItems(songs);
+    playlist->undo_stack()->undo();
+    ASSERT_EQ(0, playlist->rowCount());
+    songs.first().set_title(auto_sort ? u"Alpha"_s : u"Zulu 2"_s);
+    collection_backend_->AddOrUpdateSongs({songs.first()});
+    playlist->undo_stack()->redo();
+    ASSERT_EQ(2, playlist->rowCount());
+    EXPECT_EQ(songs.first().title(), playlist->item_at(0)->OriginalMetadata().title());
+    EXPECT_EQ(songs.last().title(), playlist->item_at(1)->OriginalMetadata().title());
+    // A later removal uses row numbers in the refreshed order, even after another undo/redo cycle.
+    ASSERT_TRUE(playlist->removeRows(0, 1));
+    playlist->undo_stack()->undo();
+    playlist->undo_stack()->undo();
+    ASSERT_EQ(0, playlist->rowCount());
+    playlist->undo_stack()->redo();
+    playlist->undo_stack()->redo();
+    ASSERT_EQ(1, playlist->rowCount());
+    EXPECT_EQ(songs.last().title(), playlist->item_at(0)->OriginalMetadata().title());
+    playlist->Clear();
+  }
+
+}
+
+TEST_F(PlaylistManagerTest, SongsChangedWhileRestoringAreUpdated) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.count());
+  const int id = playlist_manager_->current_id();
+  playlist_manager_->current()->InsertSongsOrCollectionItems(songs);
+  playlist_manager_->current()->SavePending();
+  ASSERT_EQ(2, WaitForSavedItems(id).count());
+
+  RestartPlaylistManager();
+  Playlist *playlist = playlist_manager_->playlist(id);
+  ASSERT_NE(nullptr, playlist);
+
+  // Wait for the database read but leave the event that inserts the songs pending.
+  ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+  ASSERT_TRUE(playlist->is_restoring());
+  ASSERT_EQ(0, playlist->rowCount());
+  Song changed = songs.first();
+  for (const QString &title : {u"Changed"_s, u"Changed again"_s}) {
+    changed.set_title(title);
+    collection_backend_->AddOrUpdateSongs({changed});
+  }
+  ASSERT_TRUE(playlist->is_restoring());
+
+  WaitForRestoreFinished(playlist);
+  ASSERT_EQ(2, playlist->rowCount());
+  EXPECT_EQ(changed.title(), playlist->item_at(0)->OriginalMetadata().title());
+  EXPECT_EQ(songs.last().title(), playlist->item_at(1)->OriginalMetadata().title());
+
+  changed.set_title(u"Changed later"_s);
+  collection_backend_->AddOrUpdateSongs({changed});
+  EXPECT_EQ(changed.title(), playlist->item_at(0)->OriginalMetadata().title());
+
+}
+
+TEST_F(PlaylistManagerTest, ReusedCollectionIdDoesNotReplaceLiveRemovedOrRestoringItems) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.size());
+  const Song original = songs.constLast();
+  ASSERT_NO_FATAL_FAILURE(PrepareCollectionSongCopies(original));
+
+  // The backend must protect the old ID even if a playlist has not been saved yet.
+  collection_backend_->DeleteSongs({original});
+  Song replacement = original;
+  replacement.set_id(-1);
+  replacement.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"replacement.flac"_s)));
+  collection_backend_->AddOrUpdateSongs({replacement});
+  replacement = collection_backend_->GetSongByUrl(replacement.url());
+  ASSERT_GT(replacement.id(), original.id());
+  // Also simulate a stale notification from an older database that reused the ID.
+  replacement.set_id(original.id());
+  replacement.set_title(u"Another file"_s);
+  Q_EMIT collection_backend_->SongsChanged({replacement});
+
+  CheckCollectionSongCopies(original);
+
+}
+
+TEST_F(PlaylistManagerTest, LiveRemovedAndRestoringItemsFollowMovesAndLaterEdits) {
+
+  WaitForOpenPlaylistsRestored();
+  const SongList songs = AddCollectionSongsForMetadataRefresh();
+  ASSERT_EQ(2, songs.size());
+  const Song original = songs.constFirst();
+  QTemporaryDir destination;
+  ASSERT_TRUE(destination.isValid());
+  collection_backend_->AddDirectory(destination.path());
+  const CollectionDirectoryList dirs = collection_backend_->GetAllDirectories();
+  ASSERT_EQ(2, dirs.size());
+  const int destination_id = dirs.constFirst().id == original.directory_id() ? dirs.constLast().id : dirs.constFirst().id;
+  ASSERT_NO_FATAL_FAILURE(PrepareCollectionSongCopies(original));
+
+  collection_backend_->SongPathChanged(original, QFileInfo(destination.filePath(u"moved.flac"_s)), destination_id);
+  Song moved = collection_backend_->GetSongById(original.id());
+  ASSERT_EQ(destination_id, moved.directory_id());
+  const QString renamed = destination.filePath(u"renamed.flac"_s);
+  collection_backend_->SongPathChanged(moved, QFileInfo(renamed), destination_id);
+  moved = collection_backend_->GetSongById(original.id());
+  ASSERT_EQ(QUrl::fromLocalFile(renamed), moved.url());
+  moved.set_title(u"Edited after moving"_s);
+  collection_backend_->AddOrUpdateSongs({moved});
+
+  CheckCollectionSongCopies(moved);
+
+}
+
+TEST_F(PlaylistManagerTest, SummaryHasLengthOfSelectedSongsAfterRowsAreRemoved) {
+
+  WaitForOpenPlaylistsRestored();
+  Playlist *playlist = playlist_manager_->current();
+  PlaylistItemPtrList items;
+  for (int i = 1; i <= 6; ++i) {
+    Song song(Song::Source::Stream);
+    song.Init(u"Title"_s + QString::number(i), u"Artist"_s, u"Album"_s, i * 60 * kNsecPerSec);
+    song.set_url(QUrl(u"test:track"_s + QString::number(i)));
+    items << PlaylistItem::NewFromSong(song);
+  }
+  playlist->InsertItems(items);
+  QSignalSpy summaries(playlist_manager_.get(), &PlaylistManager::SummaryTextChanged);
+  PlaylistFilter *filter = playlist->filter();
+  playlist_manager_->SelectionChanged(QItemSelection(filter->index(3, 0), filter->index(4, 0)));
+  ASSERT_FALSE(summaries.isEmpty());
+  const QString summary = summaries.takeLast().first().toString();
+  ASSERT_TRUE(summary.startsWith(u"2 selected of 6 track"_s)) << summary.toStdString();
+  const QString expected_summary = QString(summary).replace(u"of 6 track"_s, u"of 4 track"_s);
+
+  // The selection moves up two rows in the filter, but its duration stays the same.
+  ASSERT_TRUE(playlist->removeRows(0, 2));
+  ASSERT_EQ(4, playlist->rowCount());
+  ASSERT_FALSE(summaries.isEmpty());
+  EXPECT_EQ(expected_summary, summaries.last().first().toString());
 
 }
 

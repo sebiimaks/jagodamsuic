@@ -109,6 +109,7 @@ CollectionModel::CollectionModel(const SharedPtr<CollectionBackend> backend, con
   filter_->setSourceModel(this);
   filter_->setSortRole(Role_SortText);
   filter_->sort(0);
+  QObject::connect(filter_, &CollectionFilter::DirectoryFilterChanged, this, &CollectionModel::RefreshDirectorySortTexts);
 
   if (albumcover_loader_) {
     QObject::connect(&*albumcover_loader_, &AlbumCoverLoader::AlbumCoverLoaded, this, &CollectionModel::AlbumCoverLoaded);
@@ -601,6 +602,7 @@ void CollectionModel::AddReAddOrUpdateSongsInternal(const SongList &songs) {
   SongList songs_added;
   SongList songs_removed;
   SongList songs_updated;
+  QList<RegroupedSong> regrouped;
 
   for (const Song &new_song : songs) {
     // The collection only shows the available songs, like when it's loaded, but the statistics, rating and lyrics of unavailable songs can still change, for example when an unavailable song in a playlist is rated.
@@ -632,6 +634,11 @@ void CollectionModel::AddReAddOrUpdateSongsInternal(const SongList &songs) {
       else if (ContainerKey(group_by, new_song, has_unique_album_identifier_1) != ContainerKey(group_by, old_song, has_unique_album_identifier_2)) {
         container_key_changed = true;
       }
+      if (container_key_changed) {
+        // An album can be renamed in the same edit that changes its parent's artist sort tag.
+        if (i > 0) regrouped.append(RegroupedSong{old_song, i});
+        break;
+      }
     }
 
     if (container_key_changed) {
@@ -648,9 +655,12 @@ void CollectionModel::AddReAddOrUpdateSongsInternal(const SongList &songs) {
   // Apply the derived changes now instead of re-queuing them.
   // Re-queuing appended them to the back of updates_, so when this ran inside a bulk transaction the surrounding layout-change transaction wrapped no tree mutation at all (an empty relayout) and the real work landed in a *second* transaction one tick later — wasting a relayout.
   // It also let those changes fall behind a queued Reset and be lost. Removing first keeps re-added songs (same id, new container) from being skipped.
-  RemoveSongsInternal(songs_removed);
+  QSet<CollectionItem*> sort_text_containers;
+  RemoveSongNodes(songs_removed, sort_text_containers);
   UpdateSongsInternal(songs_updated);
   AddSongsInternal(songs_added);
+  // A song moved to a different album can still provide the sort tag for its artist.
+  UpdateContainerSortTextsFromSongs(sort_text_containers, regrouped);
 
 }
 
@@ -663,6 +673,7 @@ void CollectionModel::AddSongsInternal(const SongList &songs) {
   // in bulk_mode_ they are suppressed and collapse into the surrounding layout change.
   QHash<CollectionItem*, SongList> songs_by_container;
   QList<CollectionItem*> insertion_order;
+  QSet<CollectionItem*> sort_text_containers;
   for (const Song &song : songs) {
 
     if (song_nodes_.contains(song.id())) {
@@ -695,6 +706,8 @@ void CollectionModel::AddSongsInternal(const SongList &songs) {
         container_key.append(ContainerKey(group_by, song, has_unique_album_identifier));
         if (container_nodes_[i].contains(container_key)) {
           container = container_nodes_[i].value(container_key);
+          // The container may have been created for another collection before its first song in this one.
+          if (filter_->filters_directories() && filter_->MatchesDirectory(song)) sort_text_containers.insert(container);
         }
         else {
           container = CreateContainerItem(group_by, i, container_key, song, container);
@@ -722,6 +735,8 @@ void CollectionModel::AddSongsInternal(const SongList &songs) {
     if (!bulk_mode_) endInsertRows();
   }
 
+  UpdateContainerSortTextsFromSongs(sort_text_containers);
+
 }
 
 void CollectionModel::UpdateSongsInternal(const SongList &songs) {
@@ -729,6 +744,9 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
   if (loading_) return;
 
   QList<CollectionItem*> album_parents;
+  QSet<CollectionItem*> changed_containers;
+  QSet<CollectionItem*> moved_containers;
+  QSet<QString> previous_divider_keys;
 
   for (const Song &new_song : songs) {
     if (!song_nodes_.contains(new_song.id())) {
@@ -736,7 +754,7 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
       continue;
     }
     CollectionItem *item = song_nodes_.value(new_song.id());
-    const Song &old_song = item->metadata;
+    const Song old_song = item->metadata;
     const bool song_title_data_changed = IsSongTitleDataChanged(old_song, new_song);
     const bool art_changed = !old_song.IsArtEqual(new_song);
     // Directory changes also affect the cached duplicates and dividers of the shown collection.
@@ -745,6 +763,12 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
     // The filter string can search other fields, like the play count or the genre, then the filter decides again if the song is shown when it's informed of the change.
     const bool filter_string_result_changed = filter_->FilterStringAccepts(old_song) != filter_->FilterStringAccepts(new_song);
     SetSongItemData(item, new_song);
+    if (filter_->MatchesDirectory(old_song) != filter_->MatchesDirectory(new_song)) {
+      for (CollectionItem *container = item->parent; container != root_; container = container->parent) {
+        if (!IsCompilationArtistNode(container)) moved_containers.insert(container);
+      }
+    }
+    UpdateContainerSortTexts(item, old_song, changed_containers, previous_divider_keys);
     if (art_changed) {
       for (CollectionItem *parent = item->parent; parent != root_; parent = parent->parent) {
         if (IsAlbumGroupBy(options_active_.group_by[parent->container_level])) {
@@ -771,9 +795,128 @@ void CollectionModel::UpdateSongsInternal(const SongList &songs) {
     }
   }
 
+  for (CollectionItem *container : std::as_const(moved_containers)) {
+    UpdateContainerSortTextFromSongs(container, changed_containers, previous_divider_keys);
+  }
+  // The containers are sorted again by the filter when it's informed of the change.
+  if (!bulk_mode_) {
+    for (CollectionItem *container : std::as_const(changed_containers)) {
+      const QModelIndex idx = ItemToIndex(container);
+      if (idx.isValid()) Q_EMIT dataChanged(idx, idx);
+    }
+  }
+  RemoveUnusedDividers(previous_divider_keys);
+
+}
+
+void CollectionModel::RefreshDirectorySortTexts() {
+
+  // The source tree is shared across collections. Wait until the proxy has finished changing
+  // its directory filter before inserting, removing or moving any dividers.
+  QSet<CollectionItem*> containers;
+  for (const auto &level : container_nodes_) {
+    for (CollectionItem *container : level) containers.insert(container);
+  }
+  UpdateContainerSortTextsFromSongs(containers);
+  if (filter_update_pending_) {
+    filter_update_pending_ = false;
+    filter_->SongsChanged();
+  }
+
+}
+
+void CollectionModel::UpdateContainerSortTexts(const CollectionItem *item, const Song &old_song, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys, const int unchanged_levels) {
+
+  if (!filter_->MatchesDirectory(item->metadata)) return;
+
+  // Songs in the same group can have different sort tags. A play count update
+  // must not change which song supplies the group's sort key.
+  for (CollectionItem *container = item->parent; container != root_; container = container->parent) {
+    if (container->container_level >= unchanged_levels || IsCompilationArtistNode(container)) continue;
+    QString divider_key;
+    const QString old_sort_text = ContainerSortText(container->container_level, old_song, divider_key);
+    const QString sort_text = ContainerSortText(container->container_level, item->metadata, divider_key);
+    if (sort_text == old_sort_text) continue;
+    SetContainerSortText(container, sort_text, divider_key, changed_containers, previous_divider_keys);
+  }
+
+}
+
+QString CollectionModel::ContainerSortText(const int container_level, const Song &song, QString &divider_key) const {
+
+  const GroupBy group_by = options_active_.group_by[container_level];
+  QString sort_text = SortText(group_by, song, options_active_.sort_skip_articles_for_artists, options_active_.sort_skip_articles_for_albums, options_active_.use_sort_tags);
+  divider_key.clear();
+  if (options_active_.show_dividers && container_level == 0) {
+    divider_key = DividerKey(group_by, song, sort_text);
+  }
+  if (!divider_key.isEmpty()) {
+    sort_text.prepend(divider_key + QLatin1Char(' '));
+  }
+
+  return sort_text;
+
+}
+
+void CollectionModel::SetContainerSortText(CollectionItem *container, const QString &sort_text, const QString &divider_key, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys) {
+
+  if (sort_text == container->sort_text) return;
+
+  if (divider_key != container->divider_key) {
+    if (!divider_key.isEmpty() && !divider_nodes_.contains(divider_key)) {
+      CreateDividerItem(divider_key, DividerDisplayText(options_active_.group_by[container->container_level], divider_key), root_);
+    }
+    if (!container->divider_key.isEmpty()) {
+      previous_divider_keys << container->divider_key;
+    }
+    container->divider_key = divider_key;
+    // The filter decides again which dividers are shown.
+    filter_update_pending_ = true;
+  }
+  container->sort_text = sort_text;
+  changed_containers << container;
+
+}
+
+void CollectionModel::UpdateContainerSortTextFromSongs(CollectionItem *container, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys) {
+
+  // The container keeps its sort text while one of its songs still has it, otherwise it's from the first song.
+  QString first_sort_text;
+  QString first_divider_key;
+  bool has_song = false;
+  QList<CollectionItem*> items = container->children;
+  while (!items.isEmpty()) {
+    const CollectionItem *item = items.takeFirst();
+    if (item->type != CollectionItem::Type::Song) {
+      items << item->children;
+      continue;
+    }
+    if (!filter_->MatchesDirectory(item->metadata)) continue;
+    QString divider_key;
+    const QString sort_text = ContainerSortText(container->container_level, item->metadata, divider_key);
+    if (sort_text == container->sort_text) return;
+    if (!has_song) {
+      first_sort_text = sort_text;
+      first_divider_key = divider_key;
+      has_song = true;
+    }
+  }
+
+  if (has_song) {
+    SetContainerSortText(container, first_sort_text, first_divider_key, changed_containers, previous_divider_keys);
+  }
+
 }
 
 void CollectionModel::RemoveSongsInternal(const SongList &songs) {
+
+  QSet<CollectionItem*> sort_text_containers;
+  RemoveSongNodes(songs, sort_text_containers);
+  UpdateContainerSortTextsFromSongs(sort_text_containers);
+
+}
+
+void CollectionModel::RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &sort_text_containers) {
 
   if (loading_) return;
 
@@ -789,6 +932,15 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
     CollectionItem *node = song_nodes_.take(song.id());
     nodes_by_parent[node->parent] << node;
     if (node->parent != root_) parents << node->parent;
+    // Only revisit containers that may lose the song supplying their sort key.
+    if (!filter_->MatchesDirectory(node->metadata)) continue;
+    for (CollectionItem *container = node->parent; container != root_; container = container->parent) {
+      if (IsCompilationArtistNode(container)) continue;
+      QString divider_key;
+      if (ContainerSortText(container->container_level, node->metadata, divider_key) == container->sort_text) {
+        sort_text_containers << container;
+      }
+    }
   }
 
   for (auto it = nodes_by_parent.cbegin(); it != nodes_by_parent.cend(); ++it) {
@@ -809,6 +961,7 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
 
       // Consider its parent for the next round
       if (node->parent != root_) parents << node->parent;
+      sort_text_containers.remove(node);
 
       // Maybe consider its divider node.
       // Use the key captured at creation: a container's own metadata is never populated, so recomputing DividerKey here would be wrong for group-bys that derive the key from song fields (e.g. year/samplerate), leaving the divider orphaned.
@@ -833,6 +986,35 @@ void CollectionModel::RemoveSongsInternal(const SongList &songs) {
       RemoveSiblingNodes(it.key(), it.value());
     }
   }
+
+  RemoveUnusedDividers(divider_keys);
+
+}
+
+void CollectionModel::UpdateContainerSortTextsFromSongs(const QSet<CollectionItem*> &containers, const QList<RegroupedSong> &regrouped) {
+
+  QSet<CollectionItem*> changed_containers;
+  QSet<QString> previous_divider_keys;
+  for (CollectionItem *container : containers) {
+    UpdateContainerSortTextFromSongs(container, changed_containers, previous_divider_keys);
+  }
+  for (const RegroupedSong &song : regrouped) {
+    const CollectionItem *item = song_nodes_.value(song.old_song.id());
+    if (item) UpdateContainerSortTexts(item, song.old_song, changed_containers, previous_divider_keys, song.first_changed_level);
+  }
+  // The containers are sorted again by the filter when it's informed of the change.
+  if (!bulk_mode_) {
+    for (CollectionItem *container : std::as_const(changed_containers)) {
+      const QModelIndex idx = ItemToIndex(container);
+      if (idx.isValid()) Q_EMIT dataChanged(idx, idx);
+    }
+  }
+
+  RemoveUnusedDividers(previous_divider_keys);
+
+}
+
+void CollectionModel::RemoveUnusedDividers(const QSet<QString> &divider_keys) {
 
   // Delete empty dividers. Group contiguous rows so we still benefit when many dividers vanish at once (e.g. removing every "A"-prefix artist).
   QList<CollectionItem*> dead_dividers;
@@ -907,13 +1089,9 @@ void CollectionModel::RemoveSiblingNodes(CollectionItem *parent, QList<Collectio
 CollectionItem *CollectionModel::CreateContainerItem(const GroupBy group_by, const int container_level, const QString &container_key, const Song &song, CollectionItem *parent) {
 
   QString divider_key;
-  if (options_active_.show_dividers && container_level == 0) {
-    divider_key = DividerKey(group_by, song, SortText(group_by, song, options_active_.sort_skip_articles_for_artists, options_active_.sort_skip_articles_for_albums, options_active_.use_sort_tags));
-    if (!divider_key.isEmpty()) {
-      if (!divider_nodes_.contains(divider_key)) {
-        CreateDividerItem(divider_key, DividerDisplayText(group_by, divider_key), parent);
-      }
-    }
+  const QString sort_text = ContainerSortText(container_level, song, divider_key);
+  if (!divider_key.isEmpty() && !divider_nodes_.contains(divider_key)) {
+    CreateDividerItem(divider_key, DividerDisplayText(group_by, divider_key), parent);
   }
 
   if (!bulk_mode_) beginInsertRows(ItemToIndex(parent), static_cast<int>(parent->children.count()), static_cast<int>(parent->children.count()));
@@ -922,10 +1100,7 @@ CollectionItem *CollectionModel::CreateContainerItem(const GroupBy group_by, con
   item->container_level = container_level;
   item->container_key = container_key;
   item->display_text = DisplayText(group_by, song);
-  item->sort_text = SortText(group_by, song, options_active_.sort_skip_articles_for_artists, options_active_.sort_skip_articles_for_albums, options_active_.use_sort_tags);
-  if (!divider_key.isEmpty()) {
-    item->sort_text.prepend(divider_key + QLatin1Char(' '));
-  }
+  item->sort_text = sort_text;
   item->divider_key = divider_key;
 
   container_nodes_[container_level].insert(item->container_key, item);
@@ -1350,11 +1525,11 @@ QString CollectionModel::SortText(const GroupBy group_by, const Song &song, cons
     case GroupBy::Format:
       return PrettyFormat(song);
     case GroupBy::Samplerate:
-      return SortTextForNumber(std::max(0, song.samplerate())) + QLatin1Char(' ');
+      return SortTextForAudioProperty(song.samplerate()) + QLatin1Char(' ');
     case GroupBy::Bitdepth:
-      return SortTextForNumber(std::max(0, song.bitdepth())) + QLatin1Char(' ');
+      return SortTextForAudioProperty(song.bitdepth()) + QLatin1Char(' ');
     case GroupBy::Bitrate:
-      return SortTextForNumber(std::max(0, song.bitrate())) + QLatin1Char(' ');
+      return SortTextForAudioProperty(song.bitrate()) + QLatin1Char(' ');
     case GroupBy::None:
     case GroupBy::GroupByCount:
       break;
@@ -1405,10 +1580,10 @@ QString CollectionModel::SortTextForYear(const int year) {
 
 }
 
-QString CollectionModel::SortTextForBitrate(const int bitrate) {
+QString CollectionModel::SortTextForAudioProperty(const int value) {
 
-  const QString str = QString::number(bitrate);
-  return QStringLiteral("0").repeated(qMax(0, 3 - str.length())) + str;
+  // Sample rates have up to 7 digits and bitrates more than 3, the sort texts are compared as text, so they're padded to the 10 digits an int can have.
+  return QStringLiteral("%1").arg(std::max(0, value), 10, 10, QLatin1Char('0'));
 
 }
 
@@ -1578,11 +1753,11 @@ QString CollectionModel::DividerKey(const GroupBy group_by, const Song &song, co
     case GroupBy::OriginalYearAlbumDisc:
       return SortTextForNumber(song.effective_originalyear());
     case GroupBy::Samplerate:
-      return SortTextForNumber(song.samplerate());
+      return SortTextForAudioProperty(song.samplerate());
     case GroupBy::Bitdepth:
-      return SortTextForNumber(song.bitdepth());
+      return SortTextForAudioProperty(song.bitdepth());
     case GroupBy::Bitrate:
-      return SortTextForBitrate(song.bitrate());
+      return SortTextForAudioProperty(song.bitrate());
     case GroupBy::None:
     case GroupBy::GroupByCount:
       return QString();
@@ -1628,7 +1803,7 @@ QString CollectionModel::DividerDisplayText(const GroupBy group_by, const QStrin
     case GroupBy::Samplerate:
     case GroupBy::Bitdepth:
     case GroupBy::Bitrate:
-      if (key == "000"_L1) return tr("Unknown");
+      if (key.toInt() == 0) return tr("Unknown");
       return QString::number(key.toInt());  // To remove leading 0s
 
     case GroupBy::None:
@@ -1650,9 +1825,9 @@ bool CollectionModel::CompareItems(CollectionItem *a, CollectionItem *b) const {
   if (left.metaType().id() == QMetaType::Int) {
     return left.toInt() < right.toInt();
   }
-  else {
-    return left.toString() < right.toString();
-  }
+
+  // Locale-aware like CollectionFilter, so the songs are in the same order as in the collection tree.
+  return QString::localeAwareCompare(left.toString(), right.toString()) < 0;
 
 }
 
@@ -1749,7 +1924,8 @@ void CollectionModel::GetChildSongs(CollectionItem *item, SongList &songs, QSet<
   switch (item->type) {
     case CollectionItem::Type::Container: {
       QList<CollectionItem*> children = item->children;
-      std::sort(children.begin(), children.end(), std::bind(&CollectionModel::CompareItems, this, std::placeholders::_1, std::placeholders::_2));
+      // Stable like CollectionFilter, items with the same sort text keep their order.
+      std::stable_sort(children.begin(), children.end(), std::bind(&CollectionModel::CompareItems, this, std::placeholders::_1, std::placeholders::_2));
       for (CollectionItem *child : children) {
         GetChildSongs(child, songs, song_ids, urls);
       }

@@ -31,6 +31,7 @@ class PlaylistUndoCommandRemoveItems : public PlaylistUndoCommandBase {
 
   void undo() override;
   void redo() override;
+  const PlaylistItemPtrList &items() const { return items_; }
 
  private:
   const int pos_;

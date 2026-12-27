@@ -29,7 +29,7 @@
 #include <QSortFilterProxyModel>
 #include <QSet>
 #include <QList>
-#include <QMultiMap>
+#include <QMap>
 #include <QVariant>
 #include <QString>
 #include <QStringList>
@@ -41,6 +41,7 @@
 
 #include "core/iconloader.h"
 #include "core/musicstorage.h"
+#include "core/filesystemmusicstorage.h"
 #include "core/deletefiles.h"
 #include "core/settings.h"
 #include "utilities/filemanagerutils.h"
@@ -60,6 +61,7 @@
 #include "constants/collectionsettings.h"
 
 using std::make_unique;
+using std::make_shared;
 using namespace Qt::Literals::StringLiterals;
 
 CollectionView::CollectionView(QWidget *parent)
@@ -236,7 +238,7 @@ void CollectionView::UpdateContextMenuActions(const bool has_selection) {
   action_copy_to_device_->setEnabled(regular_elements == regular_editable && device_manager_->connected_devices_model()->rowCount() > 0);
 
   action_delete_files_->setVisible(delete_files_);
-  action_delete_files_->setEnabled(delete_files_);
+  action_delete_files_->setEnabled(delete_files_ && has_selection);
 
   action_show_in_various_->setVisible(has_selection);
   action_no_show_in_various_->setVisible(has_selection);
@@ -251,40 +253,46 @@ void CollectionView::SetShowInVarious(const bool on) {
 
   if (!context_menu_index().isValid()) return;
 
-  // Map is from album name -> all artists sharing that album name, built from each selected song.
-  // We put through "Various Artists" changes one album at a time,
-  // to make sure the old album node gets removed (due to all children removed), before the new one gets added
-  QMultiMap<QString, QString> albums;
+  // Snapshot the selection before updating any album nodes in the tree.
+  QMap<QString, SongList> albums;
   const SongList songs = GetSelectedSongs();
   for (const Song &song : songs) {
-    if (albums.find(song.album(), song.artist()) == albums.end())
-      albums.insert(song.album(), song.artist());
+    albums[song.album()] << song;
   }
 
-  // If we have only one album and we are putting it into Various Artists, check to see
-  // if there are other Artists in this album and prompt the user if they'd like them moved, too
-  if (on && albums.size() == 1) {
-    const QString album = albums.cbegin().key();
-    const SongList all_of_album = backend_->GetSongsByAlbum(album);
-    QSet<QString> other_artists;
-    for (const Song &s : all_of_album) {
-      if (!albums.contains(album, s.artist()) && !other_artists.contains(s.artist())) {
-        other_artists.insert(s.artist());
+  for (auto album = albums.cbegin(); album != albums.cend(); ++album) {
+    auto artists = AlbumArtistsByDirectory(album.value());
+    if (on && albums.size() == 1) {
+      const auto all_artists = AlbumArtistsByDirectory(album.value(), backend_->GetSongsByAlbum(album.key()));
+      if (artists != all_artists &&
+          QMessageBox::question(this, tr("There are other songs in this album"), tr("Would you like to move the other songs on this album to Various Artists as well?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
+        artists = all_artists;
       }
     }
-    if (other_artists.count() > 0) {
-      if (QMessageBox::question(this, tr("There are other songs in this album"), tr("Would you like to move the other songs on this album to Various Artists as well?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
-        for (const QString &s : other_artists) {
-          albums.insert(album, s);
-        }
-      }
+
+    // An artist selected in one folder may be unselected in a different copy of the album.
+    for (auto dir = artists.cbegin(); dir != artists.cend(); ++dir) {
+      backend_->ForceCompilation(album.key(), dir.value(), QStringList{dir.key()}, on);
     }
   }
 
-  const QSet<QString> albums_set = QSet<QString>(albums.keyBegin(), albums.keyEnd());
-  for (const QString &album : albums_set) {
-    backend_->ForceCompilation(album, albums.values(album), on);
+}
+
+QMap<QString, QStringList> CollectionView::AlbumArtistsByDirectory(const SongList &selected_songs, const SongList &album_songs) {
+
+  QMap<QString, QStringList> artists;
+  for (const Song &song : selected_songs) {
+    QStringList &selected = artists[song.url().toString(QUrl::PreferLocalFile | QUrl::RemoveFilename)];
+    if (!selected.contains(song.artist())) selected << song.artist();
   }
+
+  // Only offer to include other artists from folders in the selection.
+  for (const Song &song : album_songs) {
+    auto dir = artists.find(song.url().toString(QUrl::PreferLocalFile | QUrl::RemoveFilename));
+    if (dir != artists.end() && !dir.value().contains(song.artist())) dir.value() << song.artist();
+  }
+
+  return artists;
 
 }
 
@@ -377,19 +385,20 @@ void CollectionView::Delete() {
 
   SongList songs;
   QStringList files;
+  QSet<QString> seen;
   songs.reserve(selected_songs.count());
   files.reserve(selected_songs.count());
   for (const Song &song : selected_songs) {
-    QString filename = song.url().toLocalFile();
-    if (!files.contains(filename)) {
-      songs << song;
-      files << filename;
-    }
+    const QString filename = song.url().toLocalFile();
+    if (filename.isEmpty() || seen.contains(filename)) continue;
+    seen.insert(filename);
+    songs << song;
+    files << filename;
   }
-  if (DeleteConfirmationDialog::warning(files) != QDialogButtonBox::Yes) return;
+  if (files.isEmpty() || DeleteConfirmationDialog::warning(files) != QDialogButtonBox::Yes) return;
 
-  // We can cheat and always take the storage of the first directory, since they'll all be FilesystemMusicStorage in a collection and deleting doesn't check the actual directory.
-  SharedPtr<MusicStorage> storage = collection_model()->directory_model()->index(0, 0).data(MusicStorage::Role_Storage).value<SharedPtr<MusicStorage>>();
+  // A collection directory may disappear while the dialog is open. Deletion uses only the confirmed paths.
+  SharedPtr<MusicStorage> storage = make_shared<FilesystemMusicStorage>(backend_->source(), u"/"_s);
 
   DeleteFiles *delete_files = new DeleteFiles(task_manager_, storage, true);
   QObject::connect(delete_files, &DeleteFiles::Finished, this, &CollectionView::DeleteFilesFinished);

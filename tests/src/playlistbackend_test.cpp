@@ -120,6 +120,41 @@ class PlaylistBackendTest : public ::testing::Test {
   SharedPtr<PlaylistBackend> playlist_backend_;
 };
 
+TEST_F(PlaylistBackendTest, MissingCollectionTrackDoesNotBecomeAnotherFileAfterRestart) {
+
+  collection_backend_->AddDirectory(temp_dir_.path());
+  const CollectionDirectoryList dirs = collection_backend_->GetAllDirectories();
+  ASSERT_EQ(1, dirs.size());
+  Song song(Song::Source::Collection);
+  song.Init(u"Original"_s, u"Artist"_s, u"Album"_s, 180'000'000'000LL);
+  song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"album.flac"_s)));
+  song.set_directory_id(dirs.constFirst().id);
+  collection_backend_->AddOrUpdateSongs({song});
+  const Song original = collection_backend_->GetSongByUrl(song.url());
+  ASSERT_TRUE(original.is_valid());
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Saved"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  playlist_backend_->SavePlaylist(playlist_id, {PlaylistItem::NewFromSong(original)->CreateSaveData()}, -1, nullptr);
+  const SongList initial = playlist_backend_->GetPlaylistSongs(playlist_id);
+  ASSERT_EQ(1, initial.size());
+  ASSERT_EQ(original.url(), initial.constFirst().url());
+  collection_backend_->DeleteSongs({original});
+
+  // Reopen the database without any in-memory record of the deletion.
+  database_->Close();
+  collection_backend_ = make_shared<CollectionBackend>();
+  collection_backend_->Init(database_, make_shared<TaskManager>(), Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
+  playlist_backend_ = make_shared<PlaylistBackend>(database_, tagger_client_, collection_backend_);
+  song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"different.flac"_s)));
+  song.set_title(u"Different"_s);
+  collection_backend_->AddOrUpdateSongs({song});
+  ASSERT_GT(collection_backend_->GetSongByUrl(song.url()).id(), original.id());
+  const SongList restored = playlist_backend_->GetPlaylistSongs(playlist_id);
+  ASSERT_EQ(1, restored.size());
+  EXPECT_TRUE(restored.constFirst().url().isEmpty());
+
+}
+
 TEST_F(PlaylistBackendTest, RestoresCueData) {
 
   const QString cue_path = temp_dir_.filePath(u"album.cue"_s);

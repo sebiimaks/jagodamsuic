@@ -18,6 +18,7 @@
  */
 
 #include <QObject>
+#include <QUndoStack>
 
 #include "playlist.h"
 #include "playlistundocommandsortitems.h"
@@ -55,6 +56,14 @@ void PlaylistUndoCommandSortItems::undo() {
 }
 
 void PlaylistUndoCommandSortItems::redo() {
+
+  // Tags may have changed while an auto-sorted insertion was undone. Only
+  // refresh the final macro, as later commands depend on the saved row numbers.
+  const QUndoStack *stack = playlist_->undo_stack();
+  const QUndoCommand *last = stack->count() > 0 ? stack->command(stack->count() - 1) : nullptr;
+  if (last && last->childCount() > 0 && last->child(last->childCount() - 1) == this && new_is_sorted_ && !playlist_->dynamic_playlist_) {
+    SetNewItems(playlist_->SortedItems(new_column_, new_sort_order_));
+  }
 
   PlaylistUndoCommandReOrderItems::redo();
 

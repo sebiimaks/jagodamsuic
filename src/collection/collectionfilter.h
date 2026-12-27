@@ -57,12 +57,16 @@ class CollectionFilter : public QSortFilterProxyModel {
   void ClearFilterDirectoryIds();
   bool filters_directories() const { return filter_options_.filter_directories(); }
   const QSet<int> &filter_directory_ids() const { return filter_options_.directory_ids(); }
+  bool MatchesDirectory(const Song &song) const { return filter_options_.MatchesDirectory(song); }
 
   // Updates what depends on all the songs, like which songs are duplicates, when songs were added or removed, or data used by the filters was changed.
   void SongsChanged();
 
   // Returns the songs below the indexes of this model which are not hidden by the filter.
   SongList GetChildSongs(const QModelIndexList &indexes) const;
+
+ Q_SIGNALS:
+  void DirectoryFilterChanged();
 
  protected:
   bool filterAcceptsRow(const int source_row, const QModelIndex &source_parent) const override;

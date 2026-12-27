@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHash>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -109,6 +110,7 @@ void PlaylistManager::Init(PlaylistSequence *sequence, PlaylistContainer *playli
 
   parser_ = new PlaylistParser(tagger_client_, collection_backend_, this);
 
+  QObject::connect(&*collection_backend_, &CollectionBackend::SongsMoved, this, &PlaylistManager::ApplyCollectionChanges);
   QObject::connect(&*collection_backend_, &CollectionBackend::SongsChanged, this, &PlaylistManager::UpdateCollectionSongs);
   QObject::connect(&*collection_backend_, &CollectionBackend::SongsStatisticsChanged, this, &PlaylistManager::UpdateCollectionSongs);
   QObject::connect(&*collection_backend_, &CollectionBackend::SongsRatingChanged, this, &PlaylistManager::UpdateCollectionSongs);
@@ -817,7 +819,14 @@ void PlaylistManager::SelectionChanged(const QItemSelection &selection) {
 
 void PlaylistManager::UpdateCollectionSongs(const SongList &songs) {
 
-  // Some songs might've changed in the collection, let's update any playlist items we have that match those songs
+  // Only SongsMoved can change the file or its collection directory.
+  ApplyCollectionChanges(songs, songs);
+
+}
+
+void PlaylistManager::ApplyCollectionChanges(const SongList &before, const SongList &after) {
+
+  if (before.size() != after.size()) return;
 
   // The closed playlists which are kept until they're saved are updated too, they're used again when they're opened before that.
   QList<Playlist*> playlists = GetAllPlaylists();
@@ -825,14 +834,25 @@ void PlaylistManager::UpdateCollectionSongs(const SongList &songs) {
     playlists << closed_playlist.playlist;
   }
 
-  for (const Song &song : songs) {
+  QHash<int, Playlist::CollectionSongChange> changes;
+  changes.reserve(after.size());
+  for (qsizetype i = 0; i < after.size(); ++i) {
+    const Song &song = after.at(i);
+    if (!song.is_linked_collection_song() || song.id() == -1 || song.id() != before.at(i).id()) continue;
+    const Playlist::CollectionSongChange change{before.at(i), song};
+    changes.insert(song.id(), change);
     for (Playlist *playlist : std::as_const(playlists)) {
       const PlaylistItemPtrList items = playlist->collection_items(song.source(), song.id());
-      for (int i = 0; i < items.count(); ++i) {
-        PlaylistItemPtr item = items.at(i);
-        if (item->EffectiveMetadata().directory_id() != song.directory_id()) continue;
+      for (const PlaylistItemPtr &item : items) {
+        if (!change.Matches(item->OriginalMetadata())) continue;
         playlist->UpdateItemMetadata(item, song, false);
       }
+    }
+  }
+
+  if (!changes.isEmpty()) {
+    for (Playlist *playlist : std::as_const(playlists)) {
+      playlist->UpdatePendingCollectionSongs(changes);
     }
   }
 

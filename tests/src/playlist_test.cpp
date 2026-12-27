@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <utility>
 
 #include "gtest_include.h"
 
@@ -3190,6 +3191,50 @@ TEST_F(PlaylistTest, FailedSaveReportedWhenNewerEditWasMade) {
   EXPECT_EQ(1, spy_error.count());
   // The newer edit reconciles the song.
   EXPECT_EQ(u"Edited title"_s, item->OriginalMetadata().title());
+
+}
+
+TEST_F(PlaylistTest, MetadataChangeUpdatesCellsOfDerivedValues) {
+
+  Song song(Song::Source::Stream);
+  song.Init(u"Title"_s, u"Artist"_s, u"Album"_s, 123);
+  song.set_url(QUrl(u"test:song"_s));
+  song.set_year(2000);
+  playlist_.InsertItems(PlaylistItemPtrList() << PlaylistItem::NewFromSong(song));
+  const PlaylistItemPtr item = playlist_.item_at(0);
+
+  QSignalSpy spy(&playlist_, &Playlist::dataChanged);
+  const auto is_updated = [this, &spy](const Playlist::Column column) {
+    const QModelIndex idx = playlist_.index(0, static_cast<int>(column));
+    for (const QList<QVariant> &arguments : std::as_const(spy)) {
+      const QModelIndex top_left = arguments[0].toModelIndex();
+      const QModelIndex bottom_right = arguments[1].toModelIndex();
+      if (top_left.row() <= 0 && bottom_right.row() >= 0 && top_left.column() <= idx.column() && bottom_right.column() >= idx.column()) return true;
+    }
+    return false;
+  };
+
+  // The year is shown as the original year when there is none.
+  song.set_year(2001);
+  ASSERT_TRUE(playlist_.UpdateItemMetadata(0, item, song, false));
+  EXPECT_EQ(2001, playlist_.data(playlist_.index(0, static_cast<int>(Playlist::Column::OriginalYear))).toInt());
+  EXPECT_TRUE(is_updated(Playlist::Column::Year));
+  EXPECT_TRUE(is_updated(Playlist::Column::OriginalYear));
+
+  // The album artist is not shown for a compilation without one, and a compilation filter changes.
+  spy.clear();
+  song.set_compilation_on(true);
+  ASSERT_TRUE(playlist_.UpdateItemMetadata(0, item, song, false));
+  EXPECT_TRUE(playlist_.data(playlist_.index(0, static_cast<int>(Playlist::Column::AlbumArtist))).toString().isEmpty());
+  EXPECT_TRUE(is_updated(Playlist::Column::AlbumArtist));
+
+  // A compilation with an album artist shows it either way, the compilation state still changes.
+  song.set_albumartist(u"Album artist"_s);
+  ASSERT_TRUE(playlist_.UpdateItemMetadata(0, item, song, false));
+  spy.clear();
+  song.set_compilation_on(false);
+  ASSERT_TRUE(playlist_.UpdateItemMetadata(0, item, song, false));
+  EXPECT_TRUE(is_updated(Playlist::Column::AlbumArtist));
 
 }
 
