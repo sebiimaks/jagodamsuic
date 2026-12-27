@@ -1980,23 +1980,28 @@ void Playlist::sort(const int sort_column_number, const Qt::SortOrder sort_order
 
   if (ignore_sorting_) return;
 
+  undo_stack_->push(new PlaylistUndoCommandSortItems(this, old_is_sorted, old_column, old_order, is_sorted_, sort_column_, sort_order_, SortedItems(sort_column_, sort_order_)));
+
+}
+
+PlaylistItemPtrList Playlist::SortedItems(const Column column, const Qt::SortOrder order) const {
+
   PlaylistItemPtrList new_items = items_;
   PlaylistItemPtrList::iterator begin = new_items.begin();
   if (dynamic_playlist_ && current_item_index_.isValid()) {
     begin += current_item_index_.row() + 1;
   }
 
-  if (sort_column_ == Column::Album) {
+  const auto sort_by = [&begin, &new_items, order](const Column key) {
+    std::stable_sort(begin, new_items.end(), std::bind(&Playlist::CompareItems, key, order, std::placeholders::_1, std::placeholders::_2));
+  };
+  if (column == Column::Album) {
     // When sorting by album, also take into account discs and tracks.
-    std::stable_sort(begin, new_items.end(), std::bind(&Playlist::CompareItems, Column::Track, sort_order_, std::placeholders::_1, std::placeholders::_2));
-    std::stable_sort(begin, new_items.end(), std::bind(&Playlist::CompareItems, Column::Disc, sort_order_, std::placeholders::_1, std::placeholders::_2));
-    std::stable_sort(begin, new_items.end(), std::bind(&Playlist::CompareItems, Column::Album, sort_order_, std::placeholders::_1, std::placeholders::_2));
+    sort_by(Column::Track);
+    sort_by(Column::Disc);
   }
-  else {
-    std::stable_sort(begin, new_items.end(), std::bind(&Playlist::CompareItems, sort_column_, sort_order_, std::placeholders::_1, std::placeholders::_2));
-  }
-
-  undo_stack_->push(new PlaylistUndoCommandSortItems(this, old_is_sorted, old_column, old_order, is_sorted_, sort_column_, sort_order_, new_items));
+  sort_by(column);
+  return new_items;
 
 }
 
@@ -2205,7 +2210,7 @@ void Playlist::ItemsLoaded() {
   PlaylistItemPtrList items = watcher->result();
   watcher->deleteLater();
 
-  const QHash<int, Song> changed_songs = std::exchange(songs_changed_while_restoring_, QHash<int, Song>());
+  const auto changed_songs = std::exchange(songs_changed_while_restoring_, {});
 
   if (cancel_restore_) {
     restoring_ = false;
@@ -2221,9 +2226,12 @@ void Playlist::ItemsLoaded() {
     if (item->IsLocalCollectionItem() && item->EffectiveMetadata().url().isEmpty()) {
       it.remove();
     }
-    else if (!changed_songs.isEmpty()) {
-      // The worker may have read this item before the collection changed.
-      UpdateCollectionItem(item, changed_songs);
+    else if (!changed_songs.isEmpty() && item->IsLocalCollectionItem()) {
+      // The worker may have read this item before or between moves.
+      const auto changes = changed_songs.constFind(item->OriginalMetadata().id());
+      if (changes != changed_songs.cend()) {
+        for (const CollectionSongChange &change : changes.value()) UpdateCollectionItem(item, change);
+      }
     }
   }
 
@@ -3215,33 +3223,48 @@ bool Playlist::UpdateItemMetadata(const int row, PlaylistItemPtr item, const Son
 
 }
 
-void Playlist::UpdatePendingCollectionSongs(const QHash<int, Song> &songs_by_id) {
+bool Playlist::CollectionSongChange::Matches(const Song &song) const {
 
-  if (restoring_ && !cancel_restore_) songs_changed_while_restoring_.insert(songs_by_id);
+  // A deleted song's row ID can be reused by another file in the same collection.
+  return song.source() == before.source() && song.id() == before.id() &&
+         song.directory_id() == before.directory_id() && song.url() == before.url();
+
+}
+
+void Playlist::UpdatePendingCollectionSongs(const QHash<int, CollectionSongChange> &changes) {
+
+  if (restoring_ && !cancel_restore_) {
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+      QList<CollectionSongChange> &history = songs_changed_while_restoring_[it.key()];
+      // Collapse repeated edits, but keep both sides of a move since the worker can have read either.
+      if (!history.isEmpty() && history.constLast().Matches(it->before) && it->Matches(history.constLast().after)) {
+        history.last().after = it->after;
+      }
+      else {
+        history << it.value();
+      }
+    }
+  }
 
   const QList<QUndoCommand*> commands = UndoCommands();
   for (const QUndoCommand *command : commands) {
     const PlaylistItemPtrList items = UndoCommandItems(command);
     for (const PlaylistItemPtr &item : items) {
       // The live rows have already been updated by UpdateItemMetadata().
-      if (items_by_uuid_.value(item->uuid()) == item) continue;
-      UpdateCollectionItem(item, songs_by_id);
+      if (!item->IsLocalCollectionItem() || items_by_uuid_.value(item->uuid()) == item) continue;
+      const auto it = changes.constFind(item->OriginalMetadata().id());
+      if (it != changes.cend()) UpdateCollectionItem(item, it.value());
     }
   }
 
 }
 
-void Playlist::UpdateCollectionItem(const PlaylistItemPtr &item, const QHash<int, Song> &songs_by_id) {
+void Playlist::UpdateCollectionItem(const PlaylistItemPtr &item, const CollectionSongChange &change) {
 
-  if (!Song::IsLinkedCollectionSource(item->source())) return;
-
-  const Song old_song = item->OriginalMetadata();
-  const auto it = songs_by_id.constFind(old_song.id());
-  if (it == songs_by_id.constEnd() || it->directory_id() != old_song.directory_id()) return;
-
-  item->SetOriginalMetadata(*it);
+  if (!change.Matches(item->OriginalMetadata())) return;
+  item->SetOriginalMetadata(change.after);
   if (item->HasStreamMetadata()) {
-    item->UpdateStreamMetadata(*it);
+    item->UpdateStreamMetadata(change.after);
   }
 
 }
