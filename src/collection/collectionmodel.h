@@ -193,7 +193,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   static QString SortTextForNumber(const int number);
   static QString SortTextForSong(const Song &song);
   static QString SortTextForYear(const int year);
-  static QString SortTextForBitrate(const int bitrate);
+  static QString SortTextForAudioProperty(const int value);
   static QString SkipArticles(QString name);
   static bool IsSongTitleDataChanged(const Song &song1, const Song &song2);
   QString ContainerKey(const GroupBy group_by, const Song &song, bool &has_unique_album_identifier) const;
@@ -241,6 +241,13 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void AddSongsInternal(const SongList &songs);
   void UpdateSongsInternal(const SongList &songs);
   void RemoveSongsInternal(const SongList &songs);
+  void RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &sort_text_containers);
+  void UpdateContainerSortTexts(const CollectionItem *item, const Song &old_song, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
+  QString ContainerSortText(const int container_level, const Song &song, QString &divider_key) const;
+  void SetContainerSortText(CollectionItem *container, const QString &sort_text, const QString &divider_key, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
+  void UpdateContainerSortTextFromSongs(CollectionItem *container, QSet<CollectionItem*> &changed_containers, QSet<QString> &previous_divider_keys);
+  void UpdateContainerSortTextsFromSongs(const QSet<CollectionItem*> &containers);
+  void RemoveUnusedDividers(const QSet<QString> &divider_keys);
   void RemoveSiblingNodes(CollectionItem *parent, QList<CollectionItem*> nodes);
   void DispatchUpdate(const CollectionModelUpdate &update);
 

@@ -215,6 +215,14 @@ class CollectionModelTest : public ::testing::Test {
     return song;
   }
 
+  QStringList TopLevelTexts() const {
+    QStringList texts;
+    for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+      texts << collection_filter_->index(row, 0, QModelIndex()).data().toString();
+    }
+    return texts;
+  }
+
   // The songs shown by the filter.
   SongList VisibleSongs(const QModelIndex &parent = QModelIndex()) const {
     SongList songs;
@@ -562,6 +570,164 @@ TEST_F(CollectionModelTest, NumericHeaders) {
   EXPECT_EQ(u"2artist"_s, collection_filter_->index(3, 0, QModelIndex()).data().toString());
   EXPECT_EQ(u"Z"_s, collection_filter_->index(4, 0, QModelIndex()).data().toString());
   EXPECT_EQ(u"zartist"_s, collection_filter_->index(5, 0, QModelIndex()).data().toString());
+
+}
+
+TEST_F(CollectionModelTest, SamplerateAndBitrateHeadersAreSortedByNumber) {
+
+  // The songs are loaded again in another thread when the grouping is changed.
+  UseDatabaseFile();
+
+  const QList<QPair<int, int>> samplerates_and_bitrates = QList<QPair<int, int>>() << qMakePair(192000, 1411) << qMakePair(8000, 320) << qMakePair(2822400, 5645) << qMakePair(44100, 96);
+  for (const QPair<int, int> &samplerate_and_bitrate : samplerates_and_bitrates) {
+    Song song;
+    song.Init(u"Title"_s, u"Artist"_s, u"Album"_s, 123);
+    song.set_samplerate(samplerate_and_bitrate.first);
+    song.set_bitrate(samplerate_and_bitrate.second);
+    AddSong(song);
+  }
+
+  // Each divider is followed by the item with the same number.
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(CollectionModel::GroupBy::Samplerate)));
+  EXPECT_EQ(QStringList() << u"8000"_s << u"8000"_s << u"44100"_s << u"44100"_s << u"192000"_s << u"192000"_s << u"2822400"_s << u"2822400"_s, TopLevelTexts());
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(CollectionModel::GroupBy::Bitrate)));
+  EXPECT_EQ(QStringList() << u"96"_s << u"96"_s << u"320"_s << u"320"_s << u"1411"_s << u"1411"_s << u"5645"_s << u"5645"_s, TopLevelTexts());
+
+}
+
+TEST_F(CollectionModelTest, ContainerIsSortedAgainWhenSortTagChanges) {
+
+  Song first = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  first.set_albumartist(u"Frank Zappa"_s);
+  Song second = MakeSongWithId(2, u"Frank Zappa"_s, u"Apostrophe"_s);
+  second.set_albumartist(u"Frank Zappa"_s);
+  model_->AddReAddOrUpdate(SongList() << first << second << MakeSongWithId(3, u"Cream"_s, u"Disraeli Gears"_s));
+  Drain();
+  ASSERT_EQ(QStringList() << u"C"_s << u"Cream"_s << u"F"_s << u"Frank Zappa"_s, TopLevelTexts());
+
+  // Tag updates can arrive one album at a time from different directories.
+  for (Song song : {first, second}) {
+    song.set_albumartistsort(u"Zappa, Frank"_s);
+    model_->AddReAddOrUpdate(SongList() << song);
+    Drain();
+    EXPECT_EQ(QStringList() << u"C"_s << u"Cream"_s << u"Z"_s << u"Frank Zappa"_s, TopLevelTexts());
+  }
+
+}
+
+TEST_F(CollectionModelTest, ChildSongsAreInTreeOrder) {
+
+  Song zoo_song;
+  zoo_song.Init(u"Title"_s, u"Artist"_s, u"Zoo"_s, 123);
+  AddSong(zoo_song);
+  Song elan_song;
+  elan_song.Init(u"Title"_s, u"Artist"_s, u"Élan"_s, 123);
+  AddSong(elan_song);
+
+  // The top level also has the divider.
+  QModelIndex artist_index;
+  for (int row = 0; row < collection_filter_->rowCount(QModelIndex()); ++row) {
+    const QModelIndex idx = collection_filter_->index(row, 0, QModelIndex());
+    if (idx.data(CollectionModel::Role_Type).value<CollectionItem::Type>() == CollectionItem::Type::Container) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  QStringList tree_albums;
+  for (int row = 0; row < collection_filter_->rowCount(artist_index); ++row) {
+    tree_albums << collection_filter_->index(row, 0, artist_index).data().toString();
+  }
+  ASSERT_EQ(2, tree_albums.count());
+
+  const auto albums = [](const SongList &songs) {
+    QStringList song_albums;
+    for (const Song &song : songs) song_albums << song.album();
+    return song_albums;
+  };
+  EXPECT_EQ(tree_albums, albums(model_->GetChildSongs(collection_filter_->mapToSource(artist_index))));
+  EXPECT_EQ(tree_albums, albums(collection_filter_->GetChildSongs(QModelIndexList() << artist_index)));
+
+}
+
+TEST_F(CollectionModelTest, ContainerIsNotMovedWhenSongWithOtherSortTextIsPlayed) {
+
+  Song tagged = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  tagged.set_albumartist(u"Frank Zappa"_s);
+  tagged.set_albumartistsort(u"Zappa, Frank"_s);
+  Song untagged = MakeSongWithId(2, u"Frank Zappa"_s, u"Apostrophe"_s);
+  untagged.set_albumartist(u"Frank Zappa"_s);
+  model_->AddReAddOrUpdate(SongList() << tagged << untagged);
+  Drain();
+  const QStringList texts = TopLevelTexts();
+  ASSERT_EQ(QStringList() << u"Z"_s << u"Frank Zappa"_s, texts);
+
+  for (Song song : {untagged, tagged}) {
+    song.set_playcount(song.playcount() + 1);
+    model_->AddReAddOrUpdate(SongList() << song);
+    Drain();
+    EXPECT_EQ(texts, TopLevelTexts());
+  }
+
+}
+
+TEST_F(CollectionModelTest, ContainerIsMovedWhenSongWithItsSortTextIsRemoved) {
+
+  Song tagged = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  tagged.set_albumartist(u"Frank Zappa"_s);
+  tagged.set_albumartistsort(u"Zappa, Frank"_s);
+  Song untagged = MakeSongWithId(2, u"Frank Zappa"_s, u"Apostrophe"_s);
+  untagged.set_albumartist(u"Frank Zappa"_s);
+  model_->AddReAddOrUpdate(SongList() << tagged << untagged << MakeSongWithId(3, u"Gentle Giant"_s, u"Octopus"_s));
+  Drain();
+  ASSERT_EQ(QStringList() << u"G"_s << u"Gentle Giant"_s << u"Z"_s << u"Frank Zappa"_s, TopLevelTexts());
+
+  model_->RemoveSongs(SongList() << tagged);
+  Drain();
+  EXPECT_EQ(QStringList() << u"F"_s << u"Frank Zappa"_s << u"G"_s << u"Gentle Giant"_s, TopLevelTexts());
+
+}
+
+TEST_F(CollectionModelTest, ContainerIsNotMovedWhenSongWithItsSortTextIsMovedToOtherAlbum) {
+
+  Song tagged = MakeSongWithId(1, u"Frank Zappa"_s, u"Hot Rats"_s);
+  tagged.set_albumartist(u"Frank Zappa"_s);
+  tagged.set_albumartistsort(u"Zappa, Frank"_s);
+  Song untagged = MakeSongWithId(2, u"Frank Zappa"_s, u"Apostrophe"_s);
+  untagged.set_albumartist(u"Frank Zappa"_s);
+  model_->AddReAddOrUpdate(SongList() << tagged << untagged << MakeSongWithId(3, u"Gentle Giant"_s, u"Octopus"_s));
+  Drain();
+  const QStringList texts = TopLevelTexts();
+  ASSERT_EQ(QStringList() << u"G"_s << u"Gentle Giant"_s << u"Z"_s << u"Frank Zappa"_s, texts);
+
+  tagged.set_album(u"Hot Rats (Remaster)"_s);
+  model_->AddReAddOrUpdate(SongList() << tagged);
+  Drain();
+  EXPECT_EQ(texts, TopLevelTexts());
+
+}
+
+TEST_F(CollectionModelTest, BulkSortTagChangesRespectDirectoryScope) {
+
+  SongList songs;
+  for (int id = 1; id <= 1000; ++id) {
+    Song song = MakeSongWithId(id, u"Frank Zappa"_s, u"Hot Rats"_s);
+    song.set_albumartist(u"Frank Zappa"_s);
+    song.set_directory_id(id == 1 ? 1 : 2);
+    songs << song;
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  collection_filter_->SetFilterDirectoryIds(QSet<int>() << 1);
+  ASSERT_EQ(QStringList() << u"F"_s << u"Frank Zappa"_s, TopLevelTexts());
+  const QPersistentModelIndex selected(model_->IndexOfSong(1));
+  ASSERT_TRUE(selected.isValid());
+
+  QSignalSpy layout_changes(model_.get(), &CollectionModel::layoutChanged);
+  for (Song &song : songs) song.set_albumartistsort(u"Zappa, Frank"_s);
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  EXPECT_EQ(1, layout_changes.count());
+  EXPECT_EQ(QStringList() << u"Z"_s << u"Frank Zappa"_s, TopLevelTexts());
+  EXPECT_EQ(QList<int>({1}), SongIds(VisibleSongs()));
+  EXPECT_EQ(QList<int>({1}), SongIds(model_->AlbumSongs(selected)));
 
 }
 

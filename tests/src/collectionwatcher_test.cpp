@@ -403,6 +403,50 @@ TEST_F(CollectionWatcherTest, SelectedRescanReadsReturningFlacTagsWithPreservedM
   CheckForcedFlacRescan(true, true);
 }
 
+TEST_F(CollectionWatcherTest, SelectedRescanPersistsFlacSortTagsWhenNamesAndMtimeStayTheSame) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  MakeReadable(filename);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  const CollectionDirectoryList dirs = backend_->GetAllDirectories();
+  ASSERT_EQ(1, dirs.size());
+  watcher.AddDirectory(dirs.constFirst(), CollectionSubdirectoryList());
+  const SongList initial = backend_->GetAllSongs();
+  ASSERT_EQ(1, initial.size());
+  const Song original = initial.constFirst();
+
+  Song edited = original;
+  edited.set_artistsort(u"A sort artist"_s);
+  edited.set_albumartistsort(u"B sort album artist"_s);
+  edited.set_albumsort(u"C sort album"_s);
+  TaggerTagLib external_tagger;
+  ASSERT_TRUE(external_tagger.WriteFile(filename, edited, SaveTagsOption::Tags, SaveTagCoverData(), TagID3v2Version::Default).success());
+  ASSERT_NO_FATAL_FAILURE(SetModificationTime(filename, QDateTime::fromSecsSinceEpoch(original.mtime())));
+  QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync(initial, 54);
+  ASSERT_TRUE(finished.wait(10000));
+
+  ASSERT_EQ(1, changed.size());
+  const SongList notified = changed.constFirst().at(0).value<SongList>();
+  ASSERT_EQ(1, notified.size());
+  for (const Song &song : {notified.constFirst(), backend_->GetSongById(original.id())}) {
+    EXPECT_EQ(original.id(), song.id());
+    EXPECT_EQ(original.mtime(), song.mtime());
+    EXPECT_EQ(original.artist(), song.artist());
+    EXPECT_EQ(original.albumartist(), song.albumartist());
+    EXPECT_EQ(original.album(), song.album());
+    EXPECT_EQ(edited.artistsort(), song.artistsort());
+    EXPECT_EQ(edited.albumartistsort(), song.albumartistsort());
+    EXPECT_EQ(edited.albumsort(), song.albumsort());
+  }
+}
+
 TEST_F(CollectionWatcherTest, ManualIncrementalScanChecksFilesWhenParentMtimeIsUnchanged) {
   QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
   ASSERT_TRUE(temp_dir.isValid());
