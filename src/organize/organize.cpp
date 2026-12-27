@@ -394,7 +394,8 @@ void Organize::ProcessSomeFiles() {
         // Notify other aspects of system that song has been invalidated
         QString root = destination_->LocalPath();
         QFileInfo new_file = QFileInfo(root + QLatin1Char('/') + task.song_info_.new_filename_);
-        Q_EMIT SongPathChanged(song, new_file, destination_->collection_directory_id());
+        // The working copy can already have a new extension. Identify the row by its original URL.
+        Q_EMIT SongPathChanged(task.song_info_.song_, new_file, destination_->collection_directory_id());
       }
     }
     else {

@@ -2,7 +2,7 @@
  * Strawberry Music Player
  * This file was part of Clementine.
  * Copyright 2010, David Sansome <me@davidsansome.com>
- * Copyright 2018-2024, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2018-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,7 +26,6 @@
 
 #include <QObject>
 #include <QStandardItemModel>
-#include <QList>
 #include <QMap>
 #include <QVariant>
 #include <QString>
@@ -39,7 +38,6 @@
 class QModelIndex;
 
 class CollectionBackend;
-class MusicStorage;
 
 class CollectionDirectoryModel : public QStandardItemModel {
   Q_OBJECT
@@ -65,7 +63,6 @@ class CollectionDirectoryModel : public QStandardItemModel {
   SharedPtr<CollectionBackend> backend_;
   QMap<int, CollectionDirectory> directories_;
   QStringList paths_;
-  QList<SharedPtr<MusicStorage>> storage_;
 };
 
 #endif  // COLLECTIONDIRECTORYMODEL_H

@@ -25,6 +25,7 @@
 #include "config.h"
 
 #include <QObject>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 
@@ -72,6 +73,8 @@ class CollectionView : public CollectionTreeView {
 
   int TotalArtists() const { return total_artist_count_; }
   int TotalAlbums() const { return total_album_count_; }
+
+  static QMap<QString, QStringList> AlbumArtistsByDirectory(const SongList &selected_songs, const SongList &album_songs = SongList());
 
  public Q_SLOTS:
   void TotalArtistCountUpdated(const int count);
