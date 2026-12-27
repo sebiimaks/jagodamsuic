@@ -430,6 +430,12 @@ TEST_F(PlaylistManagerTest, ReloadAndManualRescanKeepCueMetadata) {
   ASSERT_TRUE(QTest::qWaitFor([this]() { return task_manager_->GetTasks().isEmpty(); }, 5000));
   check_track();
 
+  QSignalSpy status(&*playlist_manager_, &PlaylistManager::StatusMessage);
+  playlist->RescanItems({0});
+  EXPECT_TRUE(task_manager_->GetTasks().isEmpty());
+  ASSERT_EQ(1, status.count());
+  EXPECT_TRUE(status.first().first().toString().contains(u"CUE"_s));
+
 }
 
 TEST_F(PlaylistManagerTest, ClosingPlaylistCancelsManualRescanAndFinishesItsTask) {

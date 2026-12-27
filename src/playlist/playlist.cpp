@@ -2626,19 +2626,23 @@ void Playlist::RescanItems(const QList<int> &rows) {
 
   QList<QPair<QPersistentModelIndex, PlaylistItemPtr>> items;
   QSet<const PlaylistItem*> seen;
+  bool skipped_cue_tracks = false;
   for (const int row : rows) {
     if (!has_item_at(row)) continue;
     const PlaylistItemPtr item = item_at(row);
     const QPersistentModelIndex idx = index(row, 0);
     if (!item || !idx.isValid() || seen.contains(item.get())) continue;
     const Song song = item->OriginalMetadata();
-    // Exclude CUE tracks before counting the file reads for a mixed selection.
-    if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile() || song.has_cue()) continue;
+    if (song.source() != Song::Source::LocalFile || !song.url().isLocalFile()) continue;
+    if (song.has_cue()) {
+      skipped_cue_tracks = true;
+      continue;
+    }
     seen.insert(item.get());
     items.append(qMakePair(idx, item));
   }
   if (items.isEmpty()) {
-    Q_EMIT StatusMessage(tr("No local tracks to rescan."), 5000);
+    Q_EMIT StatusMessage(skipped_cue_tracks ? tr("Skipped CUE tracks to preserve their individual tags.") : tr("No local tracks to rescan."), 5000);
     return;
   }
   if (!task_manager_ || !tagger_client_) {
