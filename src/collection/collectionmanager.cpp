@@ -156,6 +156,12 @@ void CollectionManager::Init() {
   QObject::connect(watcher_, &CollectionWatcher::SubdirsDeleted, &*backend_, &CollectionBackend::DeleteSubdirs);
   QObject::connect(watcher_, &CollectionWatcher::CompilationsNeedUpdating, &*backend_, &CollectionBackend::CompilationsNeedUpdating);
   QObject::connect(watcher_, &CollectionWatcher::UpdateLastSeen, &*backend_, &CollectionBackend::UpdateLastSeen);
+  // A startup scan can report an inaccessible folder before the main window connects.
+  QObject::connect(watcher_, &CollectionWatcher::ScanAccessChanged, this, [this](const QString &message) {
+    if (message == scan_access_message_) return;
+    scan_access_message_ = message;
+    Q_EMIT ScanAccessChanged(message);
+  });
   // Deliver completion through the same database queue as the scan's changes.
   // Otherwise a fast scan can report completion while the old tags are still stored and displayed.
   // The start goes the same way, so it's received after the result of the scan before it.

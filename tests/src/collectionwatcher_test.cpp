@@ -305,10 +305,12 @@ class CollectionWatcherTest : public ::testing::Test {
   void ConnectWatcherToBackend(CollectionWatcher *watcher) {
     QObject::connect(watcher, &CollectionWatcher::NewOrUpdatedSongs, &*backend_, &CollectionBackend::AddOrUpdateScannedSongs);
     QObject::connect(watcher, &CollectionWatcher::SongsMTimeUpdated, &*backend_, &CollectionBackend::UpdateMTimesOnly);
+    QObject::connect(watcher, &CollectionWatcher::SongsDeleted, &*backend_, &CollectionBackend::DeleteSongs);
     QObject::connect(watcher, &CollectionWatcher::SongsUnavailable, &*backend_, &CollectionBackend::MarkSongsUnavailable);
     QObject::connect(watcher, &CollectionWatcher::SongsReadded, &*backend_, &CollectionBackend::MarkSongsUnavailable);
     QObject::connect(watcher, &CollectionWatcher::SubdirsDiscovered, &*backend_, &CollectionBackend::AddOrUpdateSubdirs);
     QObject::connect(watcher, &CollectionWatcher::SubdirsMTimeUpdated, &*backend_, &CollectionBackend::AddOrUpdateSubdirs);
+    QObject::connect(watcher, &CollectionWatcher::SubdirsDeleted, &*backend_, &CollectionBackend::DeleteSubdirs);
   }
 
   // Writes tags directly to the fixture without sending the collection any notification, as an external tag editor would.
@@ -653,8 +655,266 @@ TEST_F(CollectionWatcherTest, ManualScanReportsUnchangedUnreadableAndUnavailable
   ASSERT_TRUE(QDir().rmdir(collection_path));
   watcher.FullScanAsync(50);
   ASSERT_TRUE(finished.wait(10000));
-  EXPECT_TRUE(finished.last().at(1).toString().contains(u"1 folders could not be read"_s));
+  EXPECT_TRUE(finished.last().at(1).toString().startsWith(u"Cannot read folder"_s));
 }
+
+TEST_F(CollectionWatcherTest, MissingRootOnStartupKeepsCachedSongsAndRetriesUnchangedAlbums) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.filePath(u"Music"_s);
+  const QString album = temp_dir.filePath(u"Music/Album"_s);
+  const QString offline = temp_dir.filePath(u"Offline"_s);
+  ASSERT_TRUE(QDir().mkpath(album));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, album + u"/01.flac"_s));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, album + u"/02.flac"_s));
+  backend_->AddDirectory(dir.path);
+  ASSERT_EQ(2, ScanDirectoryToCollection(dir.path).new_or_updated);
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(2, songs.count());
+
+  // One track was hidden by an earlier scan and is old enough to expire.
+  const int hidden_id = songs.first().id();
+  backend_->IncrementPlayCount(hidden_id);
+  backend_->UpdateSongRating(hidden_id, 0.75F);
+  {
+    QSqlQuery query(database_->Connect());
+    ASSERT_TRUE(query.exec(QStringLiteral("UPDATE %1 SET unavailable = 1, lastseen = 1 WHERE ROWID = %2").arg(QLatin1String(CollectionManager::kSongsTable)).arg(hidden_id)));
+  }
+  CollectionSubdirectoryList subdirs = backend_->SubdirsInDirectory(dir.id);
+  ASSERT_EQ(2, subdirs.count());
+  // The database can return the child before the missing root.
+  if (subdirs.first().path != album) subdirs.swapItemsAt(0, 1);
+  ASSERT_EQ(album, subdirs.first().path);
+  ASSERT_TRUE(QDir().rename(dir.path, offline));
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  QObject::connect(&watcher, &CollectionWatcher::UpdateLastSeen, &*backend_, &CollectionBackend::UpdateLastSeen);
+  watcher.AddDirectory(dir, subdirs);
+  ASSERT_EQ(2, backend_->GetAllSongs().count());
+  EXPECT_FALSE(backend_->GetSongById(songs.last().id()).unavailable());
+  EXPECT_TRUE(backend_->GetSongById(hidden_id).unavailable());
+  EXPECT_EQ(2, backend_->SubdirsInDirectory(dir.id).count());
+
+  ASSERT_TRUE(QDir().rename(offline, dir.path));
+  ASSERT_EQ(subdirs.first().mtime, QFileInfo(album).lastModified().toSecsSinceEpoch());
+  ASSERT_TRUE(QMetaObject::invokeMethod(&watcher, "RetryFailedScans"));
+  EXPECT_EQ(2, backend_->GetAllSongs().count());
+  EXPECT_EQ(2, AvailableSongs().count());
+  const Song restored = backend_->GetSongById(hidden_id);
+  EXPECT_EQ(hidden_id, restored.id());
+  EXPECT_EQ(songs.first().playcount() + 1U, restored.playcount());
+  EXPECT_FLOAT_EQ(0.75F, restored.rating());
+}
+
+TEST_F(CollectionWatcherTest, StartupRecoversHiddenSongsWithUnchangedOrMissingAlbumRows) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  const QString album = temp_dir.filePath(u"Album"_s);
+  ASSERT_TRUE(QDir().mkdir(album));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, album + u"/track.flac"_s));
+  backend_->AddDirectory(dir.path);
+  ASSERT_EQ(1, ScanDirectoryToCollection(dir.path).new_or_updated);
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  for (const bool missing_album : {false, true}) {
+    backend_->MarkSongsUnavailable(songs);
+    ASSERT_TRUE(AvailableSongs().isEmpty());
+    if (missing_album) {
+      CollectionSubdirectory removed;
+      removed.directory_id = dir.id;
+      removed.path = album;
+      backend_->DeleteSubdirs({removed});
+    }
+    const auto subdirs = backend_->SubdirsInDirectory(dir.id);
+    ASSERT_EQ(missing_album ? 1 : 2, subdirs.size());
+    for (const auto &subdir : subdirs) ASSERT_EQ(subdir.mtime, QFileInfo(subdir.path).lastModified().toSecsSinceEpoch());
+    CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+    ConnectWatcherToBackend(&watcher);
+    watcher.AddDirectory(dir, subdirs);
+    EXPECT_EQ(1, AvailableSongs().size());
+    ASSERT_EQ(1, backend_->GetAllSongs().size());
+    EXPECT_EQ(songs.first().id(), backend_->GetAllSongs().first().id());
+    EXPECT_EQ(2, backend_->SubdirsInDirectory(dir.id).size());
+  }
+}
+
+TEST_F(CollectionWatcherTest, RootDisconnectedBetweenParentAndChildKeepsAlbum) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.filePath(u"Music"_s);
+  ASSERT_TRUE(QDir().mkpath(temp_dir.filePath(u"Music/Album"_s)));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, temp_dir.filePath(u"Music/Album/01.flac"_s)));
+  backend_->AddDirectory(dir.path);
+  ASSERT_EQ(1, ScanDirectoryToCollection(dir.path).new_or_updated);
+  CollectionSubdirectoryList subdirs = backend_->SubdirsInDirectory(dir.id);
+  ASSERT_EQ(2, subdirs.count());
+  if (subdirs.first().path != dir.path) subdirs.swapItemsAt(0, 1);
+  subdirs.first().mtime = 0;
+
+  // Disconnect just after the scanner has seen Album in its parent's listing.
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  bool disconnected = false;
+  QObject::connect(&*task_manager_, &TaskManager::TasksChanged, &watcher, [&]() {
+    for (const TaskManager::Task &task : task_manager_->GetTasks()) {
+      if (!disconnected && task.progress == 1 && task.progress_max == 2) {
+        disconnected = QDir(temp_dir.path()).rename(u"Music"_s, u"Offline"_s);
+      }
+    }
+  });
+  watcher.AddDirectory(dir, subdirs);
+  ASSERT_TRUE(disconnected);
+  EXPECT_EQ(1, AvailableSongs().count());
+  EXPECT_EQ(2, backend_->SubdirsInDirectory(dir.id).count());
+}
+
+TEST_F(CollectionWatcherTest, FullScanDeletesOnlyConfirmedRemovalsWhenAnotherRootIsOffline) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  const ScopedCollectionSetting delete_removed_songs(CollectionSettings::kMarkSongsUnavailable, false);
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 0;
+  for (const QString &root : {u"Remote"_s, u"Local"_s}) {
+    ++dir.id;
+    dir.path = temp_dir.filePath(root);
+    ASSERT_TRUE(QDir().mkpath(dir.path + u"/Album"_s));
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, dir.path + u"/Album/01.flac"_s));
+    MakeReadable(dir.path + u"/Album/01.flac"_s);
+    backend_->AddDirectory(dir.path);
+    watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  }
+  ASSERT_EQ(2, AvailableSongs().count());
+  ASSERT_TRUE(QDir(temp_dir.path()).rename(u"Remote"_s, u"Offline"_s));
+  ASSERT_TRUE(QFile::remove(temp_dir.filePath(u"Local/Album/01.flac"_s)));
+  ASSERT_TRUE(QDir().rmdir(temp_dir.filePath(u"Local/Album"_s)));
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.FullScanAsync(51);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.last().at(1).toString().startsWith(u"Cannot read folder"_s));
+  const SongList remaining = backend_->GetAllSongs();
+  ASSERT_EQ(1, remaining.count());
+  EXPECT_EQ(temp_dir.filePath(u"Remote/Album/01.flac"_s), remaining.first().url().toLocalFile());
+  EXPECT_FALSE(remaining.first().unavailable());
+  EXPECT_EQ(2, backend_->SubdirsInDirectory(1).count());
+  EXPECT_EQ(1, backend_->SubdirsInDirectory(2).count());
+
+  // A selected-song rescan enters the child directly while the root is still offline.
+  watcher.RescanSongsAsync(remaining, 53);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.last().at(1).toString().startsWith(u"Cannot read folder"_s));
+  EXPECT_EQ(1, AvailableSongs().count());
+}
+
+#ifdef Q_OS_UNIX
+TEST_F(CollectionWatcherTest, NewUnreadableAlbumIsRetriedAfterRestart) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  const QString album = temp_dir.filePath(u"Album"_s);
+  ASSERT_TRUE(QDir().mkdir(album));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, album + u"/01.flac"_s));
+  backend_->AddDirectory(dir.path);
+  {
+    CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+    ConnectWatcherToBackend(&watcher);
+    const auto original = QFile::permissions(album);
+    ASSERT_TRUE(QFile::setPermissions(album, QFile::ExeOwner));
+    const bool readable = QFileInfo(album).isReadable();
+    watcher.AddDirectory(dir, {});
+    ASSERT_TRUE(QFile::setPermissions(album, original));
+    if (readable) GTEST_SKIP() << "The directory can still be read";
+    ASSERT_TRUE(AvailableSongs().isEmpty());
+  }
+  const auto subdirs = backend_->SubdirsInDirectory(dir.id);
+  ASSERT_EQ(2, subdirs.size());
+  CollectionWatcher restarted(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&restarted);
+  restarted.AddDirectory(dir, subdirs);
+  EXPECT_EQ(1, AvailableSongs().size());
+}
+
+TEST_F(CollectionWatcherTest, BrokenAlbumLinkKeepsTracksUntilLinkIsActuallyRemoved) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.filePath(u"Music"_s);
+  const QString album = temp_dir.filePath(u"Share"_s);
+  const QString link = dir.path + u"/Album"_s;
+  ASSERT_TRUE(QDir().mkdir(dir.path));
+  ASSERT_TRUE(QDir().mkdir(album));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, album + u"/01.flac"_s));
+  ASSERT_TRUE(QFile::link(album, link));
+  backend_->AddDirectory(dir.path);
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  watcher.AddDirectory(dir, {});
+  ASSERT_EQ(1, AvailableSongs().size());
+  ASSERT_TRUE(QDir().rename(album, temp_dir.filePath(u"Offline"_s)));
+  ASSERT_TRUE(QMetaObject::invokeMethod(&watcher, "FullScanNow"));
+  EXPECT_EQ(1, AvailableSongs().size());
+  ASSERT_TRUE(QFile::remove(link));
+  ASSERT_TRUE(QMetaObject::invokeMethod(&watcher, "FullScanNow"));
+  EXPECT_TRUE(AvailableSongs().isEmpty());
+}
+
+TEST_F(CollectionWatcherTest, UnreadableAlbumKeepsItsSongsWhileAnEmptyAlbumLosesThem) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString album = temp_dir.filePath(u"Album"_s);
+  const QString empty = temp_dir.filePath(u"Empty"_s);
+  for (const QString &path : {album, empty}) {
+    ASSERT_TRUE(QDir().mkdir(path));
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, path + u"/01.flac"_s));
+  }
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  ASSERT_EQ(2, AvailableSongs().count());
+  ASSERT_TRUE(QFile::remove(empty + u"/01.flac"_s));
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  const QFile::Permissions original = QFile::permissions(album);
+  ASSERT_TRUE(QFile::setPermissions(album, QFile::ExeOwner));
+  const bool readable = QFileInfo(album).isReadable();
+  watcher.FullScanAsync(52);
+  const bool completed = finished.wait(10000);
+  ASSERT_TRUE(QFile::setPermissions(album, original));
+  if (readable) GTEST_SKIP() << "The directory can still be read, the test is probably running as root";
+  ASSERT_TRUE(completed);
+  EXPECT_TRUE(finished.last().at(1).toString().startsWith(u"Access denied"_s));
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(2, songs.count());
+  for (const Song &song : songs) {
+    EXPECT_EQ(song.url().toLocalFile() == empty + u"/01.flac"_s, song.unavailable());
+  }
+  QSignalSpy access(&watcher, &CollectionWatcher::ScanAccessChanged);
+  ASSERT_TRUE(QMetaObject::invokeMethod(&watcher, "RetryFailedScans"));
+  ASSERT_EQ(1, access.count());
+  EXPECT_TRUE(access.last().first().toString().isEmpty());
+  EXPECT_EQ(1, AvailableSongs().size());
+}
+#endif
 
 // A CUE sheet with several FILE sections, which is not named after the media files, gives each media file only its own songs.
 TEST_F(CollectionWatcherTest, CueSheetWithSeveralMediaFiles) {

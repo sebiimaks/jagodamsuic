@@ -4,6 +4,8 @@
 <dict>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Jagoda needs access to your network drives to scan your chosen music folders, read tags and play tracks.</string>
   <key>CFBundleDevelopmentRegion</key>
   <string>English</string>
   <key>CFBundleExecutable</key>

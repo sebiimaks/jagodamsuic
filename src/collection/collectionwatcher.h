@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <system_error>
+
 #include <QtGlobal>
 #include <QObject>
 #include <QByteArray>
@@ -107,6 +109,8 @@ class CollectionWatcher : public QObject {
   void ManualScanStarted(const quint64 request_id);
   // Emitted after the scan has queued its database changes, the collection manager waits for those changes before displaying the summary.
   void ManualScanFinished(const quint64 request_id, const QString &summary);
+  // A folder access problem, or an empty message once all folders have recovered.
+  void ScanAccessChanged(const QString &message);
 
  public Q_SLOTS:
   void AddDirectory(const CollectionDirectory &dir, const CollectionSubdirectoryList &subdirs);
@@ -142,6 +146,7 @@ class CollectionWatcher : public QObject {
 
     // Counts a folder as done, for the progress and the log, with the time it took, without the new subfolders scanned with it.
     void FolderDone(const QString &path, const qint64 msecs, const bool unchanged);
+    void FolderFailed(const QString &path, const std::error_code &error);
     void AddFilesChecked(const quint64 n) { files_checked_ += n; }
 
     // The modification time of a cover file, which is shared by the songs of a folder, so it's only looked up once on disk.
@@ -169,6 +174,9 @@ class CollectionWatcher : public QObject {
     CollectionSubdirectoryList new_subdirs;
     CollectionSubdirectoryList touched_subdirs;
     CollectionSubdirectoryList deleted_subdirs;
+    bool reconciles_failures = false;
+    QMap<QString, QString> failures;
+    QSet<QString> removed_directories;
 
     // The entries of the directories, for resolving paths to the names on disk, shared by the whole scan so each directory is only listed once.
     QHash<QString, QStringList> directory_entries_;
@@ -242,6 +250,7 @@ class CollectionWatcher : public QObject {
   void IncrementalScanNow();
   void FullScanNow();
   void RescanPathsNow();
+  void RetryFailedScans();
   void ScanSubdirectory(const CollectionDirectory &dir, const QString &path, const CollectionSubdirectory &subdir, CollectionWatcher::ScanTransaction *t, const bool force_noincremental = false);
   void RescanSongs(const SongList &songs, const quint64 request_id = 0);
 
@@ -268,11 +277,14 @@ class CollectionWatcher : public QObject {
   static QString ReadSyncedLyricsFromLrc(const QString &lrc_file);
   static void SetLyricsFromStorage(Song *song, const Song &matching_song, const QString &lrc_file);
   void PerformScan(const char *reason, const bool incremental, const bool ignore_mtimes, const bool force_directories = false, const quint64 request_id = 0);
+  void ScanFolders(const CollectionDirectory &dir, ScanTransaction *transaction, bool force_directories, bool retry_only = false);
+  void UpdateScanAccess();
+  void SetNetworkDirectory(const CollectionDirectory &dir, bool network);
   struct ManualScanSummary {
     quint64 folders = 0;
     quint64 files = 0;
     quint64 changes = 0;
-    quint64 unavailable_folders = 0;
+    QString access_error;
     quint64 unreadable_files = 0;
   };
   void FinishManualScan(const quint64 request_id, const ManualScanSummary &summary);
@@ -360,6 +372,10 @@ class CollectionWatcher : public QObject {
   QMap<int, CollectionDirectory> watched_dirs_;
   QTimer *rescan_timer_;
   QTimer *periodic_scan_timer_;
+  QTimer *retry_timer_;
+  // Per collection root, keep only the paths that need a forced rescan after an access failure.
+  QMap<int, QMap<QString, QString>> failed_folders_;
+  QString access_message_;
   QMap<int, QStringList> rescan_queue_;  // dir id -> list of subdirs to be scanned
   bool rescan_paused_;
   // Set when the file system watcher lost changes, all directories are scanned after rescanning the changed paths.

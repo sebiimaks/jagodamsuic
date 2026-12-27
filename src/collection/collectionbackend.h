@@ -32,6 +32,7 @@
 #include <QFileInfo>
 #include <QList>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -174,6 +175,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void UpdateTotalAlbumCountAsync() override;
 
   SongList FindSongsInDirectory(const int id) override;
+  QSet<QString> FoldersWithUnavailableSongs(int id);
   SongList SongsWithMissingFingerprint(const int id) override;
   SongList SongsWithMissingLoudnessCharacteristics(const int id) override;
   CollectionSubdirectoryList SubdirsInDirectory(const int id) override;

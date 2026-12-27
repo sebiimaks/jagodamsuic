@@ -507,6 +507,26 @@ SongList CollectionBackend::FindSongsInDirectory(const int id) {
 
 }
 
+QSet<QString> CollectionBackend::FoldersWithUnavailableSongs(const int id) {
+
+  QMutexLocker l(db_->Mutex());
+  SqlQuery q(db_->Connect());
+  q.prepare(QStringLiteral("SELECT url FROM %1 WHERE directory_id = :dir AND unavailable = 1").arg(songs_table_));
+  q.BindValue(u":dir"_s, id);
+  if (!q.Exec()) {
+    db_->ReportErrors(q);
+    return {};
+  }
+
+  QSet<QString> folders;
+  while (q.next()) {
+    const QString file = QUrl::fromEncoded(q.value(0).toByteArray()).toLocalFile();
+    if (!file.isEmpty()) folders.insert(QFileInfo(file).path().normalized(QString::NormalizationForm_C));
+  }
+  return folders;
+
+}
+
 SongList CollectionBackend::SongsWithMissingFingerprint(const int id) {
 
   QMutexLocker l(db_->Mutex());

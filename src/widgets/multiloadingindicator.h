@@ -46,6 +46,8 @@ class MultiLoadingIndicator : public QWidget {
   // A zero timeout keeps the message until it is replaced or cleared, it's shown after the running tasks.
   // A timed message waits for the running tasks, and expires only after it can be shown.
   void ShowMessage(const QString &message, const int timeout_ms = 5000);
+  // Remains until cleared, yielding to progress and temporary messages.
+  void SetFallbackMessage(const QString &message);
   bool has_status() const { return has_status_; }
 
   QSize sizeHint() const override;
@@ -72,6 +74,7 @@ class MultiLoadingIndicator : public QWidget {
   bool has_status_;
   int message_timeout_ms_;
   QString message_;
+  QString fallback_message_;
   QString text_;
 };
 

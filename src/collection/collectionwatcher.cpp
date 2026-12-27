@@ -24,14 +24,15 @@
 #include <algorithm>
 #include <utility>
 #include <chrono>
+#include <filesystem>
 #include <optional>
+#include <system_error>
 
 #include <QObject>
 #include <QThread>
 #include <QIODevice>
 #include <QStorageInfo>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QByteArray>
@@ -101,6 +102,71 @@ using namespace Qt::Literals::StringLiterals;
 
 namespace {
 
+namespace fs = std::filesystem;
+
+QString EntryName(const fs::directory_entry &entry) {
+  // Use Qt's native filename decoding (including composed Unicode on macOS),
+  // while keeping the spelling of the parent path used by the collection.
+#ifdef Q_OS_WIN
+  return QString::fromStdWString(entry.path().filename().native());
+#else
+  return QFile::decodeName(entry.path().filename().c_str());
+#endif
+}
+
+// A failed open and an empty folder both look like end-of-directory to QDirIterator.
+// Use the error-reporting iterator here and when reading the actual entries.
+std::error_code FolderError(const QString &path) {
+  std::error_code error;
+  const fs::directory_iterator probe(QFileInfo(path).filesystemFilePath(), error);
+  return error;
+}
+
+// A failed stat is not evidence of deletion. For an isolated change notification or a
+// child visited before its parent, confirm the first missing component in its parent.
+// Never look above a configured root, even when the entire mount has disappeared.
+bool ConfirmedMissing(const QString &path, const QString &root) {
+  QString child = path;
+  while (child != root && CollectionList::IsPathInFolder(child, root)) {
+    const QFileInfo info(child);
+    std::error_code error;
+    static_cast<void>(fs::symlink_status(info.filesystemFilePath(), error));
+    if (error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+    const QString parent = info.path();
+    if (parent == child) return false;
+    fs::directory_iterator it(QFileInfo(parent).filesystemFilePath(), error);
+    if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+      child = parent;
+      continue;
+    }
+    for (; !error && it != fs::directory_iterator(); it.increment(error)) {
+      if (EntryName(*it) == info.fileName()) return false;
+    }
+    return !error;
+  }
+  return false;
+}
+
+QString FolderMessage(const QString &path, const std::error_code &error) {
+  if (error == std::errc::permission_denied || error == std::errc::operation_not_permitted) {
+    return CollectionWatcher::tr("Access denied. Check folder permissions for %1. Cached tracks kept.").arg(path);
+  }
+  if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+    return CollectionWatcher::tr("Cannot read folder. Check the drive or network connection for %1. Cached tracks kept.").arg(path);
+  }
+  return CollectionWatcher::tr("Cannot read folder %1 (%2). Cached tracks kept.").arg(path, QString::fromLocal8Bit(error.message().c_str()));
+}
+
+bool InFailedFolder(QString path, const QMap<QString, QString> &failures) {
+  if (failures.isEmpty()) return false;
+  while (!failures.contains(path)) {
+    const QString parent = QFileInfo(path).path();
+    if (parent == path) return false;
+    path = parent;
+  }
+  return true;
+}
+
 // LRC files are small text files, anything larger is not read into memory.
 constexpr qint64 kMaxLrcFileSize = 1024 * 1024;
 
@@ -165,6 +231,7 @@ CollectionWatcher::CollectionWatcher(const Song::Source source,
       abort_requested_(false),
       rescan_timer_(new QTimer(this)),
       periodic_scan_timer_(new QTimer(this)),
+      retry_timer_(new QTimer(this)),
       rescan_paused_(false),
       overflow_scan_pending_(false),
       total_watches_(0),
@@ -180,6 +247,8 @@ CollectionWatcher::CollectionWatcher(const Song::Source source,
 
   periodic_scan_timer_->setInterval(86400 * kMsecPerSec);
   periodic_scan_timer_->setSingleShot(false);
+  retry_timer_->setInterval(30s);
+  retry_timer_->setSingleShot(true);
 
   ReloadSettings();
 
@@ -187,6 +256,7 @@ CollectionWatcher::CollectionWatcher(const Song::Source source,
   QObject::connect(fs_watcher_, &FileSystemWatcherInterface::Overflow, this, &CollectionWatcher::FileSystemWatcherOverflow, Qt::UniqueConnection);
   QObject::connect(rescan_timer_, &QTimer::timeout, this, &CollectionWatcher::RescanPathsNow);
   QObject::connect(periodic_scan_timer_, &QTimer::timeout, this, &CollectionWatcher::IncrementalScanCheck);
+  QObject::connect(retry_timer_, &QTimer::timeout, this, &CollectionWatcher::RetryFailedScans);
 
 }
 
@@ -205,6 +275,7 @@ void CollectionWatcher::Exit() {
   Q_ASSERT(QThread::currentThread() == thread());
 
   Abort();
+  retry_timer_->stop();
   if (backend_) backend_->Close();
   moveToThread(original_thread_);
   Q_EMIT ExitFinished();
@@ -300,6 +371,7 @@ void CollectionWatcher::ReloadSettings() {
   else if (monitor_ && !was_monitoring_before) {
     // Add all directories to all QFileSystemWatchers again
     for (const CollectionDirectory &dir : std::as_const(watched_dirs_)) {
+      if (failed_folders_.value(dir.id).contains(dir.path) || unwatched_dir_ids_.contains(dir.id)) continue;
       const CollectionSubdirectoryList subdirs = backend_->SubdirsInDirectory(dir.id);
       for (const CollectionSubdirectory &subdir : subdirs) {
         AddWatch(dir, subdir.path);
@@ -373,12 +445,44 @@ CollectionWatcher::ScanTransaction::~ScanTransaction() {
   // If we're stopping then don't commit the transaction
   const bool stopped = watcher_->stop_or_abort_requested();
   if (!stopped) {
+    if (reconciles_failures) watcher_->failed_folders_.remove(dir_id_);
+    if (!failures.isEmpty()) {
+      watcher_->failed_folders_[dir_id_].insert(failures);
+      if (watcher_->manual_scan_summary_ && watcher_->manual_scan_summary_->access_error.isEmpty()) {
+        watcher_->manual_scan_summary_->access_error = failures.first();
+      }
+    }
     CommitNewOrUpdatedSongs();
+    watcher_->UpdateScanAccess();
   }
 
   watcher_->task_manager_->SetTaskFinished(task_id_);
 
   LogSummary(stopped);
+
+}
+
+void CollectionWatcher::ScanTransaction::FolderFailed(const QString &path, const std::error_code &error) {
+
+  // If the mount went away mid-scan, skip all its remaining albums and retry the
+  // root once. An isolated permission failure should not block sibling folders.
+  if (path != path_ && !path_.isEmpty()) {
+    if (const auto root_error = FolderError(path_)) {
+      FolderFailed(path_, root_error);
+      return;
+    }
+  }
+  if (failures.contains(path)) return;
+  const QString message = FolderMessage(path, error);
+  failures.insert(path, message);
+  qLog(Warning).noquote() << message;
+
+  // A zero mtime makes even a newly discovered, unreadable folder eligible for
+  // the next startup scan if the application quits before its retry timer fires.
+  CollectionSubdirectory pending;
+  pending.directory_id = dir_id_;
+  pending.path = path;
+  touched_subdirs << pending;
 
 }
 
@@ -589,7 +693,7 @@ void CollectionWatcher::ScanTransaction::CommitNewOrUpdatedSongs() {
   }
   new_subdirs.clear();
 
-  if (incremental_ || ignores_mtime_) {
+  if (reconciles_failures && (incremental_ || ignores_mtime_) && failures.isEmpty()) {
     Q_EMIT watcher_->UpdateLastSeen(dir_id_, expire_unavailable_songs_days_);
   }
 
@@ -734,49 +838,28 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
 
   watched_dirs_[dir.id] = dir;
 
-  // Changes made on a network share by other computers aren't reported to this one, and watching a folder takes lookups over the network, which takes minutes for a large collection, so the folders of network shares aren't watched.
-  // The changes there are found by the startup scan, the daily scan and updating the collection.
-  if (IsNetworkFileSystem(filesystem_type)) {
-    unwatched_dir_ids_.insert(dir.id);
+  // Probe the root before registering thousands of watches. A missing mount has
+  // no known filesystem type yet and must not be mistaken for a local disk.
+  if (!subdirs.isEmpty() && (monitor_ || scan_on_startup_)) {
+    if (const auto error = FolderError(dir.path)) {
+      ScanTransaction transaction(this, dir.id, true, false, "startup check");
+      transaction.FolderFailed(dir.path, error);
+      return;
+    }
   }
-  else {
-    unwatched_dir_ids_.remove(dir.id);
+  SetNetworkDirectory(dir, IsNetworkFileSystem(filesystem_type));
+  if (monitor_ && !unwatched_dir_ids_.contains(dir.id)) {
+    for (const CollectionSubdirectory &subdir : subdirs) {
+      AddWatch(dir, subdir.path);
+    }
   }
 
-  if (subdirs.isEmpty()) {
-    // This is a new directory that we've never seen before. Scan it fully.
-    // Its subfolders are added to the progress as they're found.
-    ScanTransaction transaction(this, dir.id, false, false, "first scan");
+  if (subdirs.isEmpty() || scan_on_startup_) {
+    ScanTransaction transaction(this, dir.id, !subdirs.isEmpty(), false, subdirs.isEmpty() ? "first scan" : "startup scan");
     transaction.SetKnownSubdirs(subdirs);
-    transaction.AddToProgressMax(1);
-    ScanSubdirectory(dir, dir.path, CollectionSubdirectory(), &transaction);
-    last_scan_time_ = QDateTime::currentSecsSinceEpoch();
-  }
-  else {
-    if (monitor_ && unwatched_dir_ids_.contains(dir.id)) {
-      qLog(Info).noquote() << "Not watching the"_L1 << QString::number(subdirs.count()) << "folders of"_L1 << dir.path << "on a network share ("_L1 + QString::fromLatin1(filesystem_type) + "), changes there are found by the startup scan, the daily scan and updating the collection"_L1;
-    }
-    else if (monitor_) {
-      // Each folder is checked on disk before it's watched, so how long it takes is logged.
-      QElapsedTimer watch_timer;
-      watch_timer.start();
-      for (const CollectionSubdirectory &subdir : subdirs) {
-        AddWatch(dir, subdir.path);
-      }
-      qLog(Info).noquote() << "Watching"_L1 << QString::number(subdirs.count()) << "folders of"_L1 << dir.path << "took"_L1 << Seconds(watch_timer.elapsed()) << "s"_L1;
-    }
-    if (scan_on_startup_) {
-      // We can do an incremental scan - looking at the mtimes of each subdirectory and only rescan if the directory has changed.
-      ScanTransaction transaction(this, dir.id, true, false, "startup scan");
-      transaction.SetKnownSubdirs(subdirs);
-      transaction.AddToProgressMax(static_cast<quint64>(subdirs.count()));
-      for (const CollectionSubdirectory &subdir : subdirs) {
-        if (stop_or_abort_requested()) break;
-        ScanSubdirectory(dir, subdir.path, subdir, &transaction);
-      }
-      if (!stop_or_abort_requested()) {
-        last_scan_time_ = QDateTime::currentSecsSinceEpoch();
-      }
+    ScanFolders(dir, &transaction, false);
+    if (!stop_or_abort_requested() && transaction.failures.isEmpty()) {
+      last_scan_time_ = QDateTime::currentSecsSinceEpoch();
     }
   }
 
@@ -784,10 +867,148 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
 
 }
 
+void CollectionWatcher::SetNetworkDirectory(const CollectionDirectory &dir, const bool network) {
+
+  if (!network) {
+    unwatched_dir_ids_.remove(dir.id);
+    return;
+  }
+  if (unwatched_dir_ids_.contains(dir.id)) return;
+  unwatched_dir_ids_.insert(dir.id);
+  qLog(Info) << "Skipping per-folder watches on network share" << dir.path;
+  const QStringList paths = subdir_mapping_.keys(dir);
+  for (const QString &path : paths) {
+    RemoveWatchedPath(dir, path);
+    subdir_mapping_.remove(path);
+  }
+
+}
+
+void CollectionWatcher::UpdateScanAccess() {
+
+  if (source_ != Song::Source::Collection) return;
+  QString message;
+  if (failed_folders_.isEmpty()) {
+    retry_timer_->stop();
+  }
+  else {
+    message = failed_folders_.first().first();
+    qsizetype count = 0;
+    for (const auto &folders : std::as_const(failed_folders_)) count += folders.size();
+    if (count > 1) message += u' ' + tr("%1 folders affected.").arg(count);
+    if (!retry_timer_->isActive()) retry_timer_->start();
+  }
+  if (message == access_message_) return;
+  access_message_ = message;
+  Q_EMIT ScanAccessChanged(message);
+
+}
+
+void CollectionWatcher::RetryFailedScans() {
+
+  if (abort_requested()) return;
+  if (!rescan_paused_) {
+    CancelStop();
+    filesystem_types_.clear();
+    bool scanned = false;
+    const QList<int> ids = failed_folders_.keys();
+    for (const int id : ids) {
+      if (stop_or_abort_requested()) break;
+      const CollectionDirectory dir = watched_dirs_.value(id);
+      // While a share is offline probe only the root, without starting a progress task.
+      if (const auto error = FolderError(dir.path)) {
+        failed_folders_[id][dir.path] = FolderMessage(dir.path, error);
+        continue;
+      }
+      ScanTransaction transaction(this, id, false, false, "retry after access failure");
+      ScanFolders(dir, &transaction, true, true);
+      scanned = true;
+    }
+    if (scanned) Q_EMIT CompilationsNeedUpdating();
+  }
+  UpdateScanAccess();
+
+}
+
+void CollectionWatcher::ScanFolders(const CollectionDirectory &dir, ScanTransaction *transaction, const bool force_directories, const bool retry_only) {
+
+  transaction->reconciles_failures = true;
+  const auto pending = failed_folders_.value(dir.id);
+  if (!pending.isEmpty() || unwatched_dir_ids_.contains(dir.id)) {
+    const QByteArray type = FileSystemType(dir.path);
+    // Some systems leave an empty local directory at an unmounted share's path.
+    if (unwatched_dir_ids_.contains(dir.id) && !type.isEmpty() && !IsNetworkFileSystem(type)) {
+      transaction->FolderFailed(dir.path, std::make_error_code(std::errc::no_such_device));
+      return;
+    }
+    if (IsNetworkFileSystem(type)) SetNetworkDirectory(dir, true);
+  }
+  CollectionSubdirectoryList subdirs = transaction->GetAllSubdirs();
+  // The database doesn't guarantee parent-first order. Always check the mount first.
+  auto root = std::find_if(subdirs.begin(), subdirs.end(), [&dir](const CollectionSubdirectory &s) { return s.path == dir.path; });
+  if (root == subdirs.end()) {
+    CollectionSubdirectory new_root;
+    new_root.path = dir.path;
+    subdirs.prepend(new_root);
+  }
+  else {
+    std::iter_swap(subdirs.begin(), root);
+  }
+
+  // A previous version could hide songs and save the folder timestamp on a failed read.
+  // Check those albums even on a fresh launch, without loading the entire song table.
+  QSet<QString> unavailable;
+  if (transaction->is_incremental() && !force_directories && source_ == Song::Source::Collection) {
+    unavailable = backend_->FoldersWithUnavailableSongs(dir.id);
+  }
+  if (!unavailable.isEmpty()) {
+    QSet<QString> known;
+    for (const auto &subdir : std::as_const(subdirs)) known.insert(subdir.path.normalized(QString::NormalizationForm_C));
+    // Older failed scans could also discard an album's folder row. Revisit its nearest
+    // known ancestor so normal discovery can recreate the missing subtree.
+    const QString root_path = dir.path.normalized(QString::NormalizationForm_C);
+    const auto folders = unavailable;
+    for (QString path : folders) {
+      while (!known.contains(path) && CollectionList::IsPathInFolder(path, root_path)) {
+        const QString parent = QFileInfo(path).path();
+        if (parent == path) break;
+        path = parent;
+      }
+      unavailable.insert(path);
+    }
+  }
+  if (!pending.isEmpty()) {
+    QSet<QString> missing;
+    for (auto it = pending.cbegin(); it != pending.cend(); ++it) missing.insert(it.key());
+    for (const auto &subdir : std::as_const(subdirs)) missing.remove(subdir.path);
+    if (retry_only) subdirs.removeIf([&pending](const auto &s) { return !InFailedFolder(s.path, pending); });
+    // A newly discovered folder may have failed before it got a database row.
+    for (const QString &path : std::as_const(missing)) {
+      CollectionSubdirectory subdir;
+      subdir.path = path;
+      subdirs.append(subdir);
+    }
+  }
+
+  // Count folders from the database. Never walk the share just to compute progress.
+  transaction->AddToProgressMax(static_cast<quint64>(subdirs.count()));
+  for (const CollectionSubdirectory &subdir : std::as_const(subdirs)) {
+    if (stop_or_abort_requested()) break;
+    const bool recovering = InFailedFolder(subdir.path, pending);
+    const bool force = force_directories || recovering || (!unavailable.isEmpty() && unavailable.contains(subdir.path.normalized(QString::NormalizationForm_C)));
+    ScanSubdirectory(dir, subdir.path, subdir, transaction, force);
+    if (transaction->failures.contains(dir.path)) break;
+    if (monitor_ && recovering && subdir.directory_id != -1 && !unwatched_dir_ids_.contains(dir.id) && !InFailedFolder(subdir.path, transaction->failures)) {
+      AddWatch(dir, subdir.path);
+    }
+  }
+
+}
+
 void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const QString &path, const CollectionSubdirectory &subdir, ScanTransaction *t, const bool force_noincremental) {
 
   // A renamed directory can be reached both from its own queued change notification and from its parent's vanished-child check below, so skip it if it was already scanned in this transaction to avoid deleting/adding its songs twice.
-  if (t->HasScannedPath(path)) {
+  if (t->HasScannedPath(path) || InFailedFolder(path, t->failures)) {
     return;
   }
   t->MarkPathScanned(path);
@@ -853,9 +1074,11 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
     return;
   }
 
-  if (manual_scan_summary_) {
-    ++manual_scan_summary_->folders;
-    if (!path_exists || !path_info.isReadable()) ++manual_scan_summary_->unavailable_folders;
+  if (manual_scan_summary_) ++manual_scan_summary_->folders;
+  if (!path_exists && !inside_link_to_parent_directory && !t->removed_directories.contains(path) && !ConfirmedMissing(path, dir.path)) {
+    const auto error = FolderError(path);
+    t->FolderFailed(path, error ? error : std::make_error_code(std::errc::io_error));
+    return;
   }
 
   QMap<QString, QStringList> album_art;
@@ -867,26 +1090,31 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
   QHash<QString, QFileInfo> listed_files;
   CollectionSubdirectoryList my_new_subdirs;
 
-  // If a directory is moved then only its parent gets a changed notification, so we need to look and see if any of our children don't exist anymore.
-  // If one has been removed, "rescan" it to get the deleted songs
-  // The same for a child which was replaced by a link to a directory above it, it's ignored now, and the directory iterator skips it since it's known.
-  const CollectionSubdirectoryList previous_subdirs = t->GetImmediateSubdirs(path);
-  for (const CollectionSubdirectory &prev_subdir : previous_subdirs) {
-    if ((!QFile::exists(prev_subdir.path) || inside_link_to_parent_directory || IsInsideLinkToParentDirectory(dir.path, prev_subdir.path)) && prev_subdir.path != path) {
-      ScanSubdirectory(dir, prev_subdir.path, prev_subdir, t, true);
-    }
-  }
-
-  // First we "quickly" get a list of the files in the directory that we think might be music.  While we're here, we also look for new subdirectories and possible album artwork.
+  // Only reconcile removals after a complete listing. Opening the folder, reading
+  // the next entry and retrieving a listed child's metadata can all fail separately.
+  QSet<QString> listed_directories;
   if (path_exists) {
-    QDirIterator it(path, QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
-    while (it.hasNext()) {
-
+    const QDir folder(path);
+    std::error_code error;
+    for (fs::directory_iterator it(path_info.filesystemFilePath(), error); !error && it != fs::directory_iterator(); it.increment(error)) {
       if (stop_or_abort_requested()) return;
 
-      const QString child_filepath = it.next();
-      const QFileInfo child_fileinfo(child_filepath);
-
+      const QFileInfo child_fileinfo(folder, EntryName(*it));
+      const QString child_filepath = child_fileinfo.filePath();
+      if (child_fileinfo.isHidden()) continue;
+      if (!child_fileinfo.exists()) {
+        static_cast<void>(it->status(error));
+        if (child_fileinfo.isSymLink() && error == std::errc::no_such_file_or_directory) {
+          // The link is still present even when its target is on an offline share.
+          listed_directories.insert(child_filepath);
+          if (t->HasSeenSubdir(child_filepath)) t->FolderFailed(child_filepath, error);
+          error.clear();
+          continue;
+        }
+        if (!error) error = std::make_error_code(std::errc::io_error);
+        break;
+      }
+      if (!child_fileinfo.isDir() && !child_fileinfo.isFile()) continue;
       if (child_fileinfo.isSymLink()) {
         const QByteArray filesystem_type = FileSystemType(child_fileinfo.symLinkTarget());
         if (kRejectedFileSystems.contains(filesystem_type)) {
@@ -896,6 +1124,7 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
       }
 
       if (child_fileinfo.isDir()) {
+        listed_directories.insert(child_filepath);
         if (!t->HasSeenSubdir(child_filepath)) {
           // We haven't seen this subdirectory before - add it to a list, and later we'll tell the backend about it and scan it.
           CollectionSubdirectory new_subdir;
@@ -927,6 +1156,20 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
           listed_files.insert(child_filepath, child_fileinfo);
         }
       }
+    }
+    if (error) {
+      t->FolderFailed(path, error);
+      return;
+    }
+  }
+
+  // A parent notification can be the only evidence of a removed subtree.
+  const CollectionSubdirectoryList previous_subdirs = t->GetImmediateSubdirs(path);
+  for (const CollectionSubdirectory &prev_subdir : previous_subdirs) {
+    if (prev_subdir.path == path) continue;
+    if (!path_exists || (!listed_directories.contains(prev_subdir.path) && !QFile::exists(prev_subdir.path)) || IsInsideLinkToParentDirectory(dir.path, prev_subdir.path)) {
+      t->removed_directories.insert(prev_subdir.path);
+      ScanSubdirectory(dir, prev_subdir.path, prev_subdir, t, true);
     }
   }
 
@@ -966,6 +1209,7 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
   }
   const QHash<QString, SongList> songs_in_db_by_path = SongsByPath(songs_in_db);
 
+  const qsizetype prior_deletions = t->deleted_songs.size();
   // Find the CUE sheets first, to know which media files have CUE sheets.
   QSet<QString> unreadable_cue_sheets;
   const QHash<QString, QString> cue_sheets = FindCueSheets(cue_files, path, &unreadable_cue_sheets, &t->directory_entries_);
@@ -1261,6 +1505,16 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
     const bool on_disk = matched_song_files.contains(song.id()) && valid_files_on_disk.contains(matched_song_files.value(song.id()));
     if (!song.unavailable() && !on_disk) {
       t->deleted_songs << song;
+    }
+  }
+
+  // A share can go offline after enumeration, while the tagger is reading files.
+  // Recheck only folders about to lose songs. Successful, unchanged folders pay no extra lookup.
+  if (path_exists && t->deleted_songs.size() != prior_deletions) {
+    if (const auto error = FolderError(path)) {
+      t->deleted_songs.resize(prior_deletions);
+      t->FolderFailed(path, error);
+      return;
     }
   }
 
@@ -1983,6 +2237,7 @@ void CollectionWatcher::RemoveWatchedPath(const CollectionDirectory &dir, const 
 void CollectionWatcher::RemoveDirectory(const CollectionDirectory &dir) {
 
   rescan_queue_.remove(dir.id);
+  if (failed_folders_.remove(dir.id)) UpdateScanAccess();
   watched_dirs_.remove(dir.id);
   unwatched_dir_ids_.remove(dir.id);
 
@@ -2037,10 +2292,10 @@ bool CollectionWatcher::FindSongsByFingerprint(const QString &file, const QStrin
   const SongList songs = backend_->GetSongsByFingerprint(fingerprint);
   for (const Song &song : songs) {
     QString filename = song.url().toLocalFile();
-    QFileInfo info(filename);
-    // Allow multiple songs in different directories with the same fingerprint.
-    // Only use the matching song by fingerprint if it doesn't already exist in a different path.
-    if (file == filename || !info.exists()) {
+    // Don't move the song ID and statistics from an offline share to another
+    // collection just because it has a file with the same fingerprint.
+    const QString root = watched_dirs_.value(song.directory_id()).path;
+    if (file == filename || (!root.isEmpty() && !QFileInfo::exists(filename) && ConfirmedMissing(filename, root))) {
       songs_out << song;
     }
   }
@@ -2179,7 +2434,7 @@ void CollectionWatcher::RescanPathsNow() {
     // Songs which were available again were not updated before the scan either.
     if (!overflow_scan_pending_) {
       for (const CollectionDirectory &dir : std::as_const(watched_dirs_)) {
-        Q_EMIT UpdateLastSeen(dir.id, expire_unavailable_songs_days_);
+        if (!failed_folders_.contains(dir.id)) Q_EMIT UpdateLastSeen(dir.id, expire_unavailable_songs_days_);
       }
     }
   }
@@ -2309,29 +2564,10 @@ void CollectionWatcher::PerformScan(const char *reason, const bool incremental, 
     if (stop_or_abort_requested()) break;
 
     ScanTransaction transaction(this, dir.id, incremental, ignore_mtimes, reason);
-    CollectionSubdirectoryList subdirs = transaction.GetAllSubdirs();
-
-    const bool has_collection_root_dir = std::any_of(subdirs.begin(), subdirs.end(), [&dir](const CollectionSubdirectory &subdir) { return subdir.path == dir.path; });
-    if (!has_collection_root_dir) {
-      qLog(Debug) << "Collection directory wasn't in subdir list, re-adding";
-      CollectionSubdirectory subdir;
-      subdir.directory_id = dir.id;
-      subdir.path = dir.path;
-      subdir.mtime = 0;
-      subdirs << subdir;
-    }
-
-    // The progress is counted in the folders known from the collection, the files aren't counted on disk first, which is slow on network shares.
-    transaction.AddToProgressMax(static_cast<quint64>(subdirs.count()));
-
-    for (const CollectionSubdirectory &subdir : std::as_const(subdirs)) {
-      if (stop_or_abort_requested()) break;
-      ScanSubdirectory(dir, subdir.path, subdir, &transaction, force_directories);
-    }
-
+    ScanFolders(dir, &transaction, force_directories);
   }
 
-  last_scan_time_ = QDateTime::currentSecsSinceEpoch();
+  if (!stop_or_abort_requested() && failed_folders_.isEmpty()) last_scan_time_ = QDateTime::currentSecsSinceEpoch();
 
   Q_EMIT CompilationsNeedUpdating();
   FinishManualScan(request_id, summary);
@@ -2348,14 +2584,16 @@ void CollectionWatcher::FinishManualScan(const quint64 request_id, const ManualS
   else if (watched_dirs_.isEmpty()) {
     message = tr("No collection folders are available to scan.");
   }
+  else if (!summary.access_error.isEmpty()) {
+    message = summary.access_error + u' ' + tr("%1 files checked.").arg(summary.files);
+  }
   else if (!summary.folders) {
     message = tr("No matching local collection folders were available to scan.");
   }
   else {
     message = tr("Scan finished: %1 files checked; tag changes found for %2 tracks.").arg(summary.files).arg(summary.changes);
-    if (summary.unavailable_folders) message += u' ' + tr("%1 folders could not be read.").arg(summary.unavailable_folders);
     if (summary.unreadable_files) message += u' ' + tr("%1 files could not be read.").arg(summary.unreadable_files);
-    if (!summary.files && !summary.unavailable_folders) message += u' ' + tr("No music files were found.");
+    if (!summary.files) message += u' ' + tr("No music files were found.");
   }
   qLog(Info).noquote() << "Collection scan request"_L1 << QString::number(request_id) << "done:"_L1 << message;
   Q_EMIT ManualScanFinished(request_id, message);

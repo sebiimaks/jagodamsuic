@@ -99,6 +99,38 @@ TEST(MultiLoadingIndicatorTest, ProgressTextAndWaitingRequestAreShownWithRunning
 
 }
 
+TEST(MultiLoadingIndicatorTest, AccessWarningSurvivesOtherTasksAndMessagesUntilRecovery) {
+
+  auto manager = make_shared<TaskManager>();
+  MultiLoadingIndicator indicator;
+  indicator.SetTaskManager(manager);
+  indicator.resize(140, 40);
+  const QString warning = u"Access denied. Check permissions for the music folder. Cached tracks kept."_s;
+  indicator.SetFallbackMessage(warning);
+  EXPECT_TRUE(indicator.has_status());
+  EXPECT_EQ(warning, indicator.accessibleName());
+  EXPECT_EQ(warning, indicator.toolTip());
+
+  indicator.ShowMessage(u"Collection update queued"_s, 0);
+  EXPECT_EQ(u"Collection update queued"_s, indicator.accessibleName());
+  const int task = manager->StartTask(u"Updating collection"_s);
+  indicator.ShowMessage(QString(), 0);
+  EXPECT_EQ(u"Updating collection..."_s, indicator.accessibleName());
+  indicator.ShowMessage(u"Updated 2 tracks"_s, 30);
+  manager->SetTaskFinished(task);
+  EXPECT_EQ(u"Updated 2 tracks"_s, indicator.accessibleName());
+  ASSERT_TRUE(QTest::qWaitFor([&indicator, &warning]() { return indicator.accessibleName() == warning; }, 1000));
+  EXPECT_EQ(warning, indicator.toolTip());
+
+  const int retry = manager->StartTask(u"Retrying collection"_s);
+  indicator.SetFallbackMessage(QString());
+  EXPECT_EQ(u"Retrying collection..."_s, indicator.accessibleName());
+  manager->SetTaskFinished(retry);
+  EXPECT_FALSE(indicator.has_status());
+  EXPECT_TRUE(indicator.toolTip().isEmpty());
+
+}
+
 TEST(MultiLoadingIndicatorTest, FastWorkerTaskKeepsExplicitCompletionWhenProgressWasNeverPainted) {
 
   auto manager = make_shared<TaskManager>();

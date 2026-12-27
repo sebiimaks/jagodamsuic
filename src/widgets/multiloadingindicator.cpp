@@ -90,6 +90,13 @@ void MultiLoadingIndicator::ShowMessage(const QString &message, const int timeou
 
 }
 
+void MultiLoadingIndicator::SetFallbackMessage(const QString &message) {
+
+  fallback_message_ = message;
+  UpdateText();
+
+}
+
 void MultiLoadingIndicator::UpdateText() {
 
   const QList<TaskManager::Task> tasks = task_manager_ ? task_manager_->GetTasks() : QList<TaskManager::Task>();
@@ -118,7 +125,7 @@ void MultiLoadingIndicator::UpdateText() {
   }
 
   if (tasks.isEmpty()) {
-    text_ = message_;
+    text_ = message_.isEmpty() ? fallback_message_ : message_;
     if (!message_.isEmpty() && message_timeout_ms_ > 0 && !message_timer_->isActive()) {
       message_timer_->start(message_timeout_ms_);
     }
@@ -140,7 +147,7 @@ void MultiLoadingIndicator::UpdateText() {
     Q_EMIT TaskCountChange(static_cast<int>(tasks.count()));
   }
 
-  const bool has_status = !tasks.isEmpty() || !message_.isEmpty();
+  const bool has_status = !tasks.isEmpty() || !text_.isEmpty();
   if (has_status_ != has_status) {
     has_status_ = has_status;
     Q_EMIT StatusChanged(has_status_);

@@ -993,6 +993,8 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::TaskCountChange, this, &MainWindow::TaskCountChanged);
   QObject::connect(ui_->multi_loading_indicator, &MultiLoadingIndicator::StatusChanged, this, [this]() { TaskCountChanged(0); });
   QObject::connect(&*app_->collection(), &CollectionManager::ScanStatusChanged, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
+  QObject::connect(&*app_->collection(), &CollectionManager::ScanAccessChanged, ui_->multi_loading_indicator, &MultiLoadingIndicator::SetFallbackMessage);
+  ui_->multi_loading_indicator->SetFallbackMessage(app_->collection()->scan_access_message());
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::StatusMessage, ui_->multi_loading_indicator, &MultiLoadingIndicator::ShowMessage);
   TaskCountChanged(0);
 

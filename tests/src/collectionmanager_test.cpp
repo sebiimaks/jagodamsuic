@@ -179,6 +179,26 @@ TEST_F(CollectionManagerTest, ManualScansAcknowledgeQueuedAndEmptyCollectionResu
 
 }
 
+TEST_F(CollectionManagerTest, RetainsStartupAccessWarningUntilTheFolderReturns) {
+
+  QTemporaryDir scan_dir(QDir::currentPath() + u"/collection-manager-access-XXXXXX"_s);
+  ASSERT_TRUE(scan_dir.isValid());
+  const QString directory = scan_dir.filePath(u"unmounted-music"_s);
+  QSignalSpy access(collection_manager_, &CollectionManager::ScanAccessChanged);
+  collection_manager_->backend()->AddDirectory(directory);
+  ASSERT_TRUE(QTest::qWaitFor([&access]() { return !access.isEmpty(); }, 5000));
+  // A main window connecting after this scan must still see the warning.
+  EXPECT_TRUE(collection_manager_->scan_access_message().contains(u"unmounted-music"_s));
+  EXPECT_EQ(access.last().first().toString(), collection_manager_->scan_access_message());
+
+  ASSERT_TRUE(QDir().mkpath(directory));
+  collection_manager_->IncrementalScan();
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return collection_manager_->scan_access_message().isEmpty(); }, 5000));
+  EXPECT_TRUE(access.last().first().toString().isEmpty());
+  ASSERT_TRUE(Exit());
+
+}
+
 TEST_F(CollectionManagerTest, FullRescanReportsCompletionAfterChangedFlacTagsAreStored) {
 
   Settings settings;
