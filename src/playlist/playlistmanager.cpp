@@ -85,7 +85,7 @@ PlaylistManager::PlaylistManager(const SharedPtr<TaskManager> task_manager,
       active_(-1),
       last_playlist_(-1),
       album_preview_(-1),
-      next_album_id_(-2),
+      next_temporary_id_(-2),
       save_sequence_(0) {
 
   setObjectName(QLatin1String(QObject::metaObject()->className()));
@@ -121,8 +121,14 @@ void PlaylistManager::Init(PlaylistSequence *sequence, PlaylistContainer *playli
     AddPlaylist(p.id, p.name, p.special_type, p.ui_path, p.favorite);
   }
 
-  // If no playlist exists then make a new one
-  if (playlists_.isEmpty()) New(tr("Playlist"));
+  if (playlists_.isEmpty() && !New(tr("Playlist"))) {
+    // Playback and the view need a current playlist even when the database is
+    // unavailable. Allow file export without claiming this tab will persist.
+    const int id = next_temporary_id_--;
+    Playlist *temporary = new Playlist(task_manager_, url_handlers_, nullptr, collection_backend_, tagger_client_, id, QString(), false);
+    temporary->set_sequence(sequence_);
+    RegisterPlaylist(temporary, id, tr("Temporary playlist (unsaved)"), false);
+  }
 
   // A restore can be cancelled and a playlist can be deleted while it's restoring, both have to count as loaded, since playback and the command-line options wait for all the playlists.
   for (const Data &data : std::as_const(playlists_)) {
@@ -240,7 +246,7 @@ Playlist *PlaylistManager::ShowAlbum(const SongList &songs, const QString &title
   }
 
   // Never refill a playing album while browsing: it remains the playback snapshot until another track is explicitly played.
-  const int id = next_album_id_--;
+  const int id = next_temporary_id_--;
   Playlist *preview = new Playlist(task_manager_, url_handlers_, nullptr, collection_backend_, tagger_client_, id, QString(), false);
   preview->set_sequence(sequence_);
   preview->InsertSongsOrCollectionItems(songs);
@@ -329,7 +335,7 @@ void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const Q
   playlists_[id] = Data(playlist, name, album);
 
   if (!album) {
-    opened_playlist_ids_.insert(id);
+    if (id >= 0) opened_playlist_ids_.insert(id);
     Q_EMIT PlaylistAdded(id, name, favorite);
   }
 
@@ -342,13 +348,15 @@ void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const Q
 
 }
 
-void PlaylistManager::New(const QString &name, const SongList &songs, const QString &special_type) {
+bool PlaylistManager::New(const QString &name, const SongList &songs, const QString &special_type) {
 
-  if (name.isNull()) return;
+  if (name.isNull()) return false;
 
-  int id = playlist_backend_->CreatePlaylist(name, special_type);
-
-  if (id == -1) qFatal("Couldn't create playlist");
+  const int id = playlist_backend_->CreatePlaylist(name, special_type);
+  if (id == -1) {
+    Q_EMIT Error(tr("Couldn't create playlist"));
+    return false;
+  }
 
   Playlist *playlist = AddPlaylist(id, name, special_type, QString(), false);
   playlist->InsertSongsOrCollectionItems(songs);
@@ -359,6 +367,8 @@ void PlaylistManager::New(const QString &name, const SongList &songs, const QStr
   if (name == tr("Playlist")) {
     Rename(id, QStringLiteral("%1 %2").arg(name, QString::number(id)));
   }
+
+  return true;
 
 }
 
@@ -381,7 +391,7 @@ void PlaylistManager::Load(const QString &filename) {
 
 void PlaylistManager::Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) {
 
-  if (id < 0 || IsAlbumPlaylist(id)) return;
+  if (IsAlbumPlaylist(id) || (id < 0 && !playlists_.contains(id))) return;
 
   Playlist *playlist = nullptr;
   if (playlists_.contains(id)) {
@@ -391,19 +401,25 @@ void PlaylistManager::Save(const int id, const QString &playlist_name, const QSt
     playlist = closed_playlists_.value(id).playlist;
   }
 
+  const QString destination = QDir::cleanPath(QFileInfo(filename).absoluteFilePath());
+  const SongList current_songs = playlist ? PlaylistBackend::SongsForExport(playlist->GetAllItems()) : SongList();
   if (playlist && !playlist->has_unrestored_items()) {
-    parser_->Save(playlist_name, playlist->GetAllSongs(), filename, path_type);
+    // A slow read from a previous export must not overwrite this newer save.
+    pending_exports_.remove(destination);
+    parser_->Save(playlist_name, current_songs, filename, path_type);
     return;
   }
 
   // Queue the database read before a later clear or close. A restoring
   // playlist contains only the tracks added since the read began.
-  const SongList added_songs = playlist ? playlist->GetAllSongs() : SongList();
   QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
-  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, added_songs, playlist_name, filename, path_type]() {
+  pending_exports_.insert(destination, watcher);
+  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, current_songs, playlist_name, filename, destination, path_type]() {
     watcher->deleteLater();
+    if (pending_exports_.value(destination) != watcher) return;
+    pending_exports_.remove(destination);
     if (watcher->future().resultCount() == 0) return;
-    ItemsLoadedForSavePlaylist(playlist_name, watcher->result() + added_songs, filename, path_type);
+    ItemsLoadedForSavePlaylist(playlist_name, watcher->result() + current_songs, filename, path_type);
   });
   watcher->setFuture(playlist_backend_->GetPlaylistSongsAsync(id));
 
@@ -418,7 +434,7 @@ void PlaylistManager::ItemsLoadedForSavePlaylist(const QString &playlist_name, c
 void PlaylistManager::SaveWithUI(const int id, const QString &playlist_name) {
 
   const int actual_id = id == -1 ? current_id() : id;
-  if (actual_id < 0 || IsAlbumPlaylist(actual_id)) return;
+  if (IsAlbumPlaylist(actual_id) || (actual_id < 0 && !playlists_.contains(actual_id))) return;
   Settings s;
   s.beginGroup(PlaylistSettings::kSettingsGroup);
   QString last_save_filter = s.value(PlaylistSettings::kLastSaveFilter, parser()->default_filter()).toString();
@@ -479,7 +495,7 @@ void PlaylistManager::SaveWithUI(const int id, const QString &playlist_name) {
   s.setValue(PlaylistSettings::kLastSaveExtension, fileinfo.suffix());
   s.endGroup();
 
-  Save(id == -1 ? current_id() : id, playlist_name, filename, path_type);
+  Save(actual_id, playlist_name, filename, path_type);
 
 }
 
@@ -540,7 +556,11 @@ void PlaylistManager::Favorite(const int id, const bool favorite) {
   if (id < 0 || IsAlbumPlaylist(id)) return;
   if (playlists_.contains(id)) {
     // If playlists_ contains this playlist, its means it's opened: star or unstar it.
-    playlist_backend_->FavoritePlaylist(id, favorite);
+    if (!playlist_backend_->FavoritePlaylist(id, favorite)) {
+      // The star in the tab changes before the database write.
+      Q_EMIT PlaylistFavorited(id, playlists_.value(id).p->is_favorite());
+      return;
+    }
     playlists_[id].p->set_favorite(favorite);
   }
   else {
@@ -977,9 +997,7 @@ bool PlaylistManager::IsPlaylistOpen(const int id) {
 void PlaylistManager::PlaySmartPlaylist(PlaylistGeneratorPtr generator, bool as_new, bool clear) {
 
   if (!as_new && IsAlbumPlaylist(current_id())) ShowPlaylists();
-  if (as_new) {
-    New(generator->name());
-  }
+  if (as_new && !New(generator->name())) return;
 
   if (clear) {
     current()->Clear();

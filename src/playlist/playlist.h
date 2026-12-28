@@ -544,6 +544,8 @@ class Playlist : public QAbstractListModel {
   bool restoring_;
   bool cancel_restore_;
   bool restore_failed_;
+  // Playback may advance or finish while the saved rows are still unavailable.
+  bool last_played_changed_before_restored_;
   QHash<int, QList<CollectionSongChange>> songs_changed_while_restoring_;
 
   bool scrobbled_;

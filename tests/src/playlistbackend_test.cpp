@@ -619,6 +619,7 @@ TEST_F(PlaylistBackendTest, QueuedExportRunsAfterSaveAndBeforeRemoval) {
   playlist_backend_->SavePlaylistAsync(id, MakeSaveData(u"New"_s, &uuid), 0, nullptr);
   const QFuture<SongList> exported = playlist_backend_->GetPlaylistSongsAsync(id);
   playlist_backend_->RemovePlaylistAsync(id);
+  const QFuture<SongList> removed = playlist_backend_->GetPlaylistSongsAsync(id);
   QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
 
   ASSERT_TRUE(empty.isFinished());
@@ -630,6 +631,8 @@ TEST_F(PlaylistBackendTest, QueuedExportRunsAfterSaveAndBeforeRemoval) {
   ASSERT_EQ(1, songs.size());
   EXPECT_EQ(u"New"_s, songs.constFirst().title());
   EXPECT_EQ(-1, playlist_backend_->GetPlaylist(id).id);
+  ASSERT_TRUE(removed.isFinished());
+  EXPECT_EQ(0, removed.resultCount());
 
 }
 
@@ -645,6 +648,43 @@ TEST_F(PlaylistBackendTest, DestroyingBackendCancelsPendingExport) {
 
 }
 
+TEST_F(PlaylistBackendTest, FailedRemovalKeepsNonFavoriteAccessibleOnRestart) {
+
+  const int id = playlist_backend_->CreatePlaylist(u"Saved"_s, QString());
+  ASSERT_NE(-1, id);
+  QString uuid;
+  playlist_backend_->SavePlaylist(id, MakeSaveData(u"Saved"_s, &uuid), -1, nullptr);
+  QSqlDatabase db(database_->Connect());
+  QSqlQuery q(db);
+  ASSERT_TRUE(q.exec(u"CREATE TRIGGER reject_delete BEFORE DELETE ON playlists BEGIN SELECT RAISE(ABORT, 'Delete failed'); END"_s));
+  QSignalSpy errors(&*database_, &Database::Error);
+
+  // Saving the tab order can run before the queued deletion or after it fails.
+  playlist_backend_->RemovePlaylistAsync(id);
+  playlist_backend_->SetPlaylistOrder({}, {id});
+  QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
+  ASSERT_GT(errors.count(), 0);
+  playlist_backend_->SetPlaylistOrder({}, {id});
+
+  const PlaylistBackend::PlaylistList open = playlist_backend_->GetAllOpenPlaylists();
+  ASSERT_EQ(1, open.size());
+  EXPECT_EQ(id, open.first().id);
+  EXPECT_FALSE(open.first().favorite);
+  EXPECT_EQ(QStringList() << uuid, SavedUuids(db, id));
+
+}
+
+TEST_F(PlaylistBackendTest, FavoriteWriteReportsMissingPlaylist) {
+
+  const int id = playlist_backend_->CreatePlaylist(u"Removed"_s, QString());
+  ASSERT_NE(-1, id);
+  playlist_backend_->RemovePlaylist(id);
+  QSignalSpy errors(&*database_, &Database::Error);
+  EXPECT_FALSE(playlist_backend_->FavoritePlaylist(id, true));
+  EXPECT_EQ(1, errors.count());
+
+}
+
 TEST_F(PlaylistBackendTest, AlbumPreviewsDoNotOccupySavedPositionsOrCloseUnreadPlaylists) {
 
   const int first = playlist_backend_->CreatePlaylist(u"First"_s, QString());
@@ -653,6 +693,7 @@ TEST_F(PlaylistBackendTest, AlbumPreviewsDoNotOccupySavedPositionsOrCloseUnreadP
   ASSERT_NE(-1, first);
   ASSERT_NE(-1, second);
   ASSERT_NE(-1, unread);
+  ASSERT_TRUE(playlist_backend_->FavoritePlaylist(first, true));
   playlist_backend_->SetPlaylistOrder({first, second, unread}, {});
   playlist_backend_->SetPlaylistOrder({-2, second, -3}, {-4, first});
 

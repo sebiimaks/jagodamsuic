@@ -267,6 +267,12 @@ PlaylistItemPtrList PlaylistBackend::GetPlaylistItems(const int playlist_id, boo
 
 }
 
+SongList PlaylistBackend::SongsForExport(const PlaylistItemPtrList &items) {
+
+  return PlaylistSongs(items, true);
+
+}
+
 QFuture<SongList> PlaylistBackend::GetPlaylistSongsAsync(const int playlist_id) {
 
   // Queue the read between earlier saves and any subsequent removal. If this
@@ -277,7 +283,16 @@ QFuture<SongList> PlaylistBackend::GetPlaylistSongsAsync(const int playlist_id) 
   QMetaObject::invokeMethod(this, [this, promise, playlist_id]() {
     bool success = false;
     const PlaylistItemPtrList items = GetPlaylistItems(playlist_id, &success);
-    if (success) promise->addResult(PlaylistSongs(items, true));
+    if (success && items.isEmpty()) {
+      // A stale file dialog can outlive its playlist. Only an existing,
+      // intentionally empty playlist may replace the destination with no rows.
+      const Playlist playlist = GetPlaylist(playlist_id, &success);
+      if (success && playlist.id != playlist_id) {
+        database_->ReportError(tr("The playlist was removed before it could be exported."));
+        success = false;
+      }
+    }
+    if (success) promise->addResult(SongsForExport(items));
     promise->finish();
   }, Qt::QueuedConnection);
 
@@ -615,9 +630,9 @@ void PlaylistBackend::RenamePlaylist(const int id, const QString &new_name) {
 
 }
 
-void PlaylistBackend::FavoritePlaylist(const int id, const bool is_favorite) {
+bool PlaylistBackend::FavoritePlaylist(const int id, const bool is_favorite) {
 
-  if (id < 0) return;
+  if (id < 0) return false;
 
   QMutexLocker l(database_->Mutex());
   QSqlDatabase db(database_->Connect());
@@ -628,7 +643,14 @@ void PlaylistBackend::FavoritePlaylist(const int id, const bool is_favorite) {
 
   if (!q.Exec()) {
     database_->ReportErrors(q);
+    return false;
   }
+  if (q.numRowsAffected() != 1) {
+    database_->ReportError(tr("Could not update the playlist's favorite status."));
+    return false;
+  }
+
+  return true;
 
 }
 
@@ -640,7 +662,9 @@ void PlaylistBackend::SetPlaylistOrder(const QList<int> &ids, const QList<int> &
   if (!CheckTransactionStarted(transaction)) return;
 
   SqlQuery q(db);
-  q.prepare(u"UPDATE playlists SET ui_order=-1 WHERE ROWID=:id"_s);
+  // A closed non-favorite is deleted asynchronously. If deletion fails, it
+  // must still open on startup, since it cannot be reopened from Favorites.
+  q.prepare(u"UPDATE playlists SET ui_order=-1 WHERE ROWID=:id AND is_favorite != 0"_s);
   for (const int id : closed_ids) {
     if (id < 0) continue;
     q.BindValue(u":id"_s, id);

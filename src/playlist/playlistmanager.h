@@ -26,6 +26,7 @@
 
 #include <QtGlobal>
 #include <QObject>
+#include <QFutureWatcher>
 #include <QItemSelectionModel>
 #include <QList>
 #include <QMap>
@@ -106,7 +107,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   void SavePendingPlaylistsAsync();
 
  public Q_SLOTS:
-  void New(const QString &name, const SongList &songs = SongList(), const QString &special_type = QString()) override;
+  bool New(const QString &name, const SongList &songs = SongList(), const QString &special_type = QString()) override;
   void Load(const QString &filename) override;
   void Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) override;
   // Display a file dialog to let user choose a file before saving the file
@@ -211,6 +212,9 @@ class PlaylistManager : public PlaylistManagerInterface {
   // key = id
   QMap<int, Data> playlists_;
 
+  // Only the most recent export to each destination may write the file.
+  QMap<QString, QFutureWatcher<SongList>*> pending_exports_;
+
   // Real playlists opened in this session, including tabs that were later closed.
   QSet<int> opened_playlist_ids_;
 
@@ -224,7 +228,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   int active_;
   int last_playlist_;
   int album_preview_;
-  int next_album_id_;
+  int next_temporary_id_;
 
   // Closed favorite playlists, kept until their pending changes are saved, they are used again when they are opened before that.
   struct ClosedPlaylist {

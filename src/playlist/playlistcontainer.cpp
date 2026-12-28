@@ -538,7 +538,7 @@ void PlaylistContainer::GoToActivePlaylistTab() {
 
 void PlaylistContainer::Save() {
 
-  if (starting_up_ || (manager_ && manager_->IsAlbumPlaylist(manager_->current_id()))) return;
+  if (starting_up_ || (manager_ && manager_->current_id() < 0)) return;
 
   Settings s;
   s.beginGroup(kSettingsGroup);

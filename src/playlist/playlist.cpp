@@ -225,6 +225,7 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       restoring_(false),
       cancel_restore_(false),
       restore_failed_(false),
+      last_played_changed_before_restored_(false),
       scrobbled_(false),
       scrobble_point_(-1),
       dynamic_items_pending_(0),
@@ -2107,6 +2108,8 @@ void Playlist::ScheduleSaveLastPlayed() {
 
   if (is_loading_ || !playlist_backend_) return;
 
+  if (has_unrestored_items()) last_played_changed_before_restored_ = true;
+
   // A pending full save already writes the last played row, so there is nothing to add.
   if (!save_all_) {
     save_last_played_ = true;
@@ -2306,10 +2309,14 @@ void Playlist::ItemsLoaded() {
     timer_save_->start();
   }
 
-  // The newly loaded list of items might be shorter than it was before so look out for a bad last_played index
-  last_played_item_index_ = playlist.last_played == -1 || playlist.last_played >= rowCount() ? QModelIndex() : index(playlist.last_played);
+  // A saved row can only refer to a restored song, even if new songs were added before the read finished.
+  const bool last_played_changed = std::exchange(last_played_changed_before_restored_, false);
+  const QPersistentModelIndex new_last_played_item_index = last_played_item_index_;
+  last_played_item_index_ = playlist.last_played < 0 || playlist.last_played >= items.size() ? QModelIndex() : index(playlist.last_played);
 
-  if (playlist.dynamic_type == PlaylistGenerator::Type::Query) {
+  // Restoring the old generator would cancel songs queued by a newer one or undo a switch out of dynamic mode.
+  const bool dynamic_mode_changed = dynamic_generation_ != 0;
+  if (!dynamic_mode_changed && playlist.dynamic_type == PlaylistGenerator::Type::Query) {
     PlaylistGeneratorPtr gen = PlaylistGenerator::Create(playlist.dynamic_type);
     if (gen) {
 
@@ -2323,6 +2330,14 @@ void Playlist::ItemsLoaded() {
       }
 
     }
+  }
+
+  if (last_played_changed) {
+    // Keep the unplayed songs of a restored dynamic playlist after the new end of its history.
+    if (!dynamic_mode_changed && dynamic_playlist_ && new_last_played_item_index.isValid()) {
+      MoveItemWithoutUndo(new_last_played_item_index.row(), dynamic_history_length());
+    }
+    last_played_item_index_ = new_last_played_item_index;
   }
 
   Q_EMIT RestoreFinished();
@@ -2625,6 +2640,7 @@ void Playlist::Clear() {
   // If loading songs from session restore async, don't insert them
   cancel_restore_ = true;
   restore_failed_ = false;
+  last_played_changed_before_restored_ = false;
 
   // URLs and smart playlists still being loaded are not inserted in the cleared playlist.
   Q_EMIT PendingInsertsCancelled();
