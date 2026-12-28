@@ -184,7 +184,6 @@ constexpr char kVorbisComment_Disc[] = "DISCNUMBER";
 constexpr char kVorbisComment_Compilation[] = "COMPILATION";
 constexpr char kVorbisComment_CoverArt[] = "COVERART";
 constexpr char kVorbisComment_CoverArtMime[] = "COVERARTMIME";
-constexpr char kVorbisComment_MetadataBlockPicture[] = "METADATA_BLOCK_PICTURE";
 constexpr char kVorbisComment_FMPS_Playcount[] = "FMPS_PLAYCOUNT";
 constexpr char kVorbisComment_FMPS_Rating[] = "FMPS_RATING";
 constexpr char kVorbisComment_Lyrics[] = "LYRICS";
@@ -405,6 +404,29 @@ TagLib::ID3v2::Tag *ExistingID3v2Tag(TagLib::File *file) {
 // The pictures which are used as the cover, the other pictures, like the back cover, are kept when the cover is changed or removed.
 bool IsCoverPicture(const TagLib::FLAC::Picture::Type type) {
   return type == TagLib::FLAC::Picture::FrontCover || type == TagLib::FLAC::Picture::Other;
+}
+
+// Prefer the front cover to an unlabelled picture. Ignore empty pictures and
+// pictures such as the back cover, which are kept when removing a cover.
+const TagLib::FLAC::Picture *CoverPicture(const TagLib::List<TagLib::FLAC::Picture*> &pictures) {
+
+  const TagLib::FLAC::Picture *other = nullptr;
+  for (const TagLib::FLAC::Picture *picture : pictures) {
+    if (!IsCoverPicture(picture->type()) || picture->data().isEmpty()) continue;
+    if (picture->type() == TagLib::FLAC::Picture::FrontCover) return picture;
+    if (!other) other = picture;
+  }
+  return other;
+
+}
+
+// Native FLAC pictures take precedence. TagLib exposes METADATA_BLOCK_PICTURE
+// and legacy COVERART fields as pictures of the Vorbis comment.
+const TagLib::FLAC::Picture *CoverPicture(TagLib::FLAC::File *file) {
+
+  if (const TagLib::FLAC::Picture *picture = CoverPicture(file->pictureList())) return picture;
+  return file->xiphComment() ? CoverPicture(file->xiphComment()->pictureList()) : nullptr;
+
 }
 
 // Returns copies of the pictures which are not the cover, to add them again after all pictures are removed.
@@ -671,16 +693,8 @@ TaggerResult TaggerTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) 
   // apart, so we keep specific behavior for some formats by adding another "else if" block below.
   if (TagLib::Ogg::XiphComment *vorbis_comment = dynamic_cast<TagLib::Ogg::XiphComment*>(fileref->file()->tag())) {
     ParseVorbisComments(vorbis_comment->fieldListMap(), &disc, &compilation, song);
-    if (song->url().isLocalFile()) {
-      TagLib::List<TagLib::FLAC::Picture*> pictures = vorbis_comment->pictureList();
-      if (!pictures.isEmpty()) {
-        for (TagLib::FLAC::Picture *picture : pictures) {
-          if ((picture->type() == TagLib::FLAC::Picture::FrontCover || picture->type() == TagLib::FLAC::Picture::Other) && picture->data().size() > 0) {
-            song->set_art_embedded(true);
-            break;
-          }
-        }
-      }
+    if (song->url().isLocalFile() && CoverPicture(vorbis_comment->pictureList())) {
+      song->set_art_embedded(true);
     }
   }
 
@@ -688,17 +702,9 @@ TaggerResult TaggerTagLib::Read(SharedPtr<TagLib::FileRef> fileref, Song *song) 
     song->set_bitdepth(file_flac->audioProperties()->bitsPerSample());
     if (file_flac->xiphComment()) {
       ParseVorbisComments(file_flac->xiphComment()->fieldListMap(), &disc, &compilation, song);
-      if (song->url().isLocalFile()) {
-        TagLib::List<TagLib::FLAC::Picture*> pictures = file_flac->pictureList();
-        if (!pictures.isEmpty()) {
-          for (TagLib::FLAC::Picture *picture : pictures) {
-            if ((picture->type() == TagLib::FLAC::Picture::FrontCover || picture->type() == TagLib::FLAC::Picture::Other) && picture->data().size() > 0) {
-              song->set_art_embedded(true);
-              break;
-            }
-          }
-        }
-      }
+    }
+    if (song->url().isLocalFile() && CoverPicture(file_flac)) {
+      song->set_art_embedded(true);
     }
     if (tag) {
       song->set_comment(tag->comment());
@@ -1108,7 +1114,6 @@ void TaggerTagLib::ParseVorbisComments(const TagLib::Ogg::FieldListMap &map, QSt
 
   if (map.contains(kVorbisComment_Disc)) *disc = TagLibStringToQString(map[kVorbisComment_Disc].front()).trimmed();
   if (map.contains(kVorbisComment_Compilation)) *compilation = TagLibStringToQString(map[kVorbisComment_Compilation].front()).trimmed();
-  if ((map.contains(kVorbisComment_CoverArt) || map.contains(kVorbisComment_MetadataBlockPicture)) && song->url().isLocalFile()) song->set_art_embedded(true);
 
   if (map.contains(kVorbisComment_FMPS_Playcount) && song->playcount() <= 0) {
     const int playcount = TagLibStringToQString(map[kVorbisComment_FMPS_Playcount].front()).trimmed().toInt();
@@ -2108,28 +2113,18 @@ TaggerResult TaggerTagLib::LoadEmbeddedCover(const QString &filename, QByteArray
     return TaggerResult::ErrorCode::FileOpenError;
   }
 
-  // FLAC
+  // FLAC and Ogg Vorbis / Opus / Speex
+  const TagLib::FLAC::Picture *cover = nullptr;
   if (TagLib::FLAC::File *file_flac = dynamic_cast<TagLib::FLAC::File*>(fileref->file())) {
-    if (file_flac->xiphComment()) {
-      TagLib::List<TagLib::FLAC::Picture*> pictures = file_flac->pictureList();
-      if (!pictures.isEmpty()) {
-        for (TagLib::FLAC::Picture *picture : pictures) {
-          if (picture->data().size() <= 0) {
-            continue;
-          }
-          if (picture->type() == TagLib::FLAC::Picture::FrontCover) {
-            data = QByteArray(picture->data().data(), picture->data().size());
-            return TaggerResult::ErrorCode::Success;
-          }
-          else if (picture->type() == TagLib::FLAC::Picture::Other && data.isEmpty()) {
-            data = QByteArray(picture->data().data(), picture->data().size());
-          }
-        }
-        if (!data.isEmpty()) {
-          return TaggerResult::ErrorCode::Success;
-        }
-      }
-    }
+    cover = CoverPicture(file_flac);
+  }
+  else if (TagLib::Ogg::XiphComment *vorbis_comment = dynamic_cast<TagLib::Ogg::XiphComment*>(fileref->file()->tag())) {
+    cover = CoverPicture(vorbis_comment->pictureList());
+  }
+  if (cover) {
+    const TagLib::ByteVector bytes = cover->data();
+    data = QByteArray(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    return TaggerResult::ErrorCode::Success;
   }
 
   // WavPack
@@ -2160,38 +2155,6 @@ TaggerResult TaggerTagLib::LoadEmbeddedCover(const QString &filename, QByteArray
         return TaggerResult::ErrorCode::Success;
       }
     }
-  }
-
-  // Ogg Vorbis / Opus / Speex
-  if (TagLib::Ogg::XiphComment *vorbis_comment = dynamic_cast<TagLib::Ogg::XiphComment*>(fileref->file()->tag())) {
-    TagLib::List<TagLib::FLAC::Picture*> pictures = vorbis_comment->pictureList();
-    if (!pictures.isEmpty()) {
-      for (TagLib::FLAC::Picture *picture : pictures) {
-        if (picture->data().size() <= 0) {
-          continue;
-        }
-        if (picture->type() == TagLib::FLAC::Picture::FrontCover) {
-          data = QByteArray(picture->data().data(), picture->data().size());
-          return TaggerResult::ErrorCode::Success;
-        }
-        else if (picture->type() == TagLib::FLAC::Picture::Other && data.isEmpty()) {
-          data = QByteArray(picture->data().data(), picture->data().size());
-        }
-      }
-      if (!data.isEmpty()) {
-        return TaggerResult::ErrorCode::Success;
-      }
-    }
-
-    // Ogg lacks a definitive standard for embedding cover art, but it seems b64 encoding a field called COVERART is the general convention
-    const TagLib::Ogg::FieldListMap map = vorbis_comment->fieldListMap();
-    if (map.contains(kVorbisComment_CoverArt)) {
-      data = QByteArray::fromBase64(map[kVorbisComment_CoverArt].toString().toCString());
-      if (!data.isEmpty()) {
-        return TaggerResult::ErrorCode::Success;
-      }
-    }
-
   }
 
   // MP3
