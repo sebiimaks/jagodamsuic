@@ -327,7 +327,10 @@ void PlaylistTabBar::CloseSlot() {
 
   const bool ask_for_delete = s.value(PlaylistSettings::kWarnClosePlaylist, PlaylistSettings::kDefaultWarnClosePlaylist).toBool();
 
-  if (ask_for_delete && !manager_->IsPlaylistFavorite(playlist_id) && !manager_->playlist(playlist_id)->GetAllSongs().empty()) {
+  // An empty view during or after a failed restore can still have saved tracks.
+  const Playlist *playlist = ask_for_delete && manager_ ? manager_->playlist(playlist_id) : nullptr;
+  if (playlist && !playlist->is_favorite() &&
+      (playlist->rowCount() > 0 || playlist->has_unrestored_items() || playlist->has_pending_inserts())) {
     QMessageBox confirmation_box;
     confirmation_box.setWindowIcon(QIcon(u":/icons/64x64/jagoda.png"_s));
     confirmation_box.setWindowTitle(tr("Remove playlist"));

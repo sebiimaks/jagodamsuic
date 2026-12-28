@@ -185,6 +185,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   void DeleteClosedPlaylist(const int id);
   // Shows the file dialog for saving a playlist, and returns the file name, or an empty string if it was cancelled.
   QString GetSaveFileName(const QString &filename, const QString &filters, QString *selected_filter) const;
+  void SaveBeforeExit(Playlist *playlist);
   void PendingPlaylistSaved(Playlist *playlist);
 
  private:
@@ -210,8 +211,11 @@ class PlaylistManager : public PlaylistManagerInterface {
   // key = id
   QMap<int, Data> playlists_;
 
-  // Playlists being restored when saving the pending changes when exiting.
-  QSet<Playlist*> playlists_restoring_;
+  // Real playlists opened in this session, including tabs that were later closed.
+  QSet<int> opened_playlist_ids_;
+
+  // Open and closing playlists with unfinished work at exit.
+  QSet<Playlist*> playlists_saving_;
 
   // Playlists being restored at startup, AllPlaylistsLoaded() is emitted when they are all done.
   QSet<Playlist*> playlists_loading_;
@@ -229,8 +233,8 @@ class PlaylistManager : public PlaylistManagerInterface {
     quint64 save_sequence;
     // The save generation of the playlist when the save notification was queued.
     quint64 save_generation;
-    // The connection saving the playlist when it's restored, disconnected when it's opened again or removed before that.
-    QMetaObject::Connection restore_done_connection;
+    // Resume the save after restore or insertion, unless reopened or deleted.
+    QMetaObject::Connection wait_connection;
   };
   QMap<int, ClosedPlaylist> closed_playlists_;
   quint64 save_sequence_;

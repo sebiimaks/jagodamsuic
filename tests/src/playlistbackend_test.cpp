@@ -20,18 +20,27 @@
 #include "config.h"
 
 #include <atomic>
+#include <functional>
 #include <thread>
 
 #include "gtest_include.h"
 
 #include <QtGlobal>
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
+#include <QFuture>
+#include <QList>
+#include <QSignalSpy>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
 #include <QUuid>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 
 #ifndef Q_OS_WIN32
 #  include <fcntl.h>
@@ -352,5 +361,311 @@ TEST_F(PlaylistBackendTest, CueDataIsRestoredWithoutDatabaseMutex) {
 }
 
 #endif  // Q_OS_WIN32
+
+// Returns the save data of an item with a stream, and its UUID as it's saved.
+PlaylistItemSaveDataList MakeSaveData(const QString &title, QString *uuid) {
+
+  Song song(Song::Source::Stream);
+  song.Init(title, u"Artist"_s, u"Album"_s, 123);
+  song.set_url(QUrl(u"http://example.com/"_s + title));
+  const PlaylistItemPtr item = PlaylistItem::NewFromSong(song);
+  *uuid = item->uuid().toString(QUuid::WithoutBraces);
+  return PlaylistItemSaveDataList() << item->CreateSaveData();
+
+}
+
+QStringList SavedUuids(const QSqlDatabase &db, const int playlist_id) {
+
+  QStringList uuids;
+  QSqlQuery q(db);
+  q.prepare(u"SELECT uuid FROM playlist_items WHERE playlist = :playlist ORDER BY ROWID"_s);
+  q.bindValue(u":playlist"_s, playlist_id);
+  EXPECT_TRUE(q.exec());
+  while (q.next()) uuids << q.value(0).toString();
+  return uuids;
+
+}
+
+// Regression test: when the changes of a playlist could not be committed, like when the disk is full, they were rolled back without an error.
+TEST_F(PlaylistBackendTest, FailedCommitIsReported) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Playlist"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  QString saved_uuid;
+  const PlaylistItemSaveDataList saved_items = MakeSaveData(u"Saved"_s, &saved_uuid);
+  playlist_backend_->SavePlaylist(playlist_id, saved_items, -1, nullptr);
+
+  QSignalSpy error_spy(&*database_, &Database::Error);
+  QSqlDatabase db(database_->Connect());
+  ASSERT_EQ(QStringList() << saved_uuid, SavedUuids(db, playlist_id));
+
+  // Each change adds a row violating a foreign key which is only checked by the commit, so the queries succeed and the commit fails.
+  const QStringList queries = QStringList() << u"PRAGMA foreign_keys = ON"_s
+                                            << u"CREATE TABLE test_parent (id INTEGER PRIMARY KEY)"_s
+                                            << u"CREATE TABLE test_child (parent_id INTEGER REFERENCES test_parent (id) DEFERRABLE INITIALLY DEFERRED)"_s
+                                            << u"CREATE TRIGGER test_update_items AFTER UPDATE ON playlist_items BEGIN INSERT INTO test_child VALUES (1); END"_s
+                                            << u"CREATE TRIGGER test_update AFTER UPDATE ON playlists BEGIN INSERT INTO test_child VALUES (1); END"_s
+                                            << u"CREATE TRIGGER test_delete AFTER DELETE ON playlists BEGIN INSERT INTO test_child VALUES (1); END"_s;
+  for (const QString &query : queries) {
+    QSqlQuery q(db);
+    ASSERT_TRUE(q.exec(query)) << query.toStdString();
+  }
+
+  QString other_uuid;
+  const PlaylistItemSaveDataList other_items = MakeSaveData(u"Other"_s, &other_uuid);
+  const QList<std::function<void()>> changes = QList<std::function<void()>>()
+    << [&]() { playlist_backend_->SavePlaylist(playlist_id, other_items, -1, nullptr); }
+    << [&]() { playlist_backend_->SavePlaylistItems(playlist_id, saved_items); }
+    << [&]() { playlist_backend_->SetPlaylistOrder(QList<int>() << playlist_id, QList<int>()); }
+    << [&]() { playlist_backend_->SetPlaylistUiPath(playlist_id, u"Folder"_s); }
+    << [&]() { playlist_backend_->RemovePlaylist(playlist_id); };
+  for (int i = 0; i < changes.count(); ++i) {
+    SCOPED_TRACE(i);
+    error_spy.clear();
+    changes[i]();
+    ASSERT_EQ(1, error_spy.count());
+    EXPECT_TRUE(error_spy.first().first().toString().contains(u"FOREIGN KEY"_s)) << error_spy.first().first().toString().toStdString();
+    // The change was rolled back.
+    EXPECT_EQ(QStringList() << saved_uuid, SavedUuids(db, playlist_id));
+    EXPECT_EQ(playlist_id, playlist_backend_->GetPlaylist(playlist_id).id);
+  }
+
+}
+
+// When the transaction can't be started, the playlist is not changed, the items would be deleted and inserted without a transaction.
+TEST_F(PlaylistBackendTest, FailedTransactionStartIsReported) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Playlist"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  QString saved_uuid;
+  playlist_backend_->SavePlaylist(playlist_id, MakeSaveData(u"Saved"_s, &saved_uuid), -1, nullptr);
+
+  // A transaction which is already open on the same connection makes starting another one fail.
+  QSignalSpy error_spy(&*database_, &Database::Error);
+  QSqlDatabase db(database_->Connect());
+  ASSERT_TRUE(db.transaction());
+  QString other_uuid;
+  playlist_backend_->SavePlaylist(playlist_id, MakeSaveData(u"Other"_s, &other_uuid), -1, nullptr);
+  EXPECT_EQ(1, error_spy.count());
+  EXPECT_EQ(QStringList() << saved_uuid, SavedUuids(db, playlist_id));
+  EXPECT_TRUE(db.rollback());
+
+}
+
+// Regression test: songs deleted from the collection were returned as empty songs, so saving a playlist which isn't open to a file added empty entries.
+TEST_F(PlaylistBackendTest, ExportOmitsDeletedCollectionSongsButKeepsUnavailableSongs) {
+
+  collection_backend_->AddDirectory(temp_dir_.path());
+  SongList collection_songs;
+  for (const QString &title : {u"Deleted"_s, u"Unavailable"_s, u"Kept"_s}) {
+    Song song(Song::Source::Collection);
+    song.Init(title, u"Artist"_s, u"Album"_s, 123);
+    song.set_directory_id(1);
+    song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(title + u".mp3"_s)));
+    song.set_filetype(Song::FileType::MPEG);
+    song.set_mtime(1);
+    song.set_ctime(1);
+    song.set_filesize(1);
+    collection_songs << song;
+  }
+  collection_backend_->AddOrUpdateSongs(collection_songs);
+
+  PlaylistItemSaveDataList items_save_data;
+  SongList deleted_songs;
+  SongList unavailable_songs;
+  const SongList saved_songs = collection_backend_->GetAllSongs();
+  for (const Song &song : saved_songs) {
+    const PlaylistItemPtr item = PlaylistItem::NewFromSong(song);
+    ASSERT_EQ(Song::Source::Collection, item->source());
+    items_save_data << item->CreateSaveData();
+    if (song.title() == "Deleted"_L1) deleted_songs << song;
+    if (song.title() == "Unavailable"_L1) unavailable_songs << song;
+  }
+  ASSERT_EQ(3, items_save_data.count());
+  QString stream_uuid;
+  items_save_data << MakeSaveData(u"Stream"_s, &stream_uuid);
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Playlist"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  playlist_backend_->SavePlaylist(playlist_id, items_save_data, -1, nullptr);
+  ASSERT_EQ(4, playlist_backend_->GetPlaylistSongs(playlist_id).count());
+
+  ASSERT_EQ(1, deleted_songs.count());
+  ASSERT_EQ(1, unavailable_songs.count());
+  collection_backend_->DeleteSongs(deleted_songs);
+  collection_backend_->MarkSongsUnavailable(unavailable_songs);
+
+  const QFuture<SongList> exported = playlist_backend_->GetPlaylistSongsAsync(playlist_id);
+  QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
+  ASSERT_TRUE(exported.isFinished());
+  ASSERT_EQ(1, exported.resultCount());
+  QStringList titles;
+  const SongList songs = exported.result();
+  for (const Song &song : songs) {
+    EXPECT_FALSE(song.url().isEmpty());
+    titles << song.title();
+  }
+  // A song which is only unavailable, like when the drive isn't mounted, is kept.
+  EXPECT_EQ(QStringList() << u"Unavailable"_s << u"Kept"_s << u"Stream"_s, titles);
+
+}
+
+// Regression test: a playlist which could not be read from the database was the same as a playlist without items, also when reading failed after some of the items.
+TEST_F(PlaylistBackendTest, FailedReadIsReported) {
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"Playlist"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  PlaylistItemSaveDataList items_save_data;
+  for (const QString &title : {u"First"_s, u"Second"_s}) {
+    Song song(Song::Source::Stream);
+    song.Init(title, u"Artist"_s, u"Album"_s, 123);
+    song.set_url(QUrl(u"http://example.com/"_s + title));
+    items_save_data << make_shared<SongPlaylistItem>(song)->CreateSaveData();
+  }
+  playlist_backend_->SavePlaylist(playlist_id, items_save_data, -1, nullptr);
+
+  bool success = false;
+  EXPECT_EQ(2, playlist_backend_->GetPlaylistItems(playlist_id, &success).count());
+  EXPECT_TRUE(success);
+  success = false;
+  EXPECT_EQ(2, playlist_backend_->GetPlaylistSongs(playlist_id, &success).count());
+  EXPECT_TRUE(success);
+  success = false;
+  EXPECT_EQ(playlist_id, playlist_backend_->GetPlaylist(playlist_id, &success).id);
+  EXPECT_TRUE(success);
+
+  // A playlist which doesn't exist is not an error.
+  success = false;
+  EXPECT_TRUE(playlist_backend_->GetPlaylistItems(playlist_id + 1, &success).isEmpty());
+  EXPECT_TRUE(success);
+  success = false;
+  EXPECT_EQ(-1, playlist_backend_->GetPlaylist(playlist_id + 1, &success).id);
+  EXPECT_TRUE(success);
+
+  const auto exec = [this](const QString &statement) {
+    QSqlDatabase db(database_->Connect());
+    QSqlQuery query(db);
+    return query.exec(statement);
+  };
+
+  // The title of the second item can't be read, abs() fails for the lowest integer.
+  // Ensure SQLite returns the first item before it encounters the error.
+  ASSERT_TRUE(exec(u"DROP INDEX IF EXISTS idx_playlist_items_playlist_uuid"_s));
+  ASSERT_TRUE(exec(u"ALTER TABLE playlist_items RENAME COLUMN title TO saved_title"_s));
+  ASSERT_TRUE(exec(u"ALTER TABLE playlist_items ADD COLUMN title TEXT AS (abs(-9223372036854775807 - (saved_title = 'Second'))) VIRTUAL"_s));
+  {
+    QSqlDatabase db(database_->Connect());
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
+    ASSERT_TRUE(query.exec(u"SELECT title FROM playlist_items ORDER BY ROWID"_s));
+    ASSERT_TRUE(query.next());
+    ASSERT_FALSE(query.next());
+  }
+  QSignalSpy errors(&*database_, &Database::Error);
+  success = true;
+  EXPECT_TRUE(playlist_backend_->GetPlaylistItems(playlist_id, &success).isEmpty());
+  EXPECT_FALSE(success);
+  EXPECT_FALSE(errors.isEmpty());
+
+  errors.clear();
+  const QFuture<SongList> exported = playlist_backend_->GetPlaylistSongsAsync(playlist_id);
+  QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
+  ASSERT_TRUE(exported.isFinished());
+  EXPECT_EQ(0, exported.resultCount());
+  EXPECT_FALSE(errors.isEmpty());
+
+  ASSERT_TRUE(exec(u"ALTER TABLE playlist_items RENAME TO hidden_playlist_items"_s));
+  success = true;
+  EXPECT_TRUE(playlist_backend_->GetPlaylistItems(playlist_id, &success).isEmpty());
+  EXPECT_FALSE(success);
+  success = true;
+  EXPECT_TRUE(playlist_backend_->GetPlaylistSongs(playlist_id, &success).isEmpty());
+  EXPECT_FALSE(success);
+
+  ASSERT_TRUE(exec(u"ALTER TABLE playlists RENAME TO hidden_playlists"_s));
+  success = true;
+  EXPECT_EQ(-1, playlist_backend_->GetPlaylist(playlist_id, &success).id);
+  EXPECT_FALSE(success);
+
+}
+
+TEST_F(PlaylistBackendTest, FailedReplacementPreservesSavedItemsAndLastPlayed) {
+
+  const int id = playlist_backend_->CreatePlaylist(u"Saved"_s, QString());
+  ASSERT_NE(-1, id);
+  QString saved_uuid;
+  playlist_backend_->SavePlaylist(id, MakeSaveData(u"Saved"_s, &saved_uuid), 0, nullptr);
+
+  QSqlDatabase db(database_->Connect());
+  QSqlQuery q(db);
+  ASSERT_TRUE(q.exec(u"CREATE TRIGGER reject_second BEFORE INSERT ON playlist_items WHEN NEW.title = 'Second' BEGIN SELECT RAISE(ABORT, 'save interrupted'); END"_s));
+  QSignalSpy errors(&*database_, &Database::Error);
+  QString uuid;
+  PlaylistItemSaveDataList other = MakeSaveData(u"First"_s, &uuid);
+  other << MakeSaveData(u"Second"_s, &uuid);
+  playlist_backend_->SavePlaylist(id, other, 1, nullptr);
+  EXPECT_FALSE(errors.isEmpty());
+  EXPECT_EQ(QStringList{saved_uuid}, SavedUuids(db, id));
+  EXPECT_EQ(0, playlist_backend_->GetPlaylist(id).last_played);
+
+}
+
+TEST_F(PlaylistBackendTest, QueuedExportRunsAfterSaveAndBeforeRemoval) {
+
+  const int id = playlist_backend_->CreatePlaylist(u"Saved"_s, QString());
+  ASSERT_NE(-1, id);
+  const QFuture<SongList> empty = playlist_backend_->GetPlaylistSongsAsync(id);
+  QString uuid;
+  playlist_backend_->SavePlaylistAsync(id, MakeSaveData(u"New"_s, &uuid), 0, nullptr);
+  const QFuture<SongList> exported = playlist_backend_->GetPlaylistSongsAsync(id);
+  playlist_backend_->RemovePlaylistAsync(id);
+  QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
+
+  ASSERT_TRUE(empty.isFinished());
+  ASSERT_EQ(1, empty.resultCount());
+  EXPECT_TRUE(empty.result().isEmpty());
+  ASSERT_TRUE(exported.isFinished());
+  ASSERT_EQ(1, exported.resultCount());
+  const SongList songs = exported.result();
+  ASSERT_EQ(1, songs.size());
+  EXPECT_EQ(u"New"_s, songs.constFirst().title());
+  EXPECT_EQ(-1, playlist_backend_->GetPlaylist(id).id);
+
+}
+
+TEST_F(PlaylistBackendTest, DestroyingBackendCancelsPendingExport) {
+
+  const int id = playlist_backend_->CreatePlaylist(u"Saved"_s, QString());
+  ASSERT_NE(-1, id);
+  const QFuture<SongList> exported = playlist_backend_->GetPlaylistSongsAsync(id);
+  playlist_backend_.reset();
+  EXPECT_TRUE(exported.isFinished());
+  EXPECT_TRUE(exported.isCanceled());
+  EXPECT_EQ(0, exported.resultCount());
+
+}
+
+TEST_F(PlaylistBackendTest, AlbumPreviewsDoNotOccupySavedPositionsOrCloseUnreadPlaylists) {
+
+  const int first = playlist_backend_->CreatePlaylist(u"First"_s, QString());
+  const int second = playlist_backend_->CreatePlaylist(u"Second"_s, QString());
+  const int unread = playlist_backend_->CreatePlaylist(u"Unread"_s, QString());
+  ASSERT_NE(-1, first);
+  ASSERT_NE(-1, second);
+  ASSERT_NE(-1, unread);
+  playlist_backend_->SetPlaylistOrder({first, second, unread}, {});
+  playlist_backend_->SetPlaylistOrder({-2, second, -3}, {-4, first});
+
+  QSqlQuery q(database_->Connect());
+  ASSERT_TRUE(q.exec(u"SELECT ui_order FROM playlists ORDER BY ROWID"_s));
+  ASSERT_TRUE(q.next());
+  EXPECT_EQ(-1, q.value(0).toInt());
+  ASSERT_TRUE(q.next());
+  EXPECT_EQ(0, q.value(0).toInt());
+  ASSERT_TRUE(q.next());
+  EXPECT_EQ(2, q.value(0).toInt());
+  EXPECT_FALSE(q.next());
+
+}
 
 }  // namespace

@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <utility>
 #include <memory>
+#include <optional>
 #include <functional>
 #include <unordered_map>
 #include <random>
@@ -223,10 +224,12 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
       special_type_(special_type),
       restoring_(false),
       cancel_restore_(false),
+      restore_failed_(false),
       scrobbled_(false),
       scrobble_point_(-1),
       dynamic_items_pending_(0),
       dynamic_items_queued_(0),
+      pending_inserts_(0),
       dynamic_generation_(0),
       auto_sort_(false),
       is_sorted_(false),
@@ -1071,6 +1074,8 @@ PlaylistGeneratorInserter *Playlist::NewDynamicInserter(const int count) {
     next_inserter->Load(this, -1, false, false, false, dynamic_playlist_, queued);
   });
 
+  // Count the queued successor before reporting that this inserter has finished.
+  AddPendingInsert(inserter);
   return inserter;
 
 }
@@ -1191,6 +1196,7 @@ bool Playlist::dropMimeData(const QMimeData *data, Qt::DropAction action, const 
   else if (data->hasFormat(QLatin1String(kCddaMimeType))) {
     SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagger_client_, url_handlers_, collection_backend_);
     QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
+    AddPendingInsert(inserter);
     inserter->LoadAudioCD(this, row, play_now, enqueue_now, enqueue_next_now);
   }
   else if (data->hasUrls()) {
@@ -1219,8 +1225,18 @@ void Playlist::InsertUrls(const QList<QUrl> &urls, const int pos, const bool pla
 
   SongLoaderInserter *inserter = new SongLoaderInserter(task_manager_, tagger_client_, url_handlers_, collection_backend_);
   QObject::connect(inserter, &SongLoaderInserter::Error, this, &Playlist::Error);
+  AddPendingInsert(inserter);
 
   inserter->Load(this, pos, play_now, enqueue, enqueue_next, urls, signal);
+
+}
+
+void Playlist::AddPendingInsert(QObject *inserter) {
+
+  ++pending_inserts_;
+  QObject::connect(inserter, &QObject::destroyed, this, [this]() {
+    if (--pending_inserts_ == 0) Q_EMIT PendingInsertsFinished();
+  });
 
 }
 
@@ -1248,6 +1264,7 @@ void Playlist::InsertSmartPlaylist(PlaylistGeneratorPtr generator, const int pos
   else {
     inserter = new PlaylistGeneratorInserter(task_manager_, collection_backend_, this);
     QObject::connect(inserter, &PlaylistGeneratorInserter::Error, this, &Playlist::Error);
+    AddPendingInsert(inserter);
     // The dynamic inserter is cancelled when the dynamic playlist is turned off.
     QObject::connect(this, &Playlist::PendingInsertsCancelled, inserter, &PlaylistGeneratorInserter::Cancel);
   }
@@ -2127,6 +2144,15 @@ void Playlist::SavePending() {
 
 }
 
+void Playlist::RetryFailedRestore() {
+
+  if (!restore_failed_ || !(save_all_ || save_last_played_ || !save_item_uuids_.isEmpty())) return;
+
+  timer_save_->stop();
+  StartRestore();
+
+}
+
 void Playlist::Save() {
 
   if (!playlist_backend_ || is_loading_) return;
@@ -2134,6 +2160,13 @@ void Playlist::Save() {
   // Saving the playlist replaces the saved items, so saving before the saved items are restored would lose them.
   // The changes are kept pending, and saved when the playlist is restored, unless the restored items are not inserted because the playlist was cleared.
   if (restoring_ && !cancel_restore_) return;
+
+  // A failed read does not mean an empty playlist. Restore the saved rows
+  // before including any changes made since that read.
+  if (restore_failed_) {
+    StartRestore();
+    return;
+  }
 
   ++save_generation_;
 
@@ -2186,11 +2219,23 @@ void Playlist::Restore() {
   current_virtual_index_ = -1;
   endResetModel();
 
+  StartRestore();
+
+}
+
+void Playlist::StartRestore() {
+
   restoring_ = true;
   cancel_restore_ = false;
-  QFuture<PlaylistItemPtrList> future = QtConcurrent::run(&PlaylistBackend::GetPlaylistItems, playlist_backend_, id_);
-  QFutureWatcher<PlaylistItemPtrList> *watcher = new QFutureWatcher<PlaylistItemPtrList>(this);
-  QObject::connect(watcher, &QFutureWatcher<PlaylistItemPtrList>::finished, this, &Playlist::ItemsLoaded);
+  restore_failed_ = false;
+  auto future = QtConcurrent::run([backend = playlist_backend_, id = id_]() -> std::optional<PlaylistItemPtrList> {
+    bool success = false;
+    PlaylistItemPtrList items = backend->GetPlaylistItems(id, &success);
+    if (!success) return std::nullopt;
+    return items;
+  });
+  auto *watcher = new QFutureWatcher<std::optional<PlaylistItemPtrList>>(this);
+  QObject::connect(watcher, &QFutureWatcher<std::optional<PlaylistItemPtrList>>::finished, this, &Playlist::ItemsLoaded);
   watcher->setFuture(future);
 
 }
@@ -2206,8 +2251,8 @@ void Playlist::ClearCollectionItems() {
 
 void Playlist::ItemsLoaded() {
 
-  QFutureWatcher<PlaylistItemPtrList> *watcher = static_cast<QFutureWatcher<PlaylistItemPtrList>*>(sender());
-  PlaylistItemPtrList items = watcher->result();
+  auto *watcher = static_cast<QFutureWatcher<std::optional<PlaylistItemPtrList>>*>(sender());
+  auto loaded_items = watcher->result();
   watcher->deleteLater();
 
   const auto changed_songs = std::exchange(songs_changed_while_restoring_, {});
@@ -2218,6 +2263,20 @@ void Playlist::ItemsLoaded() {
     return;
   }
 
+  // Read both parts before inserting rows, so a failed playlist header read
+  // cannot duplicate items on the next restore attempt.
+  bool success = loaded_items.has_value();
+  PlaylistBackend::Playlist playlist;
+  if (success) playlist = playlist_backend_->GetPlaylist(id_, &success);
+  if (!success) {
+    qLog(Error) << "Could not restore playlist" << id_;
+    restoring_ = false;
+    restore_failed_ = true;
+    Q_EMIT RestoreDone();
+    return;
+  }
+
+  PlaylistItemPtrList &items = *loaded_items;
   // Backend returns empty elements for collection items which it couldn't match (because they got deleted); we don't need those
   QMutableListIterator<PlaylistItemPtr> it(items);
   while (it.hasNext()) {
@@ -2246,8 +2305,6 @@ void Playlist::ItemsLoaded() {
   if (save_all_ || save_last_played_ || !save_item_uuids_.isEmpty()) {
     timer_save_->start();
   }
-
-  const PlaylistBackend::Playlist playlist = playlist_backend_->GetPlaylist(id_);
 
   // The newly loaded list of items might be shorter than it was before so look out for a bad last_played index
   last_played_item_index_ = playlist.last_played == -1 || playlist.last_played >= rowCount() ? QModelIndex() : index(playlist.last_played);
@@ -2567,6 +2624,7 @@ void Playlist::Clear() {
 
   // If loading songs from session restore async, don't insert them
   cancel_restore_ = true;
+  restore_failed_ = false;
 
   // URLs and smart playlists still being loaded are not inserted in the cleared playlist.
   Q_EMIT PendingInsertsCancelled();

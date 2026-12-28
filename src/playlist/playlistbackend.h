@@ -30,6 +30,7 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QFuture>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -39,6 +40,7 @@
 #include "smartplaylists/playlistgenerator.h"
 
 class QThread;
+class ScopedTransaction;
 class Database;
 class TaggerClient;
 
@@ -72,12 +74,17 @@ class PlaylistBackend : public QObject {
   PlaylistList GetAllPlaylists();
   PlaylistList GetAllOpenPlaylists();
   PlaylistList GetAllFavoritePlaylists();
-  PlaylistBackend::Playlist GetPlaylist(const int id);
+  // An error reading the playlist can't be told from a playlist without items, or one which doesn't exist, by the result, so success is set to false on errors.
+  PlaylistBackend::Playlist GetPlaylist(const int id, bool *success = nullptr);
 
-  PlaylistItemPtrList GetPlaylistItems(const int playlist_id);
-  SongList GetPlaylistSongs(const int playlist_id);
+  PlaylistItemPtrList GetPlaylistItems(const int playlist_id, bool *success = nullptr);
+  SongList GetPlaylistSongs(const int playlist_id, bool *success = nullptr);
+  // Gets the songs after the saves which are queued before it, and before a removal which is queued after it.
+  // The future has no result if the songs could not be read, or if the backend exits before they are read.
+  QFuture<SongList> GetPlaylistSongsAsync(const int playlist_id);
 
-  void SetPlaylistOrder(const QList<int> &ids);
+  // Saves the order of the open playlists, and marks the closed playlists as closed, other playlists are not changed.
+  void SetPlaylistOrder(const QList<int> &ids, const QList<int> &closed_ids);
   void SetPlaylistUiPath(const int id, const QString &path);
 
   int CreatePlaylist(const QString &name, const QString &special_type);
@@ -103,6 +110,9 @@ class PlaylistBackend : public QObject {
   void PlaylistSaved(const int id, const quint64 sequence);
 
  private:
+  bool CheckTransactionStarted(const ScopedTransaction &transaction);
+  void CommitTransaction(ScopedTransaction &transaction);
+
   struct NewSongFromQueryState {
     QHash<QString, SongList> cached_cues_;
     QMutex mutex_;

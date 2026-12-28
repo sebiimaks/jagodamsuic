@@ -50,6 +50,7 @@
 #include <QUrl>
 #include <QByteArray>
 #include <QDataStream>
+#include <QFile>
 #include <QIODevice>
 #include <QSet>
 #include <QSignalSpy>
@@ -211,6 +212,8 @@ class PlaylistTest : public ::testing::Test {
   void CallReloadItemComplete(const QPersistentModelIndex &idx, const PlaylistItemPtr &item, const Song &new_metadata, const bool saved, const quint64 save_generation, const Song &fallback_metadata = Song()) {
     playlist_.ReloadItemComplete(idx, item, new_metadata, saved, save_generation, fallback_metadata);
   }
+
+  static void InvalidateDeletedSongs(Playlist &playlist) { playlist.InvalidateDeletedSongs(); }
 
   // Forwards to the private Playlist::SaveItemComplete(), to let tests exercise the write-failure path directly instead of via a real asynchronous tag write. On failure this now triggers a real (asynchronous) ReloadItem(), so callers must pump the event loop (see WaitForEditingFinished()) for the result to apply.
   void CallSaveItemComplete(TaggerReplyPtr reply, const QPersistentModelIndex &idx, const PlaylistItemPtr &item, const quint64 save_generation, const Song &pre_edit_metadata) {
@@ -600,6 +603,8 @@ TEST_F(PlaylistTest, DynamicPlaylistAdvancingWhileGeneratingDoesNotGenerateTooMa
   playlist.InsertSmartPlaylist(generator);
   ASSERT_TRUE(WaitFor([&playlist]() { return playlist.rowCount() == kFuture + 1; }));
   ASSERT_TRUE(playlist.is_dynamic());
+  ASSERT_TRUE(WaitFor([&playlist]() { return !playlist.has_pending_inserts(); }));
+  QSignalSpy inserts_finished(&playlist, &Playlist::PendingInsertsFinished);
 
   // Advancing generates one more item, which blocks in the generator.
   playlist.set_current_row(0);
@@ -613,6 +618,7 @@ TEST_F(PlaylistTest, DynamicPlaylistAdvancingWhileGeneratingDoesNotGenerateTooMa
   // GenerateMore() runs in a concurrent thread, so wait until it started.
   EXPECT_TRUE(WaitFor([&generator]() { return generator->requested() > 0; }));
   EXPECT_EQ(1, generator->requested());
+  EXPECT_TRUE(playlist.has_pending_inserts());
 
   // The items are no longer pending when they are inserted, otherwise advancing while inserting counts them twice.
   QList<int> pending_when_inserted;
@@ -620,6 +626,8 @@ TEST_F(PlaylistTest, DynamicPlaylistAdvancingWhileGeneratingDoesNotGenerateTooMa
 
   generator->Release(2);
   ASSERT_TRUE(WaitFor([&playlist]() { return playlist.rowCount() == 2 + 1 + kFuture; }));
+  ASSERT_TRUE(WaitFor([&playlist]() { return !playlist.has_pending_inserts(); }));
+  EXPECT_EQ(1, inserts_finished.count());
   EXPECT_EQ(0, DynamicItemsPending(playlist));
   EXPECT_EQ(QList<int>() << 1 << 0, pending_when_inserted);
 
@@ -3235,6 +3243,70 @@ TEST_F(PlaylistTest, MetadataChangeUpdatesCellsOfDerivedValues) {
   song.set_compilation_on(false);
   ASSERT_TRUE(playlist_.UpdateItemMetadata(0, item, song, false));
   EXPECT_TRUE(is_updated(Playlist::Column::AlbumArtist));
+
+}
+
+TEST_F(PlaylistTest, ReloadKeepsCueTracks) {
+
+  const auto tasks = std::make_shared<TaskManager>();
+  Playlist playlist(tasks, nullptr, nullptr, nullptr, tagger_client_, 2);
+  playlist.set_sequence(&sequence_);
+  TemporaryResource resource(u":/audio/strawberry.mp3"_s);
+  Song file_song;
+  file_song.Init(u"File title"_s, u"File artist"_s, u"File album"_s, 123);
+  file_song.set_url(QUrl::fromLocalFile(resource.fileName()));
+  ASSERT_TRUE(WriteAndReadFile(tagger_client_, resource.fileName(), file_song).is_valid());
+
+  const auto make_song = [&resource](const QString &title, const int track, const QString &cue_path) {
+    Song song(Song::Source::LocalFile);
+    song.Init(title, u"Artist"_s, u"Album"_s, 1000 * track, 1000 * track + 1000);
+    song.set_track(track);
+    song.set_url(QUrl::fromLocalFile(resource.fileName()));
+    song.set_cue_path(cue_path);
+    return song;
+  };
+  const QString cue_path = resource.fileName() + u".cue"_s;
+  const Song cue_song1 = make_song(u"Track 1"_s, 1, cue_path);
+  const Song cue_song2 = make_song(u"Track 2"_s, 2, cue_path);
+  // The song without a CUE sheet is last, and its file is read last, so the reloads of the others are finished too when it's updated.
+  playlist.InsertItems(PlaylistItemPtrList() << PlaylistItem::NewFromSong(cue_song1) << PlaylistItem::NewFromSong(cue_song2) << PlaylistItem::NewFromSong(make_song(u"Old title"_s, 3, QString())));
+
+  const auto expect_cue_tracks_kept = [&playlist, &cue_song1, &cue_song2]() {
+    const QList<Song> cue_songs = QList<Song>() << cue_song1 << cue_song2;
+    for (int row = 0; row < cue_songs.count(); ++row) {
+      SCOPED_TRACE(row);
+      const Song song = playlist.item_at(row)->OriginalMetadata();
+      EXPECT_EQ(cue_songs[row].title(), song.title());
+      EXPECT_EQ(cue_songs[row].artist(), song.artist());
+      EXPECT_EQ(cue_songs[row].track(), song.track());
+      EXPECT_EQ(cue_songs[row].beginning_nanosec(), song.beginning_nanosec());
+      EXPECT_EQ(cue_songs[row].end_nanosec(), song.end_nanosec());
+      EXPECT_EQ(cue_songs[row].cue_path(), song.cue_path());
+    }
+  };
+
+  playlist.ReloadItems(QList<int>() << 0 << 1 << 2);
+  ASSERT_TRUE(WaitFor([&playlist]() { return TitleAt(playlist, 2) == u"File title"_s; }));
+  expect_cue_tracks_kept();
+
+  // The manual rescan uses a separate tag reader. Only the whole-file item is rescanned.
+  playlist.RescanItems({0, 1, 2});
+  ASSERT_EQ(1, tasks->GetTasks().count());
+  EXPECT_EQ(1, tasks->GetTasks().constFirst().progress_max);
+  ASSERT_TRUE(WaitFor([&tasks]() { return tasks->GetTasks().isEmpty(); }));
+  expect_cue_tracks_kept();
+
+  // The file is missing, and is back.
+  const QString moved_filename = resource.fileName() + u".moved"_s;
+  ASSERT_TRUE(QFile::rename(resource.fileName(), moved_filename));
+  InvalidateDeletedSongs(playlist);
+  ASSERT_TRUE(QFile::rename(moved_filename, resource.fileName()));
+  Song new_file_song = file_song;
+  new_file_song.set_title(u"New file title"_s);
+  ASSERT_TRUE(WriteAndReadFile(tagger_client_, resource.fileName(), new_file_song).is_valid());
+  InvalidateDeletedSongs(playlist);
+  ASSERT_TRUE(WaitFor([&playlist]() { return TitleAt(playlist, 2) == u"New file title"_s; }));
+  expect_cue_tracks_kept();
 
 }
 
