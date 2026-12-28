@@ -239,7 +239,7 @@ TEST(OSDBaseTest, SummaryAndMessageEscapedWhenDisabled) {
 
 }
 
-#if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
+#ifndef Q_OS_WIN32
 
 // Records the native notification instead of showing it.
 class NativeOSD : public OSDBase {
@@ -248,16 +248,47 @@ class NativeOSD : public OSDBase {
 
   QString summary_;
   QString message_;
+  QImage image_;
+  int count_ = 0;
 
  private:
   void ShowMessageNative(const QString &summary, const QString &message, const QString &icon, const QImage &image) override {
     Q_UNUSED(icon)
-    Q_UNUSED(image)
     summary_ = summary;
     message_ = message;
+    image_ = image;
+    ++count_;
   }
 
 };
+
+TEST(OSDBaseTest, CollectionCoverRefreshUpdatesImageWithoutRepeatingNotification) {
+
+  NativeOSD osd;
+  Song song(Song::Source::Collection);
+  song.Init(u"Title"_s, u"Artist"_s, u"Album"_s, 123);
+  song.set_url(QUrl(u"file:///track.flac"_s));
+  osd.SongChanged(song);
+  osd.AlbumCoverLoaded(song, QUrl(), QImage());
+  ASSERT_EQ(1, osd.count_);
+
+  QImage replacement(2, 2, QImage::Format_RGB32);
+  replacement.fill(Qt::green);
+  osd.AlbumCoverLoaded(song, QUrl(), replacement);
+  EXPECT_EQ(1, osd.count_);
+
+  osd.ReshowCurrentSong();
+  EXPECT_EQ(2, osd.count_);
+  EXPECT_EQ(replacement, osd.image_);
+
+  // Replaying the same track is a new playback event.
+  osd.SongChanged(song);
+  osd.AlbumCoverLoaded(song, QUrl(), replacement);
+  EXPECT_EQ(3, osd.count_);
+
+}
+
+#if defined(HAVE_DBUS) && !defined(Q_OS_MACOS)
 
 // Regression test: the new line in the summary of the native notification was replaced with nothing, so the artist and title were shown as one word.
 TEST(OSDBaseTest, NewLineInNativeSummaryKeepsWordsApart) {
@@ -273,5 +304,7 @@ TEST(OSDBaseTest, NewLineInNativeSummaryKeepsWordsApart) {
 }
 
 #endif
+
+#endif  // !Q_OS_WIN32
 
 }  // namespace

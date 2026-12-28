@@ -1215,6 +1215,7 @@ void TagEditor::Save() {
     else if (ref.cover_action_ != UpdateCoverAction::None && !ref.current_.effective_albumartist().isEmpty() && !ref.current_.album().isEmpty()) {
       if (ref.current_.is_local_collection_song()) {
         collection_songs_.insert(ref.current_.id(), ref.current_);
+        if (ref.cover_action_ == UpdateCoverAction::New) replaced_cover_ids_.insert(ref.current_.id());
       }
       if (ref.current_ == current_albumcover_loader_->last_song()) {
         current_albumcover_loader_->LoadAlbumCover(ref.current_);
@@ -1353,6 +1354,7 @@ void TagEditor::SongSaveTagsFinished(const bool success, const QString &error, c
         song.set_art_manual(old_song.art_manual());
       }
       // A cover which wasn't written to the tags, like a new cover saved to a file, was already set on the song when saving.
+      if (cover_action == UpdateCoverAction::New) replaced_cover_ids_.insert(song.id());
       const UpdateCoverAction tags_cover_action = cover_saved_to_tags ? cover_action : UpdateCoverAction::None;
       switch (tags_cover_action) {
         case UpdateCoverAction::None:

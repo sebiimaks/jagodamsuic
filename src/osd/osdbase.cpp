@@ -60,7 +60,8 @@ OSDBase::OSDBase(const SharedPtr<SystemTrayIcon> tray_icon, QObject *parent)
       use_custom_text_(false),
       force_show_next_(false),
       ignore_next_stopped_(false),
-      playing_(false) {}
+      playing_(false),
+      song_notification_pending_(false) {}
 
 OSDBase::~OSDBase() {
   delete pretty_popup_;
@@ -144,6 +145,10 @@ void OSDBase::AlbumCoverLoaded(const Song &song, const QUrl &cover_url, const QI
 
   if (song != song_playing_) return;
 
+  // A cover edit can deliver another thumbnail without a new playback event.
+  const bool collection_cover_refresh = song.is_local_collection_song() && !song_notification_pending_;
+  song_notification_pending_ = false;
+
   // Radio streams can update the title every few seconds while the same stream keeps playing.
   const bool radio_stream_metadata_change = song.is_radio() && last_song_.is_radio() && last_song_.is_valid() && song.url() == last_song_.url();
 
@@ -151,7 +156,7 @@ void OSDBase::AlbumCoverLoaded(const Song &song, const QUrl &cover_url, const QI
   last_image_ = image;
   last_image_uri_ = cover_url;
 
-  if (radio_stream_metadata_change && !show_on_stream_title_change_) {
+  if (collection_cover_refresh || (radio_stream_metadata_change && !show_on_stream_title_change_)) {
     if (tray_icon_) tray_icon_->SetNowPlaying(song, cover_url);
   }
   else {
@@ -216,6 +221,7 @@ void OSDBase::ShowPlaying(const Song &song, const QUrl &cover_url, const QImage 
 
 void OSDBase::SongChanged(const Song &song) {
   playing_ = true;
+  song_notification_pending_ = true;
   song_playing_ = song;
 }
 
@@ -259,6 +265,7 @@ void OSDBase::Stopped() {
   if (!playing_) return;
 
   playing_ = false;
+  song_notification_pending_ = false;
   song_playing_ = Song();
 
   if (tray_icon_) tray_icon_->ClearNowPlaying();

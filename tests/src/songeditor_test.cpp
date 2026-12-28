@@ -377,6 +377,72 @@ TEST_F(SongEditorTest, TagEditorEmbedsDroppedCover) {
 
 }
 
+TEST_F(SongEditorTest, TagEditorReportsOnlyReplacedCoversWhenSavingCollectionSongs) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  Song song = CreateSong(temp_dir);
+  Song other = CreateSong(temp_dir, u"other.mp3"_s);
+  ASSERT_TRUE(song.IsEditable());
+  ASSERT_TRUE(other.IsEditable());
+  other.set_album(u"Other album"_s);
+  ASSERT_TRUE(tagger_client_->WriteFileBlocking(other.url().toLocalFile(), other).success());
+  QImage original(11, 13, QImage::Format_RGB32);
+  original.fill(Qt::blue);
+  ASSERT_TRUE(tagger_client_->SaveCoverBlocking(song.url().toLocalFile(), SaveTagCoverData(QString(), ImageUtils::SaveImageToJpegData(original), u"image/jpeg"_s)).success());
+  ASSERT_TRUE(tagger_client_->ReadFileBlocking(song.url().toLocalFile(), &song).success());
+  ASSERT_TRUE(song.art_embedded());
+  collection_backend_->AddDirectory(temp_dir.path());
+  for (Song *track : {&song, &other}) {
+    track->set_source(Song::Source::Collection);
+    track->set_directory_id(1);
+  }
+  collection_backend_->AddOrUpdateSongs({song, other});
+  song = collection_backend_->GetSongByUrl(song.url());
+  other = collection_backend_->GetSongByUrl(other.url());
+  ASSERT_TRUE(song.is_valid());
+  ASSERT_TRUE(other.is_valid());
+
+  auto loader = make_shared<AlbumCoverLoader>(tagger_client_);
+  TagEditor editor(make_shared<NetworkAccessManager>(), tagger_client_, collection_backend_, loader, make_shared<CurrentAlbumCoverLoader>(loader), make_shared<CoverProviders>(), lyrics_providers_, make_shared<StreamingServices>());
+  ASSERT_TRUE(editor.SetSongs({song, other}));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 2; }));
+  QListWidget *song_list = nullptr;
+  const QList<QListWidget*> song_lists = editor.findChildren<QListWidget*>(u"song_list"_s);
+  for (QListWidget *list : song_lists) {
+    if (list->window() == &editor) song_list = list;
+  }
+  ASSERT_NE(nullptr, song_list);
+  song_list->setCurrentRow(1);
+  LineEdit *title = editor.findChild<LineEdit*>(u"title"_s);
+  ASSERT_NE(nullptr, title);
+  title->setText(u"Title edit only"_s);
+  song_list->setCurrentRow(0);
+  QImage replacement(37, 23, QImage::Format_RGB32);
+  replacement.fill(Qt::red);
+  ASSERT_NO_FATAL_FAILURE(DropImageOnCover(&editor, replacement));
+  QCheckBox *embedded = editor.findChild<QCheckBox*>(u"checkbox_embedded_cover"_s);
+  ASSERT_NE(nullptr, embedded);
+  embedded->setChecked(true);
+
+  QSignalSpy changed(&*collection_backend_, &CollectionBackend::SongsChanged);
+  QSignalSpy covers(&*collection_backend_, &CollectionBackend::AlbumArtChanged);
+  editor.accept();
+  ASSERT_TRUE(WaitFor([&changed]() { return !changed.isEmpty(); }));
+  EXPECT_EQ(2, changed.first().first().value<SongList>().count());
+  ASSERT_EQ(1, covers.count());
+  const SongList refreshed = covers.first().first().value<SongList>();
+  ASSERT_EQ(1, refreshed.count());
+  EXPECT_EQ(song.id(), refreshed.first().id());
+  EXPECT_TRUE(refreshed.first().art_embedded());
+  EXPECT_EQ(u"Title edit only"_s, collection_backend_->GetSongById(other.id()).title());
+  QImage saved;
+  ASSERT_TRUE(tagger_client_->LoadCoverImageBlocking(song.url().toLocalFile(), saved).success());
+  EXPECT_EQ(replacement.size(), saved.size());
+  QThreadPool::globalInstance()->waitForDone();
+
+}
+
 // Regression test: images dropped on the covers of different albums have no image data, so the covers were taken as the same when the songs of both albums were selected, and the image of the first album was set for the other album too.
 TEST_F(SongEditorTest, TagEditorKeepsDroppedCoversOfDifferentAlbums) {
 

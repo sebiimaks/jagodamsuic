@@ -107,6 +107,7 @@ class OSDBase : public QObject {
   bool force_show_next_;
   bool ignore_next_stopped_;
   bool playing_;
+  bool song_notification_pending_;
 
   Song song_playing_;
   Song last_song_;
