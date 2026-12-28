@@ -730,8 +730,10 @@ SongList CollectionBackend::GetAllSongs() {
 
 }
 
-void CollectionBackend::AddOrUpdateSongsAsync(const SongList &songs) {
-  QMetaObject::invokeMethod(this, "AddOrUpdateSongs", Qt::QueuedConnection, Q_ARG(SongList, songs));
+void CollectionBackend::AddOrUpdateSongsAsync(const SongList &songs, const QSet<int> &replaced_cover_ids) {
+  QMetaObject::invokeMethod(this, [this, songs, replaced_cover_ids]() {
+    AddOrUpdateSongsInternal(songs, QHash<int, Song>(), QString(), replaced_cover_ids);
+  }, Qt::QueuedConnection);
 }
 
 void CollectionBackend::AddOrUpdateSongs(const SongList &songs) {
@@ -751,7 +753,7 @@ void CollectionBackend::AddOrUpdateScannedSongs(const SongList &songs, const Son
 
 }
 
-void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root) {
+void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root, const QSet<int> &replaced_cover_ids) {
 
   QMutexLocker l(db_->Mutex());
   QSqlDatabase db(db_->Connect());
@@ -989,6 +991,15 @@ void CollectionBackend::AddOrUpdateSongsInternal(const SongList &songs, const QH
   if (!added_songs.isEmpty()) reserved_song_id_ = 0;
   if (!after_move.isEmpty()) Q_EMIT SongsMoved(before_move, after_move);
   if (!added_songs.isEmpty()) Q_EMIT SongsAdded(added_songs);
+  // An editor can replace an image without changing its URL, embedded flag or stored mtime.
+  // Report only the rows that were actually updated in the committed transaction.
+  if (!replaced_cover_ids.isEmpty()) {
+    SongList replaced_covers;
+    for (const Song &song : std::as_const(changed_songs)) {
+      if (replaced_cover_ids.contains(song.id())) replaced_covers << song;
+    }
+    if (!replaced_covers.isEmpty()) Q_EMIT AlbumArtChanged(replaced_covers);
+  }
   if (!changed_songs.isEmpty()) Q_EMIT SongsChanged(changed_songs);
 
   UpdateTotalSongCountAsync();
@@ -1989,6 +2000,7 @@ void CollectionBackend::UpdateEmbeddedAlbumArt(const QString &effective_albumart
 
   const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
+    Q_EMIT AlbumArtChanged(songs);
     Q_EMIT SongsChanged(songs);
   }
 
@@ -2046,6 +2058,7 @@ void CollectionBackend::UpdateEmbeddedAlbumArtByUrls(const QList<QUrl> &urls, co
     }
   }
 
+  Q_EMIT AlbumArtChanged(songs);
   Q_EMIT SongsChanged(songs);
 
 }
@@ -2075,6 +2088,7 @@ void CollectionBackend::UpdateManualAlbumArt(const QString &effective_albumartis
 
   const SongList songs = GetAlbumSongsForArtUpdate(db, effective_albumartist, album);
   if (!songs.isEmpty()) {
+    Q_EMIT AlbumArtChanged(songs);
     Q_EMIT SongsChanged(songs);
   }
 

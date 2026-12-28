@@ -24,6 +24,8 @@
 #include <QImage>
 #include <QSize>
 
+class Song;
+
 class AlbumCoverLoaderOptions {
  public:
   enum class Option {
@@ -52,6 +54,7 @@ class AlbumCoverLoaderOptions {
   QString default_cover;
 
   static Types LoadTypes();
+  static bool HasCoverReference(const Song &song, const Types &types);
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(AlbumCoverLoaderOptions::Options)

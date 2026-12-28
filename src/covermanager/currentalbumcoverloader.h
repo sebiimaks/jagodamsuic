@@ -49,6 +49,7 @@ class CurrentAlbumCoverLoader : public QObject {
   const Song &last_song() const { return last_song_; }
 
   void ReloadSettingsAsync();
+  void RefreshCollectionCover(const SongList &songs, bool cover_saved);
 
  public Q_SLOTS:
   void ReloadSettings();

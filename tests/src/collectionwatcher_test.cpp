@@ -38,6 +38,8 @@
 #include <QFile>
 #include <QIODevice>
 #include <QMap>
+#include <QList>
+#include <QPair>
 #include <QSignalSpy>
 #include <QHash>
 #include <QImage>
@@ -3181,6 +3183,71 @@ TEST_F(CollectionWatcherTest, FileSystemWatcherOverflowScanUpdatesLastSeenAndExp
   EXPECT_EQ(temp_dir.filePath(u"01.mp3"_s), songs.first().url().toLocalFile());
   EXPECT_FALSE(songs.first().unavailable());
   EXPECT_GE(songs.first().lastseen(), scan_time);
+
+}
+
+TEST_F(CollectionWatcherTest, UnreadableArtMatchingBestPatternUsesNextPattern) {
+
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"02.mp3"_s)));
+  // The default patterns are "front" and "cover". Both tracks should use
+  // the largest readable cover even when an unrelated image is larger.
+  ASSERT_NO_FATAL_FAILURE(WriteFile(temp_dir.filePath(u"front.jpg"_s), QByteArray()));
+  QImage cover(16, 16, QImage::Format_RGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(temp_dir.filePath(u"Cover.png"_s), "PNG"));
+  ASSERT_TRUE(cover.scaled(8, 8).save(temp_dir.filePath(u"cover-small.png"_s), "PNG"));
+  ASSERT_TRUE(cover.scaled(32, 32).save(temp_dir.filePath(u"folder.png"_s), "PNG"));
+
+  const SongList songs = ScanDirectory(temp_dir.path());
+  ASSERT_EQ(2, songs.count());
+  for (const Song &song : songs) {
+    EXPECT_EQ(QUrl::fromLocalFile(temp_dir.filePath(u"Cover.png"_s)), song.art_automatic());
+    EXPECT_NE(0, song.art_automatic_mtime());
+  }
+
+}
+
+TEST_F(CollectionWatcherTest, UnreadableArtMatchingPatternUsesOtherImage) {
+
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+  ASSERT_NO_FATAL_FAILURE(WriteFile(temp_dir.filePath(u"front-cover.jpg"_s), "Not an image"));
+  QImage folder(16, 16, QImage::Format_RGB32);
+  folder.fill(Qt::blue);
+  ASSERT_TRUE(folder.save(temp_dir.filePath(u"folder.png"_s), "PNG"));
+  ASSERT_TRUE(folder.scaled(8, 8).save(temp_dir.filePath(u"back.png"_s), "PNG"));
+
+  const SongList songs = ScanDirectory(temp_dir.path());
+  ASSERT_EQ(1, songs.count());
+  EXPECT_EQ(QUrl::fromLocalFile(temp_dir.filePath(u"folder.png"_s)), songs.first().art_automatic());
+
+}
+
+TEST_F(CollectionWatcherTest, ArtPatternMatchesFileNameInOtherNormalizationForm) {
+
+  const QString composed = u"car\u00e1tula"_s;
+  const QString decomposed = u"cara\u0301tula"_s;
+  const QList<QPair<QString, QString>> patterns_and_filenames = {{composed, decomposed}, {decomposed, composed}};
+  for (const auto &[pattern, filename] : patterns_and_filenames) {
+    const ScopedCollectionSetting cover_art_patterns(CollectionSettings::kCoverArtPatterns, QStringList{pattern});
+    QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+    ASSERT_TRUE(temp_dir.isValid());
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+    const QString cover_filename = temp_dir.filePath(filename + u".png"_s);
+    QImage cover(16, 16, QImage::Format_RGB32);
+    cover.fill(Qt::red);
+    ASSERT_TRUE(cover.save(cover_filename, "PNG"));
+    ASSERT_TRUE(cover.scaled(32, 32).save(temp_dir.filePath(u"folder.png"_s), "PNG"));
+
+    const SongList songs = ScanDirectory(temp_dir.path());
+    ASSERT_EQ(1, songs.count());
+    // Qt lists names in NFC on macOS regardless of their spelling at creation.
+    EXPECT_EQ(cover_filename.normalized(QString::NormalizationForm_C), songs.first().art_automatic().toLocalFile().normalized(QString::NormalizationForm_C)) << pattern.toStdString();
+  }
 
 }
 

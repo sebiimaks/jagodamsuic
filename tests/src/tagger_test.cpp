@@ -3999,6 +3999,60 @@ QByteArray ColorPNGData(const QColor &color) {
 
 }
 
+TEST_F(TaggerTest, TestFLACAudioFileCoverInVorbisCommentIsRead) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+  const QByteArray red = ColorPNGData(Qt::red);
+  const QByteArray blue = ColorPNGData(Qt::blue);
+  const auto new_picture = [](const TagLib::FLAC::Picture::Type type, const QByteArray &data) {
+    TagLib::FLAC::Picture *picture = new TagLib::FLAC::Picture();
+    picture->setType(type);
+    picture->setMimeType("image/png");
+    picture->setData(TagLib::ByteVector(data.constData(), static_cast<uint>(data.size())));
+    return picture;
+  };
+
+  // The only usable cover is in a METADATA_BLOCK_PICTURE comment. Prefer
+  // the first non-empty front cover to the earlier unlabelled picture.
+  {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.removePictures();
+    file.addPicture(CreateBackCoverPicture());
+    file.xiphComment(true)->removeAllPictures();
+    file.xiphComment()->addPicture(CreateBackCoverPicture());
+    file.xiphComment()->addPicture(new_picture(TagLib::FLAC::Picture::Other, blue));
+    file.xiphComment()->addPicture(new_picture(TagLib::FLAC::Picture::FrontCover, QByteArray()));
+    file.xiphComment()->addPicture(new_picture(TagLib::FLAC::Picture::FrontCover, red));
+    ASSERT_TRUE(file.save());
+  }
+  const Song original = ReadSongFromFile(r.fileName());
+  ASSERT_TRUE(original.art_embedded());
+  EXPECT_EQ(QImage::fromData(red), ReadCoverFromFile(r.fileName()));
+
+  // Native FLAC covers take precedence over the Vorbis comment.
+  {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.addPicture(new_picture(TagLib::FLAC::Picture::FrontCover, blue));
+    ASSERT_TRUE(file.save());
+  }
+  EXPECT_TRUE(ReadSongFromFile(r.fileName()).art_embedded());
+  EXPECT_EQ(QImage::fromData(blue), ReadCoverFromFile(r.fileName()));
+
+  // Deleting the cover must clear both sources, including on a rescan that
+  // starts with the old song. Keep the back covers in both locations.
+  ASSERT_TRUE(WriteCoverToFile(r.fileName(), SaveTagCoverData()).success());
+  EXPECT_FALSE(ReadSongFromFile(r.fileName(), original).art_embedded());
+  EXPECT_TRUE(ReadCoverFromFile(r.fileName()).isNull());
+  TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+  ASSERT_TRUE(file.isValid());
+  EXPECT_EQ(1, BackCoverCount(file.pictureList()));
+  ASSERT_TRUE(file.xiphComment());
+  EXPECT_EQ(1, BackCoverCount(file.xiphComment()->pictureList()));
+
+}
+
 void AddID3v2Picture(TagLib::ID3v2::Tag *tag, const TagLib::ID3v2::AttachedPictureFrame::Type type, const QByteArray &data) {
 
   TagLib::ID3v2::AttachedPictureFrame *frame = new TagLib::ID3v2::AttachedPictureFrame();
@@ -5415,10 +5469,12 @@ TEST_F(TaggerTest, TestOggLegacyCoverArtRemoved) {
   {
     TagLib::Ogg::Vorbis::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());
+    file.tag()->removeAllPictures();
     AddLegacyCoverArt(file.tag());
     ASSERT_TRUE(file.save());
   }
-  ASSERT_FALSE(ReadCoverFromFile(r.fileName()).isNull());
+  ASSERT_TRUE(ReadSongFromFile(r.fileName()).art_embedded());
+  EXPECT_EQ(QImage(u":/pictures/jagoda.png"_s), ReadCoverFromFile(r.fileName()));
 
   EXPECT_TRUE(WriteCoverToFile(r.fileName(), SaveTagCoverData()).success());
   EXPECT_TRUE(ReadCoverFromFile(r.fileName()).isNull());
@@ -5439,9 +5495,13 @@ TEST_F(TaggerTest, TestFLACVorbisCommentCoverRemoved) {
   {
     TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());
+    file.removePictures();
+    file.xiphComment(true)->removeAllPictures();
     AddLegacyCoverArt(file.xiphComment(true));
     ASSERT_TRUE(file.save());
   }
+  ASSERT_TRUE(ReadSongFromFile(r.fileName()).art_embedded());
+  EXPECT_EQ(QImage(u":/pictures/jagoda.png"_s), ReadCoverFromFile(r.fileName()));
   {
     TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());
@@ -5450,7 +5510,10 @@ TEST_F(TaggerTest, TestFLACVorbisCommentCoverRemoved) {
   }
 
   // Replacing the cover saves it as a picture of the FLAC file, the old cover is removed.
-  EXPECT_TRUE(WriteCoverToFile(r.fileName(), u":/pictures/jagoda.png"_s).success());
+  const QByteArray replacement = ColorPNGData(Qt::green);
+  ASSERT_TRUE(WriteCoverToFile(r.fileName(), SaveTagCoverData(replacement, u"image/png"_s)).success());
+  EXPECT_TRUE(ReadSongFromFile(r.fileName()).art_embedded());
+  EXPECT_EQ(QImage::fromData(replacement), ReadCoverFromFile(r.fileName()));
   {
     TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());
@@ -5459,7 +5522,9 @@ TEST_F(TaggerTest, TestFLACVorbisCommentCoverRemoved) {
     EXPECT_TRUE(!file.xiphComment() || !file.xiphComment()->contains("COVERARTMIME"));
   }
 
-  EXPECT_TRUE(WriteCoverToFile(r.fileName(), SaveTagCoverData()).success());
+  ASSERT_TRUE(WriteCoverToFile(r.fileName(), SaveTagCoverData()).success());
+  EXPECT_FALSE(ReadSongFromFile(r.fileName()).art_embedded());
+  EXPECT_TRUE(ReadCoverFromFile(r.fileName()).isNull());
   {
     TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
     ASSERT_TRUE(file.isValid());

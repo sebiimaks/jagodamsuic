@@ -73,8 +73,31 @@ void CurrentAlbumCoverLoader::ReloadSettings() {
 
 void CurrentAlbumCoverLoader::LoadAlbumCover(const Song &song) {
 
+  if (id_) albumcover_loader_->CancelTask(id_);
   last_song_ = song;
   id_ = albumcover_loader_->LoadImageAsync(options_, last_song_);
+
+}
+
+void CurrentAlbumCoverLoader::RefreshCollectionCover(const SongList &songs, const bool cover_saved) {
+
+  if (!last_song_.is_local_collection_song() || last_song_.id() < 0) return;
+  for (const Song &song : songs) {
+    if (song.id() != last_song_.id() || song.directory_id() != last_song_.directory_id() || song != last_song_) continue;
+    // A save can replace the image without changing its path or the embedded flag.
+    if (!cover_saved && last_song_.IsArtEqual(song) && (!song.art_embedded() || last_song_.mtime() == song.mtime())) return;
+
+    // Keep the metadata received from playback.
+    Song updated = last_song_;
+    updated.set_art_manual(song.art_manual());
+    updated.set_art_automatic(song.art_automatic());
+    updated.set_art_automatic_mtime(song.art_automatic_mtime());
+    updated.set_art_embedded(song.art_embedded());
+    updated.set_art_unset(song.art_unset());
+    updated.set_mtime(song.mtime());
+    LoadAlbumCover(updated);
+    return;
+  }
 
 }
 

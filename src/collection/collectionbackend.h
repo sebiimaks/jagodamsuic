@@ -234,7 +234,7 @@ class CollectionBackend : public CollectionBackendInterface {
 
   SongList ExecuteQuery(const QString &sql, const QVariantList &bound_values = QVariantList());
 
-  void AddOrUpdateSongsAsync(const SongList &songs);
+  void AddOrUpdateSongsAsync(const SongList &songs, const QSet<int> &replaced_cover_ids = {});
   // Adds and updates the songs by song ID, and deletes the songs not in new_songs, unless delete_missing_songs is false, which is used when some of the songs could not be fetched.
   void UpdateSongsBySongIDAsync(const SongMap &new_songs, const bool delete_missing_songs = true);
 
@@ -317,6 +317,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void SongsMoved(const SongList &before, const SongList &after);
   void SongsChanged(const SongList &songs);
   void SongsStatisticsChanged(const SongList &songs, const bool save_tags = false);
+  void AlbumArtChanged(const SongList &songs);
 
   void DatabaseReset();
 
@@ -347,7 +348,7 @@ class CollectionBackend : public CollectionBackendInterface {
   CollectionSubdirectoryList SubdirsInDirectory(const int id, QSqlDatabase &db);
 
   // previous_songs are the songs which updated songs were made from, by song ID, the user set data changed in the database since then is kept.
-  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root);
+  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root, const QSet<int> &replaced_cover_ids = {});
 
   Song GetSongById(const int id, QSqlDatabase &db);
   SongList GetSongsById(const QStringList &ids, QSqlDatabase &db);

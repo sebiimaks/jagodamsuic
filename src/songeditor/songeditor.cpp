@@ -615,6 +615,7 @@ bool SongEditor::SetSongs(const SongList &s, const PlaylistItemPtrList &items) {
   playlist_items_ = items;
   song_list_->clear();
   collection_songs_.clear();
+  replaced_cover_ids_.clear();
   collection_lyrics_songs_.clear();
   collection_synced_lyrics_songs_.clear();
 
@@ -846,8 +847,9 @@ void SongEditor::SaveDataFinished() {
   saved_collection_songs.insert(collection_synced_lyrics_songs_);
 
   if (!collection_songs_.isEmpty()) {
-    collection_backend_->AddOrUpdateSongsAsync(collection_songs_.values());
+    collection_backend_->AddOrUpdateSongsAsync(collection_songs_.values(), replaced_cover_ids_);
     collection_songs_.clear();
+    replaced_cover_ids_.clear();
   }
 
   // Only the changed lyrics of these songs were saved, other changes to the songs since they were loaded, like the playcount or the other lyrics, are kept.
