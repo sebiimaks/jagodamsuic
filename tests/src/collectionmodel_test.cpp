@@ -67,6 +67,7 @@
 #include "collection/collectionfilter.h"
 #include "core/settings.h"
 #include "constants/collectionsettings.h"
+#include "constants/coverssettings.h"
 #include "covermanager/albumcoverloader.h"
 #include "tagger/taggerclient.h"
 #include "collection/collectiontreeview.h"
@@ -2172,7 +2173,7 @@ TEST_F(CollectionModelTest, AlbumThumbnailKeepsAspectRatioAndUsesDevicePixelRati
   ASSERT_TRUE(album_index.isValid());
 
   // Thumbnails for another device pixel ratio are not used, they are loaded again and replaced.
-  const QString cache_key = Song::TextForSource(Song::Source::Collection) + u'/' + album_index.data(CollectionModel::Role_ContainerKey).toString();
+  const QString cache_key = CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, song);
   QPixmap other_pixmap(CollectionModel::kPrettyCoverSize, CollectionModel::kPrettyCoverSize);
   other_pixmap.setDevicePixelRatio(qGuiApp->devicePixelRatio() * 2);
   QPixmapCache::insert(cache_key, other_pixmap);
@@ -2215,6 +2216,570 @@ TEST_F(CollectionModelTest, AlbumThumbnailKeepsAspectRatioAndUsesDevicePixelRati
   // Without the pixmap cache it comes from the disk cache, where it replaced the thumbnail for the other device pixel ratio.
   QPixmapCache::clear();
   expect_thumbnail(album_index.data(Qt::DecorationRole).value<QPixmap>());
+
+}
+
+// Regression test: the thumbnail of an album was only loaded again when the cover of its songs changed, a cover file which was overwritten with another cover kept the old thumbnail.
+TEST_F(CollectionModelTest, ThumbnailIsLoadedAgainWhenCoverIsSavedToSameFile) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(100, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+
+  Song song;
+  song.Init(u"Title"_s, u"Saved cover artist"_s, u"Saved cover album"_s, 123);
+  song.set_mtime(0);
+  song.set_ctime(0);
+  song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+  AddSong(song);
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  const QModelIndex album_index = model_->index(0, 0, artist_index);
+  ASSERT_TRUE(album_index.isValid());
+
+  const auto thumbnail_color = [this, &album_index]() {
+    QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+    album_index.data(Qt::DecorationRole);
+    QElapsedTimer timer;
+    timer.start();
+    while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+    const QImage image = album_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+    return image.pixelColor(image.width() / 2, image.height() / 2);
+  };
+  ASSERT_EQ(QColor(Qt::red), thumbnail_color());
+
+  cover.fill(Qt::blue);
+  ASSERT_TRUE(cover.save(cover_filename));
+  backend_->UpdateManualAlbumArt(song.effective_albumartist(), song.album(), QUrl::fromLocalFile(cover_filename));
+  Drain();
+
+  EXPECT_EQ(QColor(Qt::blue), thumbnail_color());
+
+}
+
+// Regression test: the thumbnails were cached by the container, which depends on the grouping, so a cover changed in one grouping kept the thumbnail of the old cover in the other groupings.
+TEST_F(CollectionModelTest, ThumbnailIsLoadedAgainInOtherGroupingWhenCoverChanges) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(100, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  // The songs are loaded from the database when the grouping changes.
+  UseDatabaseFile();
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+
+  Song song;
+  song.Init(u"Title"_s, u"Grouping cover artist"_s, u"Grouping cover album"_s, 123);
+  song.set_year(1981);
+  song.set_mtime(0);
+  song.set_ctime(0);
+  song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+  AddSong(song);
+
+  const auto set_grouping = [this](const CollectionModel::GroupBy album_group_by) {
+    QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+    model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, album_group_by));
+    // The model is reset when it starts loading the songs, and again when they're loaded.
+    if (!WaitForResets(&spy_reset, 2)) return false;
+    Drain();
+    return true;
+  };
+
+  // A cached thumbnail is returned right away, otherwise the cover is loaded first.
+  const auto thumbnail_color = [this]() {
+    QModelIndex artist_index;
+    for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+      const QModelIndex idx = model_->index(i, 0, QModelIndex());
+      if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+    }
+    const QModelIndex album_index = model_->index(0, 0, artist_index);
+    if (!album_index.isValid()) return QColor();
+    const auto center_color = [&album_index]() {
+      const QImage image = album_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+      return image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+    const QColor color = center_color();
+    if (color == QColor(Qt::red) || color == QColor(Qt::blue)) return color;
+    QElapsedTimer timer;
+    timer.start();
+    while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+    return center_color();
+  };
+
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::YearAlbum));
+  ASSERT_EQ(QColor(Qt::red), thumbnail_color());
+
+  // The cover changes while the songs are grouped by album without the year.
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::Album));
+  ASSERT_EQ(QColor(Qt::red), thumbnail_color());
+  cover.fill(Qt::blue);
+  ASSERT_TRUE(cover.save(cover_filename));
+  backend_->UpdateManualAlbumArt(song.effective_albumartist(), song.album(), QUrl::fromLocalFile(cover_filename));
+  Drain();
+  ASSERT_EQ(QColor(Qt::blue), thumbnail_color());
+
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::YearAlbum));
+  EXPECT_EQ(QColor(Qt::blue), thumbnail_color());
+
+}
+
+// Regression test: containers with the same thumbnail, like an album in two genres, only informed the container which started loading it, the other containers kept the icon without a cover.
+TEST_F(CollectionModelTest, ContainersSharingThumbnailAreInformedWhenItIsLoaded) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(100, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+  model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::Genre, CollectionModel::GroupBy::Album));
+
+  for (const QString &genre : {u"Genre 1"_s, u"Genre 2"_s}) {
+    Song song;
+    song.Init(u"Title "_s + genre, u"Genre artist"_s, u"Genre album"_s, 123);
+    song.set_genre(genre);
+    song.set_mtime(0);
+    song.set_ctime(0);
+    song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+    AddSong(song);
+  }
+
+  QList<QPersistentModelIndex> album_indexes;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) album_indexes << model_->index(0, 0, idx);
+  }
+  ASSERT_EQ(2, album_indexes.count());
+
+  // Both albums are shown before the thumbnail is loaded.
+  QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+  for (const QPersistentModelIndex &idx : std::as_const(album_indexes)) {
+    idx.data(Qt::DecorationRole);
+  }
+  const auto informed = [&spy_data_changed](const QModelIndex &idx) {
+    for (const QList<QVariant> &arguments : std::as_const(spy_data_changed)) {
+      if (arguments.at(0).toModelIndex() == idx) return true;
+    }
+    return false;
+  };
+  QElapsedTimer timer;
+  timer.start();
+  while (!(informed(album_indexes.at(0)) && informed(album_indexes.at(1))) && timer.elapsed() < 10000) spy_data_changed.wait(100);
+
+  for (const QPersistentModelIndex &idx : std::as_const(album_indexes)) {
+    EXPECT_TRUE(informed(idx));
+    const QImage image = idx.data(Qt::DecorationRole).value<QPixmap>().toImage();
+    EXPECT_EQ(QColor(Qt::red), image.pixelColor(image.width() / 2, image.height() / 2));
+  }
+
+}
+
+TEST_F(CollectionModelTest, SameReleaseUsesArtworkFromTheSelectedCollection) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  model_->SetIconDiskCacheDirectory(temp_dir_.filePath(u"pixmapcache"_s));
+  collection_filter_ = model_->filter();
+  collection_filter_->SetFilterDirectoryIds({2});
+
+  SongList songs;
+  const QList<QColor> colors = {QColor(Qt::red), QColor(Qt::blue)};
+  for (int id : {1, 2}) {
+    Song song = MakeSongWithId(id, u"Artist"_s, u"Same album"_s);
+    song.set_directory_id(id);
+    song.set_albumartist(song.artist());
+    song.set_disc(1);
+    song.set_track(2);
+    const QString path = temp_dir_.filePath(QString::number(id) + u".png"_s);
+    QImage image(40, 40, QImage::Format_RGB32);
+    image.fill(colors.at(id - 1));
+    ASSERT_TRUE(image.save(path));
+    song.set_art_manual(QUrl::fromLocalFile(path));
+    songs << song;
+  }
+  // The hidden collection supplies the first row in the shared tree.
+  // In the visible collection only the second track has a cover.
+  Song intro = songs.last();
+  intro.set_id(3);
+  intro.set_track(1);
+  intro.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"intro.flac"_s)));
+  intro.clear_art_manual();
+  songs << intro;
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  ASSERT_EQ(3, model_->song_nodes().size());
+  const QModelIndex album = model_->ItemToIndex(model_->song_nodes().first()->parent);
+  ASSERT_TRUE(album.isValid());
+  for (int id : {2, 1, 2}) {
+    SCOPED_TRACE(id);
+    collection_filter_->SetFilterDirectoryIds({id});
+    const auto key = CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, songs.at(id - 1));
+    ASSERT_EQ(key, model_->IndexToItem(album)->album_icon_cache_key);
+    QSignalSpy changed(&*model_, &CollectionModel::dataChanged);
+    album.data(Qt::DecorationRole);
+    QPixmap cached;
+    if (!QPixmapCache::find(key, &cached)) {
+      ASSERT_TRUE(changed.wait(5000));
+    }
+    const QImage thumbnail = album.data(Qt::DecorationRole).value<QPixmap>().toImage();
+    ASSERT_FALSE(thumbnail.isNull());
+    EXPECT_EQ(colors.at(id - 1), thumbnail.pixelColor(thumbnail.width() / 2, thumbnail.height() / 2));
+  }
+
+  // Removing the only song with a cover must invalidate it even when the
+  // remaining track has the same album, disc and directory.
+  const QString key = CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, intro);
+  model_->RemoveSongs({songs.at(1)});
+  Drain();
+  QPixmap old_cover;
+  EXPECT_FALSE(QPixmapCache::find(key, &old_cover));
+  QSignalSpy changed(&*model_, &CollectionModel::dataChanged);
+  album.data(Qt::DecorationRole);
+  ASSERT_TRUE(changed.wait(5000));
+  const QImage placeholder = album.data(Qt::DecorationRole).value<QPixmap>().toImage();
+  if (!placeholder.isNull()) {
+    const QColor color = placeholder.pixelColor(placeholder.width() / 2, placeholder.height() / 2);
+    EXPECT_NE(colors.first(), color);
+    EXPECT_NE(colors.last(), color);
+  }
+
+  model_->AddReAddOrUpdate({songs.at(1)});
+  Drain();
+  changed.clear();
+  album.data(Qt::DecorationRole);
+  ASSERT_TRUE(changed.wait(5000));
+  const QImage restored = album.data(Qt::DecorationRole).value<QPixmap>().toImage();
+  ASSERT_FALSE(restored.isNull());
+  EXPECT_EQ(colors.last(), restored.pixelColor(restored.width() / 2, restored.height() / 2));
+
+}
+
+TEST_F(CollectionModelTest, DiscsHaveTheirOwnThumbnails) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  QList<QColor> colors = QList<QColor>() << QColor(Qt::red) << QColor(Qt::blue);
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+  model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::AlbumDisc));
+
+  for (int i = 0; i < colors.count(); ++i) {
+    const QString cover_filename = temp_dir_.path() + u"/cover%1.png"_s.arg(i + 1);
+    QImage cover(100, 100, QImage::Format_ARGB32);
+    cover.fill(colors.at(i));
+    ASSERT_TRUE(cover.save(cover_filename));
+    Song song;
+    song.Init(u"Title %1"_s.arg(i + 1), u"Disc artist"_s, u"Disc album"_s, 123);
+    song.set_disc(i + 1);
+    song.set_mtime(0);
+    song.set_ctime(0);
+    song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+    AddSong(song);
+  }
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  ASSERT_EQ(2, model_->rowCount(artist_index));
+
+  for (int row = 0; row < 2; ++row) {
+    const QModelIndex disc_index = model_->index(row, 0, artist_index);
+    QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+    disc_index.data(Qt::DecorationRole);
+    QElapsedTimer timer;
+    timer.start();
+    while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+    const QImage image = disc_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+    EXPECT_EQ(colors.at(row), image.pixelColor(image.width() / 2, image.height() / 2)) << disc_index.data().toString().toStdString();
+  }
+
+}
+
+// Regression test: the album thumbnail of a container was from the song it was created for, when the songs of that disc were removed, the cover of another disc was loaded and cached for the removed disc.
+TEST_F(CollectionModelTest, AlbumThumbnailIsFromRemainingDiscWhenDiscIsRemoved) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QList<QColor> colors = QList<QColor>() << QColor(Qt::red) << QColor(Qt::blue);
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+  model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, CollectionModel::GroupBy::Album));
+
+  SongList songs;
+  for (int i = 0; i < colors.count(); ++i) {
+    const QString cover_filename = temp_dir_.path() + u"/cover%1.png"_s.arg(i + 1);
+    QImage cover(100, 100, QImage::Format_ARGB32);
+    cover.fill(colors.at(i));
+    ASSERT_TRUE(cover.save(cover_filename));
+    Song song;
+    song.Init(u"Title %1"_s.arg(i + 1), u"Disc artist"_s, u"Disc album"_s, 123);
+    song.set_disc(i + 1);
+    song.set_mtime(0);
+    song.set_ctime(0);
+    song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+    song = AddSong(song);
+    song.set_id(i + 1);
+    songs << song;
+  }
+
+  const auto thumbnail_color = [this]() {
+    QModelIndex artist_index;
+    for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+      const QModelIndex idx = model_->index(i, 0, QModelIndex());
+      if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+    }
+    const QModelIndex album_index = model_->index(0, 0, artist_index);
+    if (!album_index.isValid()) return QColor();
+    const auto center_color = [&album_index]() {
+      const QImage image = album_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+      return image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+    const QColor color = center_color();
+    if (color == QColor(Qt::red) || color == QColor(Qt::blue)) return color;
+    QElapsedTimer timer;
+    timer.start();
+    while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+    return center_color();
+  };
+
+  // The album is shown with the cover of the first disc.
+  ASSERT_EQ(QColor(Qt::red), thumbnail_color());
+
+  // The first disc is removed, the album is shown with the cover of the second disc.
+  QEventLoop loop;
+  QObject::connect(&*model_, &CollectionModel::rowsRemoved, &loop, &QEventLoop::quit);
+  backend_->DeleteSongs(SongList() << songs.at(0));
+  loop.exec();
+  Drain();
+  EXPECT_EQ(QColor(Qt::blue), thumbnail_color());
+
+  // The cover of the second disc was not cached for the first disc.
+  QPixmap first_disc_pixmap;
+  if (QPixmapCache::find(CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, songs.at(0)), &first_disc_pixmap)) {
+    const QImage image = first_disc_pixmap.toImage();
+    EXPECT_NE(QColor(Qt::blue), image.pixelColor(image.width() / 2, image.height() / 2));
+  }
+
+}
+
+// Regression test: the pixmap cache, which is shared with the other models and views, was cleared every time a model was created or the settings were reloaded without the disk cache.
+TEST_F(CollectionModelTest, PixmapCacheOfOthersIsKeptWhenSettingsAreReloaded) {
+
+  const QString other_cache_key = u"CollectionModelTest/other"_s;
+  QPixmap other_pixmap(10, 10);
+  other_pixmap.fill(Qt::green);
+  ASSERT_TRUE(QPixmapCache::insert(other_cache_key, other_pixmap));
+
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+  model_->ReloadSettings();
+  model_->ClearIconDiskCache();
+
+  QPixmap cached_pixmap;
+  EXPECT_TRUE(QPixmapCache::find(other_cache_key, &cached_pixmap));
+  QPixmapCache::remove(other_cache_key);
+
+}
+
+// Regression test: the thumbnails were kept when the types of covers changed, they could be of a type of cover which was no longer used.
+TEST_F(CollectionModelTest, ThumbnailIsLoadedAgainWhenCoverTypesChange) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(100, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  const QString cover_types_key = QLatin1String(CoversSettings::kSettingsGroup) + u'/' + QLatin1String(CoversSettings::kTypes);
+  const auto remove_cover_types = qScopeGuard([cover_types_key]() { Settings().remove(cover_types_key); });
+  Settings().remove(cover_types_key);
+
+  // Without the disk cache, all the thumbnails were removed when the settings were reloaded.
+  const QString disk_cache_enable_key = QLatin1String(CollectionSettings::kSettingsGroup) + u'/' + QLatin1String(CollectionSettings::kSettingsDiskCacheEnable);
+  const auto remove_disk_cache_enable = qScopeGuard([disk_cache_enable_key]() { Settings().remove(disk_cache_enable_key); });
+  Settings().setValue(disk_cache_enable_key, true);
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+  // The disk cache is in the temporary directory, the cache location is shared by the test processes on Windows and macOS.
+  model_->SetIconDiskCacheDirectory(temp_dir_.filePath(u"pixmapcache"_s));
+  model_->ReloadSettings();
+
+  Song song;
+  song.Init(u"Title"_s, u"Cover types artist"_s, u"Cover types album"_s, 123);
+  song.set_mtime(0);
+  song.set_ctime(0);
+  song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+  AddSong(song);
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  const QPersistentModelIndex album_index = model_->index(0, 0, artist_index);
+  ASSERT_TRUE(album_index.isValid());
+
+  const auto thumbnail_color = [this, &album_index]() {
+    QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+    album_index.data(Qt::DecorationRole);
+    QElapsedTimer timer;
+    timer.start();
+    while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+    const QImage image = album_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+    return image.pixelColor(image.width() / 2, image.height() / 2);
+  };
+  ASSERT_EQ(QColor(Qt::red), thumbnail_color());
+
+  // The manual covers are no longer used, the album has no cover.
+  Settings().setValue(cover_types_key, QStringList() << u"art_embedded"_s << u"art_automatic"_s);
+  model_->ReloadSettings();
+
+  EXPECT_NE(QColor(Qt::red), thumbnail_color());
+
+}
+
+// Regression test: the thumbnails were cached by the album artist of a song, which is the artist of each song for a compilation without an album artist, so a cover change only removed the thumbnail of one artist, and the containers of the other artists, like the discs, kept the old cover.
+TEST_F(CollectionModelTest, ThumbnailsOfCompilationWithoutAlbumArtistAreLoadedAgainWhenCoverChanges) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString cover_filename = temp_dir_.path() + u"/cover.png"_s;
+  QImage cover(100, 100, QImage::Format_ARGB32);
+  cover.fill(Qt::red);
+  ASSERT_TRUE(cover.save(cover_filename));
+
+  // The songs are loaded from the database when the grouping changes.
+  UseDatabaseFile();
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  collection_filter_ = model_->filter();
+
+  const QStringList artists = QStringList() << u"Compilation artist 1"_s << u"Compilation artist 2"_s;
+  for (int i = 0; i < artists.count(); ++i) {
+    Song song;
+    song.Init(u"Title %1"_s.arg(i + 1), artists.at(i), u"Compilation cover album"_s, 123);
+    song.set_disc(i + 1);
+    song.set_compilation(true);
+    song.set_mtime(0);
+    song.set_ctime(0);
+    song.set_art_manual(QUrl::fromLocalFile(cover_filename));
+    AddSong(song);
+  }
+
+  const auto set_grouping = [this](const CollectionModel::GroupBy album_group_by) {
+    QSignalSpy spy_reset(&*model_, &CollectionModel::modelReset);
+    model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::AlbumArtist, album_group_by));
+    // The model is reset when it starts loading the songs, and again when they're loaded.
+    if (!WaitForResets(&spy_reset, 2)) return false;
+    Drain();
+    return true;
+  };
+
+  // A cached thumbnail is returned right away, otherwise the cover is loaded first.
+  const auto thumbnail_colors = [this]() {
+    QList<QColor> colors;
+    QModelIndex artist_index;
+    for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+      const QModelIndex idx = model_->index(i, 0, QModelIndex());
+      if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+    }
+    for (int row = 0; row < model_->rowCount(artist_index); ++row) {
+      const QModelIndex album_index = model_->index(row, 0, artist_index);
+      const auto center_color = [&album_index]() {
+        const QImage image = album_index.data(Qt::DecorationRole).value<QPixmap>().toImage();
+        return image.pixelColor(image.width() / 2, image.height() / 2);
+      };
+      QSignalSpy spy_data_changed(&*model_, &CollectionModel::dataChanged);
+      QColor color = center_color();
+      if (color != QColor(Qt::red) && color != QColor(Qt::blue)) {
+        QElapsedTimer timer;
+        timer.start();
+        while (spy_data_changed.isEmpty() && timer.elapsed() < 10000) spy_data_changed.wait(100);
+        color = center_color();
+      }
+      colors << color;
+    }
+    return colors;
+  };
+
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::AlbumDisc));
+  ASSERT_EQ(QList<QColor>() << QColor(Qt::red) << QColor(Qt::red), thumbnail_colors());
+
+  // The cover changes while the songs are grouped by album without the discs, the cover manager updates compilations without an album artist.
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::Album));
+  ASSERT_EQ(QList<QColor>() << QColor(Qt::red), thumbnail_colors());
+  cover.fill(Qt::blue);
+  ASSERT_TRUE(cover.save(cover_filename));
+  backend_->UpdateManualAlbumArt(QString(), u"Compilation cover album"_s, QUrl::fromLocalFile(cover_filename));
+  Drain();
+  ASSERT_EQ(QList<QColor>() << QColor(Qt::blue), thumbnail_colors());
+
+  ASSERT_TRUE(set_grouping(CollectionModel::GroupBy::AlbumDisc));
+  EXPECT_EQ(QList<QColor>() << QColor(Qt::blue) << QColor(Qt::blue), thumbnail_colors());
+
+}
+
+// Regression test: a file with an embedded cover which was changed, like when the embedded cover was replaced with a tag editor, kept the thumbnail of the old cover.
+TEST_F(CollectionModelTest, ThumbnailIsClearedWhenFileWithEmbeddedCoverChanges) {
+
+  Song song;
+  song.Init(u"Title"_s, u"Embedded cover artist"_s, u"Embedded cover album"_s, 123);
+  song.set_mtime(0);
+  song.set_ctime(0);
+  song.set_art_embedded(true);
+  AddSong(song);
+
+  QModelIndex artist_index;
+  for (int i = 0; i < model_->rowCount(QModelIndex()); ++i) {
+    const QModelIndex idx = model_->index(i, 0, QModelIndex());
+    if (!idx.data(CollectionModel::Role_IsDivider).toBool()) artist_index = idx;
+  }
+  ASSERT_TRUE(artist_index.isValid());
+  const QModelIndex album_index = model_->index(0, 0, artist_index);
+  ASSERT_TRUE(album_index.isValid());
+
+  const QString cache_key = CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, song);
+  QPixmap pixmap(CollectionModel::kPrettyCoverSize, CollectionModel::kPrettyCoverSize);
+  pixmap.fill(Qt::red);
+  ASSERT_TRUE(QPixmapCache::insert(cache_key, pixmap));
+
+  const QList<CollectionItem*> song_nodes = model_->song_nodes();
+  ASSERT_EQ(1, song_nodes.count());
+  Song changed_song = song_nodes.first()->metadata;
+  changed_song.set_mtime(changed_song.mtime() + 10);
+  model_->AddReAddOrUpdate(SongList() << changed_song);
+  Drain();
+
+  QPixmap cached_pixmap;
+  EXPECT_FALSE(QPixmapCache::find(cache_key, &cached_pixmap));
 
 }
 

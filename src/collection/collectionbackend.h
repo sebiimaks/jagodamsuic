@@ -317,6 +317,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void SongsMoved(const SongList &before, const SongList &after);
   void SongsChanged(const SongList &songs);
   void SongsStatisticsChanged(const SongList &songs, const bool save_tags = false);
+  void AlbumArtChanged(const SongList &songs);
 
   void DatabaseReset();
 

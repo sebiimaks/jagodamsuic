@@ -30,10 +30,10 @@
 #include <QFuture>
 #include <QDataStream>
 #include <QMetaType>
-#include <QPair>
 #include <QSet>
 #include <QList>
 #include <QMap>
+#include <QHash>
 #include <QVariant>
 #include <QString>
 #include <QStringList>
@@ -167,6 +167,8 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   }
   static bool IsAlbumGroupBy(const GroupBy group_by) { return group_by == GroupBy::Album || group_by == GroupBy::YearAlbum || group_by == GroupBy::AlbumDisc || group_by == GroupBy::YearAlbumDisc || group_by == GroupBy::OriginalYearAlbum || group_by == GroupBy::OriginalYearAlbumDisc; }
 
+  static QString AlbumIconPixmapCacheKey(const Song::Source source, const Song &song);
+
   const QMap<QString, CollectionItem*> &container_nodes(const int i) const { return container_nodes_[i]; }
   QList<CollectionItem*> song_nodes() const { return song_nodes_.values(); }
 
@@ -223,6 +225,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
 
   void AddReAddOrUpdate(const SongList &songs);
   void RemoveSongs(const SongList &songs);
+  void AlbumArtChanged(const SongList &songs);
 
   void ClearIconDiskCache();
 
@@ -241,7 +244,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void AddSongsInternal(const SongList &songs);
   void UpdateSongsInternal(const SongList &songs);
   void RemoveSongsInternal(const SongList &songs);
-  void RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &sort_text_containers);
+  void RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &containers_from_songs);
   struct RegroupedSong {
     Song old_song;
     int first_changed_level;
@@ -286,11 +289,14 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
 
   // Helpers
   static bool IsCompilationArtistNode(const CollectionItem *node) { return node == node->parent->compilation_artist_node_; }
-  QString AlbumIconPixmapCacheKey(const CollectionItem *item) const;
   static QUrl AlbumIconPixmapDiskCacheKey(const QString &cache_key);
   QVariant AlbumIcon(CollectionItem *item);
   const QPixmap &NoCoverPixmap();
-  void ClearItemPixmapCache(CollectionItem *item);
+  void SetAlbumIconCacheKey(CollectionItem *container, const QString &cache_key);
+  void CancelAlbumIcons();
+  void AlbumIconsLoaded(const QList<CollectionItem*> &items);
+  void UpdateAlbumIconCacheKeyFromSongs(CollectionItem *container, QSet<CollectionItem*> &changed_containers);
+  void ClearAlbumIcons(const QSet<QString> &cache_keys);
   static qint64 MaximumCacheSize(Settings *s, const char *size_id, const char *size_unit_id, const qint64 cache_size_default);
 
  private Q_SLOTS:
@@ -341,9 +347,13 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   // Keyed on a letter, a year, a century, etc.
   QMap<QString, CollectionItem*> divider_nodes_;
 
-  using ItemAndCacheKey = QPair<CollectionItem*, QString>;
-  QMap<quint64, ItemAndCacheKey> pending_art_;
-  QSet<QString> pending_cache_keys_;
+  QSet<QString> pixmap_cache_keys_;
+
+  // The same album can appear under multiple headings. Only living containers
+  // are indexed here, and in-flight requests never retain item pointers.
+  QMultiHash<QString, CollectionItem*> album_containers_;
+  QHash<quint64, QString> pending_art_;
+  QHash<QString, quint64> pending_cache_keys_;
 
   QNetworkDiskCache *icon_disk_cache_;
 };
