@@ -14,6 +14,7 @@
 #include <QItemSelectionModel>
 #include <QLinearGradient>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -23,6 +24,7 @@
 
 #include "gtest_include.h"
 #include "mock_settingsprovider.h"
+#include "constants/coverssettings.h"
 #include "core/database.h"
 #include "core/settings.h"
 #include "core/stylesheetloader.h"
@@ -246,6 +248,50 @@ TEST_F(AlbumModeControllerTest, LateCoverCompletionCannotReplaceAnotherAlbumOrRe
   EXPECT_EQ(0, CoverRequest());
   EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
   EXPECT_EQ(regular_id_, manager_->current_id());
+}
+
+TEST_F(AlbumModeControllerTest, ChoosesEnabledArtworkAndRefreshesItWithoutAlbumRows) {
+  const QString key = QLatin1String(CoversSettings::kSettingsGroup) + u'/' + QLatin1String(CoversSettings::kTypes);
+  const QVariant previous = Settings().value(key);
+  const auto restore = qScopeGuard([key, previous]() {
+    if (previous.isValid()) Settings().setValue(key, previous);
+    else Settings().remove(key);
+  });
+  Settings().setValue(key, QStringList{u"art_manual"_s, u"art_automatic"_s});
+  model_->SetIconDiskCacheDirectory(temp_.filePath(u"pixmapcache"_s));
+  model_->ReloadSettings();
+  QSignalSpy resets(model_.get(), &CollectionModel::modelReset);
+  model_->SetGroupBy(CollectionModel::Grouping(CollectionModel::GroupBy::Artist));
+  ASSERT_TRUE(WaitFor([&resets]() { return resets.count() >= 2; }));
+
+  Song first = MakeSong(1, u"A"_s, 1);
+  first.set_art_embedded(true);
+  Song second = MakeSong(2, u"A"_s, 2);
+  const QString manual = temp_.filePath(u"manual.png"_s);
+  const QString automatic = temp_.filePath(u"automatic.png"_s);
+  QImage image(32, 32, QImage::Format_RGB32);
+  image.fill(Qt::red);
+  ASSERT_TRUE(image.save(manual));
+  image.fill(Qt::blue);
+  ASSERT_TRUE(image.save(automatic));
+  second.set_art_manual(QUrl::fromLocalFile(manual));
+  second.set_art_automatic(QUrl::fromLocalFile(automatic));
+  model_->AddReAddOrUpdate({first, second});
+  ASSERT_TRUE(WaitFor([this]() { return SongIndex(2).isValid(); }));
+
+  QSignalSpy loaded(&*covers_, &AlbumCoverLoader::AlbumCoverLoaded);
+  Select(1, false);
+  EnterAlbum();
+  ASSERT_EQ(2, CoverSongId());
+  ASSERT_TRUE(WaitFor([&loaded]() { return !loaded.isEmpty(); }));
+  EXPECT_EQ(AlbumCoverLoaderResult::Type::Manual, loaded.takeFirst().at(1).value<AlbumCoverLoaderResult>().type);
+
+  // There are no album thumbnails to trigger a refresh through dataChanged.
+  Settings().setValue(key, QStringList{u"art_automatic"_s, u"art_manual"_s});
+  model_->ReloadSettings();
+  ASSERT_TRUE(WaitFor([&loaded]() { return !loaded.isEmpty(); }));
+  EXPECT_EQ(2, CoverSongId());
+  EXPECT_EQ(AlbumCoverLoaderResult::Type::Automatic, loaded.takeFirst().at(1).value<AlbumCoverLoaderResult>().type);
 }
 
 TEST_F(AlbumModeControllerTest, ReplacingSelectedCoverAtSamePathCancelsOldLoadAndLeavesPlaybackAlone) {

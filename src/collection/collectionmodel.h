@@ -144,6 +144,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
 
   SharedPtr<CollectionBackend> backend() const { return backend_; }
   CollectionFilter *filter() const { return filter_; }
+  const AlbumCoverLoaderOptions::Types &cover_types() const { return cover_types_; }
 
   void Init();
   void Reset();
@@ -220,6 +221,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void TotalArtistCountUpdated(const int count);
   void TotalAlbumCountUpdated(const int count);
   void GroupingChanged(const CollectionModel::Grouping g, const bool separate_albums_by_grouping);
+  void CoverTypesChanged();
 
  public Q_SLOTS:
 
@@ -241,7 +243,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void ScheduleRemoveSongs(const SongList &songs);
 
   void AddReAddOrUpdateSongsInternal(const SongList &songs);
-  void AddSongsInternal(const SongList &songs);
+  void AddSongsInternal(const SongList &songs, bool from_database);
   void UpdateSongsInternal(const SongList &songs);
   void RemoveSongsInternal(const SongList &songs);
   void RemoveSongNodes(const SongList &songs, QSet<CollectionItem*> &containers_from_songs);
@@ -295,7 +297,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   void SetAlbumIconCacheKey(CollectionItem *container, const QString &cache_key);
   void CancelAlbumIcons();
   void AlbumIconsLoaded(const QList<CollectionItem*> &items);
-  void UpdateAlbumIconCacheKeyFromSongs(CollectionItem *container, QSet<CollectionItem*> &changed_containers);
+  bool UpdateAlbumIconCacheKeyFromSongs(CollectionItem *container);
   void ClearAlbumIcons(const QSet<QString> &cache_keys);
   static qint64 MaximumCacheSize(Settings *s, const char *size_id, const char *size_unit_id, const qint64 cache_size_default);
 

@@ -41,6 +41,12 @@ AlbumModeController::AlbumModeController(CollectionModel *collection_model,
   refresh_timer_.setSingleShot(true);
   refresh_timer_.setInterval(30);
   QObject::connect(&refresh_timer_, &QTimer::timeout, this, &AlbumModeController::Refresh);
+  QObject::connect(collection_model, &CollectionModel::CoverTypesChanged, this, [this]() {
+    if (!AlbumMode()) return;
+    // A new priority order can select a different image from the same track.
+    UpdateCover(SongList());
+    ScheduleRefresh();
+  });
   QObject::connect(container, &PlaylistContainer::ViewModeChanged, this, &AlbumModeController::ModeChanged);
   QObject::connect(collection_view->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex &current) {
     // Restoring collection focus after a reload is not navigation away from a playing album snapshot.
@@ -198,15 +204,16 @@ void AlbumModeController::CancelCover() {
 
 void AlbumModeController::UpdateCover(const SongList &songs) {
 
-  if (songs.isEmpty()) {
+  if (songs.isEmpty() || !collection_model_) {
     CancelCover();
     has_cover_song_ = false;
     container_->view()->SetAlbumBackground(QImage());
     return;
   }
+  const auto &types = collection_model_->cover_types();
   Song song = songs.first();
   for (const Song &candidate : songs) {
-    if (!candidate.art_unset() && (candidate.art_embedded() || candidate.art_manual().isValid() || candidate.art_automatic().isValid())) {
+    if (AlbumCoverLoaderOptions::HasCoverReference(candidate, types)) {
       song = candidate;
       break;
     }
@@ -219,7 +226,7 @@ void AlbumModeController::UpdateCover(const SongList &songs) {
   container_->view()->SetAlbumBackground(QImage());
   if (!cover_loader_) return;
   AlbumCoverLoaderOptions options(AlbumCoverLoaderOptions::Option::OriginalImage);
-  options.types = AlbumCoverLoaderOptions::LoadTypes();
+  options.types = types;
   options.default_cover.clear();
   cover_request_id_ = cover_loader_->LoadImageAsync(options, song);
 

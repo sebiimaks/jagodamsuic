@@ -22,6 +22,7 @@
 #include <QSettings>
 
 #include "core/settings.h"
+#include "core/song.h"
 #include "constants/coverssettings.h"
 
 using namespace Qt::Literals::StringLiterals;
@@ -58,4 +59,27 @@ AlbumCoverLoaderOptions::Types AlbumCoverLoaderOptions::LoadTypes() {
   s.endGroup();
 
   return cover_types;
+}
+
+bool AlbumCoverLoaderOptions::HasCoverReference(const Song &song, const Types &types) {
+
+  // Match the loader's order without opening any files on the GUI thread.
+  for (const Type type : types) {
+    switch (type) {
+      case Type::Unset:
+        if (song.art_unset()) return false;
+        break;
+      case Type::Embedded:
+        if (song.art_embedded() && song.url().isValid() && song.url().isLocalFile()) return true;
+        break;
+      case Type::Manual:
+        if (song.art_manual().isValid()) return true;
+        break;
+      case Type::Automatic:
+        if (song.art_automatic().isValid()) return true;
+        break;
+    }
+  }
+  return false;
+
 }

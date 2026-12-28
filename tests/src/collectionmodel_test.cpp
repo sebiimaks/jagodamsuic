@@ -2474,6 +2474,142 @@ TEST_F(CollectionModelTest, SameReleaseUsesArtworkFromTheSelectedCollection) {
 
 }
 
+TEST_F(CollectionModelTest, SeparateEditionsDoNotShareAThumbnailRequest) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  model_->SetIconDiskCacheDirectory(temp_dir_.filePath(u"pixmapcache"_s));
+  collection_filter_ = model_->filter();
+  using GroupBy = CollectionModel::GroupBy;
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(GroupBy::OriginalYear, GroupBy::YearAlbum), true));
+
+  const QList<QColor> colors = {Qt::red, Qt::blue, Qt::green, Qt::yellow};
+  SongList songs;
+  for (int id = 1; id <= colors.size(); ++id) {
+    Song song = MakeSongWithId(id, u"Artist"_s, u"Reissue"_s);
+    song.set_year(id == 2 ? 2002 : 2001);
+    song.set_originalyear(id == 3 ? 1988 : 1987);
+    song.set_grouping(id == 4 ? u"Deluxe"_s : u"Standard"_s);
+    const QString path = temp_dir_.filePath(QString::number(id) + u".png"_s);
+    QImage image(40, 40, QImage::Format_RGB32);
+    image.fill(colors.at(id - 1));
+    ASSERT_TRUE(image.save(path));
+    song.set_art_manual(QUrl::fromLocalFile(path));
+    songs << song;
+  }
+  model_->AddReAddOrUpdate(songs);
+  Drain();
+  ASSERT_EQ(colors.size(), model_->container_nodes(1).size());
+  QSignalSpy changed(&*model_, &CollectionModel::dataChanged);
+  for (const Song &song : std::as_const(songs)) {
+    model_->IndexOfSong(song.id()).parent().data(Qt::DecorationRole);
+  }
+  QElapsedTimer timer;
+  timer.start();
+  while (changed.count() < colors.size() && timer.elapsed() < 5000) changed.wait(100);
+  for (const Song &song : std::as_const(songs)) {
+    const QImage image = model_->IndexOfSong(song.id()).parent().data(Qt::DecorationRole).value<QPixmap>().toImage();
+    ASSERT_FALSE(image.isNull());
+    EXPECT_EQ(colors.at(song.id() - 1), image.pixelColor(image.width() / 2, image.height() / 2));
+  }
+
+}
+
+TEST_F(CollectionModelTest, ReloadFindsArtworkInALaterDatabaseBatch) {
+
+  UseDatabaseFile();
+  backend_->AddDirectory(temp_dir_.path());
+  const QString path = temp_dir_.filePath(u"cover.png"_s);
+  QImage image(40, 40, QImage::Format_RGB32);
+  image.fill(Qt::green);
+  ASSERT_TRUE(image.save(path));
+  SongList songs;
+  for (int i = 0; i < 401; ++i) {
+    Song song = MakeSongForDirectory(u"Title"_s, u"Artist"_s, u"Batch"_s, QString::number(i));
+    song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(QString::number(i) + u".flac"_s)));
+    song.set_track(i + 1);
+    songs << song;
+  }
+  songs.last().set_art_manual(QUrl::fromLocalFile(path));
+  backend_->AddOrUpdateSongs(songs);
+
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  model_->SetIconDiskCacheDirectory(temp_dir_.filePath(u"pixmapcache"_s));
+  collection_filter_ = model_->filter();
+  // Simulate a visible row requesting its thumbnail during the first batch.
+  QPersistentModelIndex album;
+  const auto connection = QObject::connect(&*model_, &CollectionModel::rowsInserted, &*model_, [&album](const QModelIndex &parent, int, int) {
+    if (album.isValid() || !parent.isValid() || parent.data(CollectionModel::Role_ContainerType).value<CollectionModel::GroupBy>() != CollectionModel::GroupBy::AlbumDisc) return;
+    album = parent;
+    album.data(Qt::DecorationRole);
+  });
+  QSignalSpy resets(&*model_, &CollectionModel::modelReset);
+  model_->Init();
+  ASSERT_TRUE(WaitForResets(&resets, 2));
+  Drain();
+  QObject::disconnect(connection);
+  ASSERT_TRUE(album.isValid());
+  ASSERT_EQ(401, model_->rowCount(album));
+  QSignalSpy changed(&*model_, &CollectionModel::dataChanged);
+  album.data(Qt::DecorationRole);
+  ASSERT_TRUE(changed.wait(5000));
+  const QImage thumbnail = album.data(Qt::DecorationRole).value<QPixmap>().toImage();
+  ASSERT_FALSE(thumbnail.isNull());
+  EXPECT_EQ(QColor(Qt::green), thumbnail.pixelColor(thumbnail.width() / 2, thumbnail.height() / 2));
+
+}
+
+TEST_F(CollectionModelTest, CombinedAlbumUsesAnEnabledCoverFromAnotherDisc) {
+
+  ASSERT_TRUE(temp_dir_.isValid());
+  const QString key = QLatin1String(CoversSettings::kSettingsGroup) + u'/' + QLatin1String(CoversSettings::kTypes);
+  const auto reset_types = qScopeGuard([key]() { Settings().remove(key); });
+  Settings().setValue(key, QStringList{u"art_manual"_s});
+  QPixmapCache::clear();
+  model_ = make_unique<CollectionModel>(backend_, make_shared<AlbumCoverLoader>(SharedPtr<TaggerClient>()));
+  model_->SetIconDiskCacheDirectory(temp_dir_.filePath(u"pixmapcache"_s));
+  collection_filter_ = model_->filter();
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(CollectionModel::GroupBy::Album)));
+  const QString path = temp_dir_.filePath(u"cover.png"_s);
+  QImage image(40, 40, QImage::Format_RGB32);
+  image.fill(Qt::red);
+  ASSERT_TRUE(image.save(path));
+  Song second = MakeSongWithId(2, u"Artist"_s, u"Combined"_s);
+  second.set_disc(2);
+  second.set_art_embedded(true);
+  Song first = MakeSongWithId(1, second.artist(), second.album());
+  first.set_disc(1);
+  first.set_art_manual(QUrl::fromLocalFile(path));
+
+  // An earlier batch can already have cached the placeholder for disc two.
+  model_->AddReAddOrUpdate({second});
+  Drain();
+  const QModelIndex album = model_->IndexOfSong(2).parent();
+  ASSERT_TRUE(album.isValid());
+  QSignalSpy changed(&*model_, &CollectionModel::dataChanged);
+  album.data(Qt::DecorationRole);
+  ASSERT_TRUE(changed.wait(5000));
+  model_->AddReAddOrUpdate({first});
+  Drain();
+  ASSERT_EQ(album, model_->IndexOfSong(1).parent());
+  const auto current_key = [&]() { return model_->IndexToItem(album)->album_icon_cache_key; };
+  ASSERT_EQ(CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, first), current_key());
+  changed.clear();
+  album.data(Qt::DecorationRole);
+  ASSERT_TRUE(changed.wait(5000));
+  const QImage thumbnail = album.data(Qt::DecorationRole).value<QPixmap>().toImage();
+  ASSERT_FALSE(thumbnail.isNull());
+  EXPECT_EQ(QColor(Qt::red), thumbnail.pixelColor(thumbnail.width() / 2, thumbnail.height() / 2));
+
+  // A change in preferences can switch the usable disc without a metadata edit.
+  Settings().setValue(key, QStringList{u"art_embedded"_s});
+  model_->ReloadSettings();
+  EXPECT_EQ(CollectionModel::AlbumIconPixmapCacheKey(Song::Source::Collection, second), current_key());
+
+}
+
 TEST_F(CollectionModelTest, DiscsHaveTheirOwnThumbnails) {
 
   ASSERT_TRUE(temp_dir_.isValid());
