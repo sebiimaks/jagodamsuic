@@ -1900,7 +1900,9 @@ TEST_F(PlaylistManagerTest, RecoveryKeepsNewerPlaybackAndDynamicHistory) {
     }
     EXPECT_EQ(action == Action::Dynamic, playlist->is_dynamic());
     EXPECT_EQ(last, playlist->last_played_row());
-    if (played) EXPECT_EQ(last, playlist->current_row());
+    if (played) {
+      EXPECT_EQ(last, playlist->current_row());
+    }
     playlist->SavePending();
     QCoreApplication::processEvents();
     EXPECT_EQ(expected, SavedTitles(id));
