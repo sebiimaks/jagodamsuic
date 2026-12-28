@@ -23,6 +23,7 @@
 #include "gmock_include.h"
 
 #include <atomic>
+#include <limits>
 #include <string>
 #include <functional>
 
@@ -90,9 +91,11 @@
 #  include <taglib/dsdifffile.h>
 #endif
 
+#include "core/filewriteguard.h"
 #include "core/logging.h"
 #include "core/song.h"
 #include "tagger/taggerclient.h"
+#include "tagger/taggerfilestream.h"
 #include "tagger/taggertaglib.h"
 
 #include "test_utils.h"
@@ -129,6 +132,10 @@ class TaggerTest : public ::testing::Test {
   }
 
   static void SetUpTestCase() {
+#ifdef HAVE_GIO
+    // The GVFS fixtures use local paths. Avoid starting the desktop's GVFS daemon.
+    qputenv("GIO_USE_VFS", "local");
+#endif
     // Return something from uninteresting mock functions.
     testing::DefaultValue<TagLib::String>::Set("foobarbaz");
   }
@@ -2675,6 +2682,36 @@ TEST_F(TaggerTest, TestFLACAudioFileVariousArtistsIsCompilation) {
 
 }
 
+TEST_F(TaggerTest, StatisticsWriteRejectsUnsupportedFormatWithoutRewritingTags) {
+
+  // A ProTracker module with one empty pattern. TagLib can save the title
+  // and instrument names, but the format has no play count or rating.
+  QByteArray data(1084 + 1024, '\0');
+  data.replace(0, 5, "Title");
+  data[10] = 'X';  // A rewrite would clear this byte after the title terminator.
+  data[950] = 1;
+  data.replace(1080, 4, "M.K.");
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  QFile file(temp_dir.filePath(u"test.mod"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_EQ(data.size(), file.write(data));
+  file.close();
+
+  Song song = ReadSongFromFile(file.fileName());
+  ASSERT_EQ(Song::FileType::MOD, song.filetype());
+  song.set_filetype(Song::FileType::FLAC);  // The collection entry may be stale.
+  song.set_playcount(7);
+  song.set_rating(0.8F);
+  SaveTagsOptions options;
+  options.setFlag(SaveTagsOption::Playcount);
+  options.setFlag(SaveTagsOption::Rating);
+  EXPECT_EQ(TaggerResult::ErrorCode::Unsupported, tagger_client_->WriteFileBlocking(file.fileName(), song, options).error_code);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  EXPECT_EQ(data, file.readAll());
+
+}
+
 TEST_F(TaggerTest, TestFLACAudioFilePlaycount) {
 
   TemporaryResource r(u":/audio/strawberry.flac"_s);
@@ -4423,6 +4460,84 @@ TEST(TaggerGMETest, VGMNonASCIIStrings) {
 }
 
 #ifdef Q_OS_UNIX
+TEST_F(TaggerTest, GVFSWritesFollowLinksAndKeepTheOriginalExtension) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(QDir(dir.path()).mkpath(u"gvfs/files"_s));
+  const QString target = dir.filePath(u"gvfs/files/1"_s);
+  const QString remote_link = dir.filePath(u"gvfs/song.mp3"_s);
+  const QString local_link = dir.filePath(u"local.mp3"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, target));
+  ASSERT_TRUE(QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+  ASSERT_TRUE(QFile::link(u"files/1"_s, remote_link));
+  ASSERT_TRUE(QFile::link(target, local_link));
+
+  for (const QString &link : {remote_link, local_link}) {
+    SCOPED_TRACE(link.toStdString());
+    // Even the local alias requires staging because its target is on GVFS.
+    ASSERT_TRUE(FileWriteGuard(link).active());
+    Song song;
+    song.set_title(QFileInfo(link).fileName());
+    ASSERT_TRUE(WriteSongToFile(song, link).success());
+    EXPECT_TRUE(QFileInfo(link).isSymbolicLink());
+    EXPECT_EQ(song.title(), ReadSongFromFile(remote_link).title());
+    EXPECT_EQ(song.title(), ReadSongFromFile(local_link).title());
+  }
+
+}
+
+TEST_F(TaggerTest, GVFSCommitRejectsChangedTargets) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_TRUE(QDir(dir.path()).mkdir(u"gvfs"_s));
+  const QString original = dir.filePath(u"gvfs/original"_s);
+  const QString other = dir.filePath(u"gvfs/other"_s);
+  const QString link = dir.filePath(u"gvfs/song.mp3"_s);
+  const auto write = [](const QString &filename, const QByteArray &data) {
+    QFile file(filename);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+  };
+  const auto read = [](const QString &filename) {
+    QFile file(filename);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  ASSERT_TRUE(write(original, "old"));
+  ASSERT_TRUE(write(other, "new"));
+  ASSERT_TRUE(QFile::link(original, link));
+
+  FileWriteGuard redirected(link);
+  ASSERT_TRUE(redirected.Init());
+  ASSERT_TRUE(write(redirected.working_filename(), "edit"));
+  ASSERT_TRUE(QFile::remove(link));
+  ASSERT_TRUE(QFile::link(other, link));
+  EXPECT_FALSE(redirected.Commit());
+  EXPECT_TRUE(QFileInfo(link).isSymbolicLink());
+  EXPECT_EQ(QByteArray("old"), read(original));
+  EXPECT_EQ(QByteArray("new"), read(other));
+
+  FileWriteGuard replaced(original);
+  ASSERT_TRUE(replaced.Init());
+  ASSERT_TRUE(QFile::remove(original));
+  ASSERT_TRUE(QFile::rename(other, original));
+  EXPECT_FALSE(replaced.Commit());
+  EXPECT_EQ(QByteArray("new"), read(original));
+
+  FileWriteGuard modified(original);
+  ASSERT_TRUE(modified.Init());
+  ASSERT_TRUE(write(original, "newer"));
+  EXPECT_FALSE(modified.Commit());
+  EXPECT_EQ(QByteArray("newer"), read(original));
+
+  FileWriteGuard removed(original);
+  ASSERT_TRUE(removed.Init());
+  ASSERT_TRUE(QFile::remove(original));
+  EXPECT_FALSE(removed.Commit());
+  EXPECT_FALSE(QFile::exists(original));
+
+}
+
 // Regression test: files on GVFS mounts are edited as a temporary copy which is renamed over the original, which only needs write permission on the directory, so a read-only file was changed, while writing it directly fails.
 TEST_F(TaggerTest, TestGVFSReadOnlyFileIsNotWritten) {
 
@@ -4531,6 +4646,35 @@ TEST_F(TaggerTest, TestFailedWriteIsReported) {
 }
 #endif
 
+TEST(TaggerFileStreamTest, RejectsInvalidRangesBeforeMovingAnyBytes) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  QFile file(dir.filePath(u"test"_s));
+  ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+  ASSERT_EQ(5, file.write("audio", 5));
+  file.close();
+
+  for (int operation = 0; operation < 3; ++operation) {
+    SCOPED_TRACE(operation);
+    TaggerFileStream stream(file.fileName(), false);
+    ASSERT_TRUE(stream.isOpen());
+    ASSERT_FALSE(stream.readOnly());
+    switch (operation) {
+      case 0: stream.insert(TagLib::ByteVector("x", 1), 2, 4); break;
+      case 1: stream.removeBlock(1, std::numeric_limits<TagLibLengthType>::max()); break;
+      case 2: stream.seek(std::numeric_limits<TagLibOffsetType>::max(), TagLib::IOStream::End); break;
+    }
+    EXPECT_TRUE(stream.has_error());
+    stream.truncate(0);
+    EXPECT_FALSE(stream.Close());
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(QByteArray("audio"), file.readAll());
+    file.close();
+  }
+
+}
+
 TEST_F(TaggerTest, CombinedStatisticsWriteKeepsExternalTagChanges) {
 
   SaveTagsOptions options;
@@ -4566,6 +4710,8 @@ TEST_F(TaggerTest, CombinedStatisticsWriteKeepsExternalTagChanges) {
     const Song updated = ReadSongFromFile(r.fileName());
     EXPECT_EQ(18U, updated.playcount());
     EXPECT_EQ(0.8F, updated.rating());
+    ASSERT_TRUE(tagger_client_->SaveSongRatingBlocking(r.fileName(), 0.0005F).success());
+    ASSERT_GT(ReadSongFromFile(r.fileName()).rating(), 0.0F);
     stale.set_rating(0.0F);
     ASSERT_TRUE(tagger_client_->WriteFileBlocking(r.fileName(), stale, options).success());
     EXPECT_LE(ReadSongFromFile(r.fileName()).rating(), 0.0F);

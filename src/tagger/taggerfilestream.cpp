@@ -39,6 +39,13 @@ namespace {
 // The size of the blocks the data after an inserted or removed block is moved in.
 constexpr qint64 kBufferSize = 65536;
 
+// Check the whole range before the first write. A corrupt tag size must
+// not cause removeBlock to truncate the remaining audio.
+bool ValidRange(const qint64 file_size, const TagLibUOffsetType start, const TagLibLengthType length) {
+  return file_size >= 0 && static_cast<quint64>(start) <= static_cast<quint64>(file_size)
+      && static_cast<quint64>(length) <= static_cast<quint64>(file_size) - static_cast<quint64>(start);
+}
+
 }  // namespace
 
 TaggerFileStream::TaggerFileStream(const QString &filename, const bool open_read_only)
@@ -133,6 +140,13 @@ void TaggerFileStream::insert(const TagLib::ByteVector &data, const TagLibUOffse
 
   if (!CanWrite()) return;
 
+  const qint64 file_length = file_.size();
+  if (!ValidRange(file_length, start, replace) ||
+      file_length - static_cast<qint64>(replace) > std::numeric_limits<qint64>::max() - static_cast<qint64>(data.size())) {
+    SetError(u"Invalid file range for insertion"_s);
+    return;
+  }
+
   const qint64 insert_start = static_cast<qint64>(start);
   const qint64 replace_length = static_cast<qint64>(replace);
   const qint64 data_length = static_cast<qint64>(data.size());
@@ -148,7 +162,7 @@ void TaggerFileStream::insert(const TagLib::ByteVector &data, const TagLibUOffse
     // The data after the replaced block is moved towards the end of the file, starting with the last block, so no data is overwritten before it's moved.
     const qint64 grow_length = data_length - replace_length;
     const qint64 tail_start = insert_start + replace_length;
-    qint64 position = file_.size();
+    qint64 position = file_length;
     TagLib::ByteVector buffer;
     while (position > tail_start) {
       const qint64 block_length = std::min(kBufferSize, position - tail_start);
@@ -169,6 +183,10 @@ void TaggerFileStream::removeBlock(const TagLibUOffsetType start, const TagLibLe
 
   // The data after the removed block is moved towards the start of the file, starting with the first block.
   const qint64 file_length = file_.size();
+  if (!ValidRange(file_length, start, length)) {
+    SetError(u"Invalid file range for removal"_s);
+    return;
+  }
   qint64 read_position = static_cast<qint64>(start) + static_cast<qint64>(length);
   qint64 write_position = static_cast<qint64>(start);
   TagLib::ByteVector buffer;
@@ -201,20 +219,24 @@ void TaggerFileStream::seek(const TagLibOffsetType offset, const TagLib::IOStrea
 
   if (!file_.isOpen()) return;
 
-  qint64 file_position = 0;
+  qint64 base = 0;
   switch (position) {
     case TagLib::IOStream::Beginning:
-      file_position = static_cast<qint64>(offset);
       break;
     case TagLib::IOStream::Current:
-      file_position = file_.pos() + static_cast<qint64>(offset);
+      base = file_.pos();
       break;
     case TagLib::IOStream::End:
-      file_position = file_.size() + static_cast<qint64>(offset);
+      base = file_.size();
       break;
   }
 
-  // TagLib can seek before the start of the file when reading a small file, which is ignored like with TagLib::FileStream, it's not an error writing the file.
+  if (base < 0 || offset > std::numeric_limits<TagLibOffsetType>::max() - base) {
+    SetError(u"Invalid file offset"_s);
+    return;
+  }
+  const qint64 file_position = base + static_cast<qint64>(offset);
+  // TagLib probes before the start of small files while reading headers.
   if (file_position < 0) return;
 
   SeekTo(file_position);

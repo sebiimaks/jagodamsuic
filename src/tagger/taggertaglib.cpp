@@ -302,7 +302,9 @@ QString NumberWithTotal(const int number, const QString &previous_value) {
 }
 
 bool IsSameRating(const float rating1, const float rating2) {
-  return (rating1 <= 0.0F && rating2 <= 0.0F) || std::abs(rating1 - rating2) < 0.001F;
+  // An explicit clear also removes tiny positive ratings from other editors.
+  if (rating1 <= 0.0F || rating2 <= 0.0F) return rating1 <= 0.0F && rating2 <= 0.0F;
+  return std::abs(rating1 - rating2) < 0.001F;
 }
 
 // Returns whether the comments frame has data of iTunes, like the gapless and normalization info, which is not a comment.
@@ -1461,6 +1463,10 @@ TaggerResult TaggerTagLib::WriteFile(const QString &filename, const Song &song, 
     // As in SaveSongRating, a negative rating is unset. Zero explicitly clears the rating.
     save_rating = save_rating && song.rating() >= 0.0F && !IsSameRating(file_song.rating(), song.rating());
     if (!save_playcount && !save_rating) return TaggerResult::ErrorCode::Success;
+
+    // Play counts and ratings use the same set of formats. Saving other
+    // formats would rewrite their tags without storing either value.
+    if (!file_song.rating_supported()) return TaggerResult::ErrorCode::Unsupported;
   }
 
   QStringList save_tags_options_list;
