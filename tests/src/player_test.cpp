@@ -625,6 +625,69 @@ TEST_F(PlayerTest, DeferredFailureDoesNotSkipAnotherOccurrenceOfTheSameUrl) {
 
 }
 
+TEST_F(PlayerTest, RetryingExpiredStreamSupersedesDeferredFailure) {
+
+  const auto engine = PlayTrackFollowedBySameTrack();
+  ASSERT_FALSE(HasFatalFailure());
+  engine->Pause();
+  EngineStateChanged(EngineBase::State::Paused);
+  UnPauseWithExpiredStreamUrl();
+  LoadFailed(QUrl(u"test:same"_s));
+  // Retry the paused track before the queued error handler advances.
+  player_->PlayPause();
+  QCoreApplication::processEvents();
+  ASSERT_EQ(0, playlist_manager_->active()->current_row());
+  LoadSucceeded(QUrl(u"test:same"_s), QUrl(u"https://example.com/retry"_s));
+  EXPECT_EQ(QUrl(u"https://example.com/retry"_s), engine->played_urls.last());
+  EXPECT_EQ(engine->position_nanosec(), engine->played_offset_nanosec);
+
+}
+
+TEST_F(PlayerTest, LongPauseInvalidatesPreloadedStream) {
+
+  const auto engine = PlayTrackFollowedBySameTrack();
+  ASSERT_FALSE(HasFatalFailure());
+  const QUrl url(u"test:same"_s);
+  TrackAboutToEnd();
+  LoadSucceeded(url, QUrl(u"https://example.com/old"_s));
+  ASSERT_EQ(1, engine->preloaded_urls.size());
+  engine->Pause();
+  EngineStateChanged(EngineBase::State::Paused);
+  UnPauseWithExpiredStreamUrl();
+  LoadSucceeded(url, QUrl(u"https://example.com/resumed"_s));
+
+  url_handler_.started_urls.clear();
+  TrackAboutToEnd();
+  EXPECT_EQ(QList<QUrl>{url}, url_handler_.started_urls);
+  EXPECT_EQ(1, engine->preloaded_urls.size());
+  TrackEnded();
+  LoadSucceeded(url, QUrl(u"https://example.com/fresh"_s));
+  EXPECT_EQ(QUrl(u"https://example.com/fresh"_s), engine->played_urls.last());
+
+}
+
+TEST_F(PlayerTest, PreviousPipelineErrorDoesNotCancelLoadingTrack) {
+
+  for (const bool fatal : {false, true}) {
+    SCOPED_TRACE(fatal);
+    const auto engine = PlayFirstTrackAndLoadSecondTrack();
+    ASSERT_FALSE(HasFatalFailure());
+    engine->current_state = EngineBase::State::Error;
+    EngineStateChanged(EngineBase::State::Error);
+    if (fatal) {
+      ASSERT_TRUE(QMetaObject::invokeMethod(&*player_, "FatalError", Qt::DirectConnection));
+    }
+    else {
+      ASSERT_TRUE(QMetaObject::invokeMethod(&*player_, "InvalidSongRequested", Qt::DirectConnection, Q_ARG(QUrl, engine->played_urls.last())));
+    }
+    ASSERT_EQ(1, playlist_manager_->active()->current_row());
+    SecondTrackLoaded();
+    EXPECT_EQ(QUrl(u"https://example.com/second"_s), engine->played_urls.last());
+    EXPECT_EQ(kSecondTrackOffset, engine->played_offset_nanosec);
+  }
+
+}
+
 // The URL is only loaded once when playing is continued while it's loading for the next track, but it's for the current track then.
 TEST_F(PlayerTest, UnPauseWhileNextTrackWithSameUrlIsLoading) {
 
@@ -976,6 +1039,53 @@ TEST_F(PlayerTest, PlayRequestDoesNotResumePaused) {
 
   EXPECT_EQ(QList<QUrl>() << QUrl(u"test:first"_s), url_handler_.started_urls);
   EXPECT_FALSE(PlaysPaused());
+
+}
+
+TEST_F(PlayerTest, StartupStopCancelsSavedPlayback) {
+
+  const auto cleanup = qScopeGuard([]() { RemoveResumeSettings(); });
+  UseTestEngine();
+  url_handler_.load_asynchronously = true;
+  SavePlaybackStatus(playlist_manager_->current_id());
+  player_->Play();
+  player_->Stop();
+  player_->PlaylistsLoaded();
+  EXPECT_TRUE(url_handler_.started_urls.isEmpty());
+  Settings s;
+  s.beginGroup("Player");
+  EXPECT_EQ(-1, s.value("playback_playlist").toInt());
+
+}
+
+TEST_F(PlayerTest, StartupPauseRestoresSilentlyAtSavedPosition) {
+
+  const auto cleanup = qScopeGuard([]() { RemoveResumeSettings(); });
+  const auto engine = UseTestEngine();
+  url_handler_.load_asynchronously = true;
+  SavePlaybackStatus(playlist_manager_->current_id(), EngineBase::State::Playing, kResumedPositionSec);
+  player_->Pause();
+  player_->PlaylistsLoaded();
+  ASSERT_EQ(QUrl(u"test:first"_s), CurrentTrackLoadingUrl());
+  LoadSucceeded(CurrentTrackLoadingUrl(), QUrl(u"https://example.com/resume"_s));
+  EXPECT_TRUE(engine->played_paused);
+  EXPECT_EQ(kResumedPositionSec * kNsecPerSec, engine->played_offset_nanosec);
+
+}
+
+TEST_F(PlayerTest, LatestStartupRequestCanResumeAfterStop) {
+
+  const auto cleanup = qScopeGuard([]() { RemoveResumeSettings(); });
+  const auto engine = UseTestEngine();
+  url_handler_.load_asynchronously = true;
+  SavePlaybackStatus(playlist_manager_->current_id(), EngineBase::State::Paused, kResumedPositionSec);
+  player_->Stop();
+  player_->Play();
+  player_->PlaylistsLoaded();
+  ASSERT_EQ(QUrl(u"test:first"_s), CurrentTrackLoadingUrl());
+  LoadSucceeded(CurrentTrackLoadingUrl(), QUrl(u"https://example.com/resume"_s));
+  EXPECT_FALSE(engine->played_paused);
+  EXPECT_EQ(kResumedPositionSec * kNsecPerSec, engine->played_offset_nanosec);
 
 }
 

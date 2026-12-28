@@ -171,7 +171,8 @@ class Player : public PlayerInterface {
 
   bool playlists_loaded_;
   bool skip_resume_playback_;
-  bool play_requested_;
+  enum class StartupRequest { Unspecified, Play, Pause, Stop };
+  StartupRequest startup_request_ = StartupRequest::Unspecified;
 
   PlaylistItemPtr current_item_;
   PlaylistItemPtr preloaded_item_;
