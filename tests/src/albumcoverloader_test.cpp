@@ -42,6 +42,7 @@
 #include "includes/shared_ptr.h"
 #include "covermanager/albumcoverloader.h"
 #include "covermanager/albumcoverloaderoptions.h"
+#include "covermanager/currentalbumcoverloader.h"
 
 using namespace Qt::Literals::StringLiterals;
 using std::make_shared;
@@ -72,6 +73,56 @@ void ProcessEventsFor(const int msec) {
   while (timer.elapsed() < msec) {
     QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
   }
+}
+
+TEST(AlbumCoverLoaderTest, PlayingCoverFollowsOnlyTheMatchingCollectionEntry) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString filename = dir.filePath(u"cover.png"_s);
+  QImage cover = Image();
+  ASSERT_TRUE(cover.save(filename));
+  Song playing(Song::Source::Collection);
+  playing.Init(u"Playing title"_s, u"Artist"_s, u"Album"_s, 123);
+  playing.set_id(13);
+  playing.set_directory_id(1);
+  playing.set_url(QUrl::fromLocalFile(dir.filePath(u"track.flac"_s)));
+  playing.set_art_manual(QUrl::fromLocalFile(filename));
+  const auto loader = make_shared<AlbumCoverLoader>(nullptr);
+  CurrentAlbumCoverLoader current(loader);
+  QList<AlbumCoverLoaderResult> results;
+  QObject::connect(&current, &CurrentAlbumCoverLoader::AlbumCoverLoaded, &current, [&results](const Song&, const AlbumCoverLoaderResult &result) {
+    results << result;
+  });
+  current.LoadAlbumCover(playing);
+  ASSERT_TRUE(WaitFor([&results]() { return !results.isEmpty(); }));
+  ASSERT_EQ(QColor(Qt::red), results.last().album_cover.image.pixelColor(0, 0));
+
+  cover.fill(Qt::blue);
+  ASSERT_TRUE(cover.save(filename));
+  Song other = playing;
+  other.set_directory_id(2);
+  current.RefreshCollectionCover({other}, true);
+  other = playing;
+  other.set_url(QUrl::fromLocalFile(dir.filePath(u"other.flac"_s)));
+  current.RefreshCollectionCover({other}, true);
+  current.RefreshCollectionCover({playing}, false);
+  QCoreApplication::processEvents();
+  ASSERT_EQ(1, results.size());
+
+  Song edited = playing;
+  edited.set_title(u"Database title"_s);
+  current.RefreshCollectionCover({other, edited}, true);
+  ASSERT_TRUE(WaitFor([&results]() { return results.size() == 2; }));
+  EXPECT_EQ(QColor(Qt::blue), results.last().album_cover.image.pixelColor(0, 0));
+  EXPECT_EQ(playing.title(), current.last_song().title());
+
+  edited.clear_art_manual();
+  edited.set_art_unset(true);
+  current.RefreshCollectionCover({edited}, false);
+  ASSERT_TRUE(WaitFor([&results]() { return results.size() == 3; }));
+  EXPECT_EQ(AlbumCoverLoaderResult::Type::Unset, results.last().type);
+
 }
 
 TEST(AlbumCoverLoaderTest, LoadsImage) {

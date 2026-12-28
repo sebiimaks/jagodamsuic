@@ -11,6 +11,7 @@
 #include <QItemSelectionModel>
 #include <QScopedValueRollback>
 
+#include "collection/collectionbackend.h"
 #include "collection/collectionfilter.h"
 #include "collection/collectionitem.h"
 #include "collection/collectionmodel.h"
@@ -63,6 +64,17 @@ AlbumModeController::AlbumModeController(CollectionModel *collection_model,
     container_->view()->SetAlbumBackground(QImage());
     QScopedValueRollback<bool> refreshing(refreshing_, true);
     manager_->ShowAlbum(SongList(), tr("Select an album"));
+  });
+  QObject::connect(&*collection_model->backend(), &CollectionBackend::AlbumArtChanged, this, [this](const SongList &songs) {
+    if (!AlbumMode() || !has_cover_song_) return;
+    // A replacement can keep the same image URL or embedded flag and mtime.
+    // Invalidate even an in-flight load before waiting for the model to update.
+    for (const Song &song : songs) {
+      if (song.id() != cover_song_.id() || song.directory_id() != cover_song_.directory_id() || song != cover_song_) continue;
+      UpdateCover(SongList());
+      ScheduleRefresh();
+      break;
+    }
   });
   // Reloading and scanning populate the source in batches; a preview must converge to the complete album.
   for (QAbstractItemModel *model : {static_cast<QAbstractItemModel*>(collection_model), static_cast<QAbstractItemModel*>(collection_model->filter())}) {
@@ -199,7 +211,8 @@ void AlbumModeController::UpdateCover(const SongList &songs) {
       break;
     }
   }
-  if (has_cover_song_ && cover_song_.id() == song.id() && cover_song_.url() == song.url() && cover_song_.mtime() == song.mtime() && cover_song_.IsArtEqual(song)) return;
+  if (has_cover_song_ && cover_song_.id() == song.id() && cover_song_.directory_id() == song.directory_id() && cover_song_ == song &&
+      cover_song_.mtime() == song.mtime() && cover_song_.IsArtEqual(song)) return;
   CancelCover();
   cover_song_ = song;
   has_cover_song_ = true;

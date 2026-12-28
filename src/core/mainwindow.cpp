@@ -808,6 +808,12 @@ MainWindow::MainWindow(Application *app,
   QObject::connect(&*app_->player(), &Player::Stopped, &*app_->collection(), &CollectionManager::Stopped);
 
   QObject::connect(&*app_->playlist_manager(), &PlaylistManager::CurrentSongChanged, &*app_->current_albumcover_loader(), &CurrentAlbumCoverLoader::LoadAlbumCover);
+  QObject::connect(&*app_->collection_backend(), &CollectionBackend::AlbumArtChanged, this, [this](const SongList &songs) {
+    if (song_playing_.is_local_collection_song()) app_->current_albumcover_loader()->RefreshCollectionCover(songs, true);
+  });
+  QObject::connect(&*app_->collection_backend(), &CollectionBackend::SongsChanged, this, [this](const SongList &songs) {
+    if (song_playing_.is_local_collection_song()) app_->current_albumcover_loader()->RefreshCollectionCover(songs, false);
+  });
   QObject::connect(&*app_->current_albumcover_loader(), &CurrentAlbumCoverLoader::AlbumCoverLoaded, this, &MainWindow::AlbumCoverLoaded);
 
 #ifdef _MSC_VER

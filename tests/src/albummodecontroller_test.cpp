@@ -143,6 +143,7 @@ class AlbumModeControllerTest : public ::testing::Test {
   void EnterAlbum() { container_->SetViewMode(PlaylistContainer::ViewMode::Album); }
   void RefreshNow() { controller_->Refresh(); }
   quint64 CoverRequest() const { return controller_->cover_request_id_; }
+  int CoverSongId() const { return controller_->has_cover_song_ ? controller_->cover_song_.id() : -1; }
   void SendCover(const quint64 id, const QColor &color) {
     QImage image(32, 32, QImage::Format_RGB32);
     image.fill(color);
@@ -245,6 +246,83 @@ TEST_F(AlbumModeControllerTest, LateCoverCompletionCannotReplaceAnotherAlbumOrRe
   EXPECT_EQ(0, CoverRequest());
   EXPECT_EQ(PlaylistContainer::ViewMode::Playlists, container_->view_mode());
   EXPECT_EQ(regular_id_, manager_->current_id());
+}
+
+TEST_F(AlbumModeControllerTest, ReplacingSelectedCoverAtSamePathCancelsOldLoadAndLeavesPlaybackAlone) {
+  Song selected = MakeSong(3, u"B"_s, 1);
+  selected.set_art_manual(QUrl::fromLocalFile(temp_.filePath(u"cover.jpg"_s)));
+  model_->AddReAddOrUpdate({selected});
+  ASSERT_TRUE(WaitFor([this, &selected]() { return model_->AlbumSongs(model_->IndexOfSong(3)).value(0).IsArtEqual(selected); }));
+
+  Select(1);
+  EnterAlbum();
+  manager_->SetActiveToCurrent();
+  const int playing = manager_->active_id();
+  Select(3);
+  const quint64 first = CoverRequest();
+  ASSERT_NE(0, first);
+
+  Q_EMIT backend_->AlbumArtChanged({MakeSong(1, u"A"_s, 1)});
+  RefreshNow();
+  EXPECT_EQ(first, CoverRequest());
+  Q_EMIT backend_->AlbumArtChanged({selected});
+  EXPECT_EQ(0, CoverRequest());
+  RefreshNow();
+  const quint64 second = CoverRequest();
+  ASSERT_NE(0, second);
+  ASSERT_NE(first, second);
+  SendCover(first, Qt::red);
+  EXPECT_EQ(second, CoverRequest());
+  SendCover(second, Qt::blue);
+  EXPECT_EQ(0, CoverRequest());
+  EXPECT_EQ(playing, manager_->active_id());
+  EXPECT_EQ(QList<int>({3}), SongIds(manager_->current()));
+
+  container_->SetViewMode(PlaylistContainer::ViewMode::Playlists);
+  Q_EMIT backend_->AlbumArtChanged({selected});
+  RefreshNow();
+  EXPECT_EQ(0, CoverRequest());
+  EXPECT_EQ(regular_id_, manager_->current_id());
+}
+
+TEST_F(AlbumModeControllerTest, ReloadsTheTrackProvidingThePlayingSnapshotCover) {
+  Song second = MakeSong(2, u"A"_s, 2);
+  second.set_art_embedded(true);
+  model_->AddReAddOrUpdate({second});
+  ASSERT_TRUE(WaitFor([this]() { return model_->AlbumSongs(model_->IndexOfSong(2)).value(1).art_embedded(); }));
+  Select(1);
+  EnterAlbum();
+  manager_->SetActiveToCurrent();
+  const int playing = manager_->active_id();
+  Select(3);
+  manager_->SetCurrentPlaylist(playing);
+  ASSERT_EQ(2, CoverSongId());
+  const quint64 first = CoverRequest();
+  ASSERT_NE(0, first);
+  SendCover(first, Qt::red);
+
+  // The first track has no art and the tree selection is still on album B.
+  Q_EMIT backend_->AlbumArtChanged({MakeSong(3, u"B"_s, 1)});
+  RefreshNow();
+  EXPECT_EQ(0, CoverRequest());
+  Q_EMIT backend_->AlbumArtChanged({second});
+  RefreshNow();
+  ASSERT_NE(0, CoverRequest());
+  EXPECT_NE(first, CoverRequest());
+  EXPECT_EQ(2, CoverSongId());
+  EXPECT_EQ(playing, manager_->current_id());
+  EXPECT_EQ(playing, manager_->active_id());
+
+  // Removing this cover must drop the image from the snapshot too.
+  const quint64 pending = CoverRequest();
+  second.set_art_embedded(false);
+  Q_EMIT backend_->AlbumArtChanged({second});
+  Q_EMIT backend_->SongsChanged({second});
+  ASSERT_TRUE(WaitFor([this]() { return CoverSongId() == 1; }));
+  const quint64 fallback = CoverRequest();
+  SendCover(pending, Qt::blue);
+  EXPECT_EQ(fallback, CoverRequest());
+  EXPECT_EQ(playing, manager_->current_id());
 }
 
 TEST_F(AlbumModeControllerTest, RestoringCollectionFocusKeepsTheShownPlayingSnapshot) {
