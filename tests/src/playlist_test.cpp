@@ -985,7 +985,7 @@ TEST_F(PlaylistTest, UndoRemoveCurrent) {
 
   playlist_.undo_stack()->undo();
   EXPECT_EQ(-1, playlist_.current_row());
-  EXPECT_EQ(-1, playlist_.last_played_row());
+  EXPECT_EQ(0, playlist_.last_played_row());
 
 }
 
@@ -1004,6 +1004,48 @@ TEST_F(PlaylistTest, UndoRemoveOldCurrent) {
 
   playlist_.undo_stack()->undo();
   EXPECT_EQ(-1, playlist_.current_row());
+  EXPECT_EQ(0, playlist_.last_played_row());
+
+}
+
+TEST_F(PlaylistTest, UndoRemovalRestoresLastPlayedEntryAcrossMultipleRanges) {
+
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 5; ++i) items << MakeMockItemP(u"Same title"_s);
+  playlist_.InsertItems(items);
+  playlist_.set_current_row(2);
+  playlist_.set_current_row(-1);
+
+  for (const bool consecutive : {true, false}) {
+    QList<int> rows = consecutive ? QList<int>{1, 2, 3} : QList<int>{0, 2, 4};
+    ASSERT_TRUE(CallRemoveRows(rows));
+    ASSERT_EQ(-1, playlist_.last_played_row());
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass > 0) playlist_.undo_stack()->redo();
+      EXPECT_EQ(-1, playlist_.last_played_row());
+      playlist_.undo_stack()->undo();
+      ASSERT_EQ(2, playlist_.last_played_row());
+      EXPECT_EQ(items.at(2), playlist_.item_at(playlist_.last_played_row()));
+      EXPECT_EQ(-1, playlist_.current_row());
+    }
+  }
+
+}
+
+TEST_F(PlaylistTest, UndoRemovalKeepsNewerPlaybackOrExplicitReset) {
+
+  playlist_.InsertItems({MakeMockItemP(u"One"_s), MakeMockItemP(u"Two"_s), MakeMockItemP(u"Three"_s)});
+  playlist_.set_current_row(1);
+  ASSERT_TRUE(playlist_.removeRow(1));
+  playlist_.set_current_row(1);  // Three now occupies the removed row.
+  playlist_.set_current_row(-1);
+  playlist_.undo_stack()->undo();
+  EXPECT_EQ(2, playlist_.last_played_row());
+
+  ASSERT_TRUE(playlist_.removeRow(2));
+  playlist_.reset_last_played();
+  playlist_.undo_stack()->undo();
+  ASSERT_EQ(3, playlist_.rowCount());
   EXPECT_EQ(-1, playlist_.last_played_row());
 
 }
@@ -1404,11 +1446,13 @@ TEST_F(PlaylistTest, RedoAutoSortedInsertKeepsLoadedItem) {
   ASSERT_EQ(u"C"_s, TitleAt(playlist_, 1));
 
   // Replace the item, like SongLoaderInserter does when the songs have finished loading.
+  const QUuid original_uuid = playlist_.item_at(1)->uuid();
   Song loaded_song = song;
   loaded_song.set_title(u"C loaded"_s);
   playlist_.UpdateItems(SongList() << loaded_song);
   ASSERT_EQ(u"C loaded"_s, TitleAt(playlist_, 1));
   const PlaylistItemPtr loaded_item = playlist_.item_at(1);
+  EXPECT_EQ(original_uuid, loaded_item->uuid());
 
   playlist_.undo_stack()->undo();
   ASSERT_EQ(2, playlist_.rowCount(QModelIndex()));

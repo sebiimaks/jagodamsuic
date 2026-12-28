@@ -701,6 +701,15 @@ int Playlist::last_played_row() const {
   return last_played_item_index_.isValid() ? last_played_item_index_.row() : -1;
 }
 
+void Playlist::reset_last_played() {
+
+  removed_last_played_item_uuid_ = QUuid();
+  if (!last_played_item_index_.isValid()) return;
+  last_played_item_index_ = QPersistentModelIndex();
+  ScheduleSaveLastPlayed();
+
+}
+
 void Playlist::ShuffleModeChanged(const PlaylistSequence::ShuffleMode shuffle_mode) {
   Q_UNUSED(shuffle_mode)
   ReshuffleIndices();
@@ -1019,6 +1028,7 @@ void Playlist::set_current_row(const int i, const AutoScroll autoscroll, const b
 
   if (current_item_index_.isValid()) {
     last_played_item_index_ = current_item_index_;
+    removed_last_played_item_uuid_ = QUuid();
     played_indexes_.append(current_item_index_);
     if (played_indexes_.count() > kMaxPlayedIndexes) {
       played_indexes_.remove(0, played_indexes_.count() - kMaxPlayedIndexes);
@@ -1596,6 +1606,17 @@ void Playlist::InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const in
     current_virtual_index_ += count;
   }
 
+  // Undo restores the last played row without restarting playback.
+  // A different entry can have the same URL, especially for CUE tracks.
+  if (!removed_last_played_item_uuid_.isNull()) {
+    for (const int row : std::as_const(new_rows)) {
+      if (items_.at(row)->uuid() != removed_last_played_item_uuid_) continue;
+      last_played_item_index_ = index(row);
+      removed_last_played_item_uuid_ = QUuid();
+      break;
+    }
+  }
+
   if (!signal_track_ids.isEmpty()) {
     Q_EMIT PlaylistItemsAdded(id_, signal_track_ids, after_track_id);
   }
@@ -1753,7 +1774,9 @@ void Playlist::UpdateItems(SongList songs) {
         }
       }
     }
-    items_by_uuid_.remove(item->uuid());
+    // Keep the entry ID used by playback and its saved position when
+    // finishing a metadata load replaces the item object.
+    new_item->set_uuid(item->uuid());
     items_by_uuid_.insert(new_item->uuid(), new_item);
     items_[i] = new_item;
     InvalidateItemRows();
@@ -2299,6 +2322,7 @@ void Playlist::ItemsLoaded() {
 
   // Restoring the playlist should not be undoable, and inserting at the top makes the rows stored in any existing undo commands invalid.
   is_loading_ = true;
+  removed_last_played_item_uuid_ = QUuid();
   InsertItemsWithoutUndo(items, 0);
   is_loading_ = false;
   undo_stack_->clear();
@@ -2477,6 +2501,10 @@ PlaylistItemPtrList Playlist::RemoveItemsWithoutUndo(const int row, const int co
   // Keep the metadata of the current item if it's removed, so the next track on the same album can still be found.
   if (current_item_index_.isValid() && current_item_index_.row() >= row && current_item_index_.row() < row + count) {
     removed_current_item_metadata_ = current_item_metadata();
+  }
+  const int last_played = last_played_row();
+  if (last_played >= row && last_played < row + count) {
+    removed_last_played_item_uuid_ = items_.at(last_played)->uuid();
   }
 
   // Remove items

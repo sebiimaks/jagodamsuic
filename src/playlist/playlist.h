@@ -205,7 +205,7 @@ class Playlist : public QAbstractListModel {
 
   int current_row() const;
   int last_played_row() const;
-  void reset_last_played() { last_played_item_index_ = QPersistentModelIndex(); }
+  void reset_last_played();
   void reset_played_indexes() { played_indexes_.clear(); }
   int next_row(const bool ignore_repeat_track = false);
   int previous_row(const bool ignore_repeat_track = false) const;
@@ -520,6 +520,8 @@ class Playlist : public QAbstractListModel {
 
   QPersistentModelIndex current_item_index_;
   QPersistentModelIndex last_played_item_index_;
+  // Undo can restore the last played entry even after playback has stopped.
+  QUuid removed_last_played_item_uuid_;
   QPersistentModelIndex stop_after_;
   bool current_is_paused_;
   int current_virtual_index_;
