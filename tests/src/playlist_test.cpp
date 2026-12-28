@@ -1005,6 +1005,84 @@ TEST_F(PlaylistTest, UndoRemoveOldCurrent) {
   playlist_.undo_stack()->undo();
   EXPECT_EQ(-1, playlist_.current_row());
   EXPECT_EQ(0, playlist_.last_played_row());
+  EXPECT_EQ(0, playlist_.next_row());
+
+}
+
+TEST_F(PlaylistTest, UndoRemoveCurrentContinuesAfterPlayingTrack) {
+
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 5; ++i) items << MakeMockItemP(u"Same title"_s);
+  playlist_.InsertItems(items);
+
+  for (QList<int> rows : {QList<int>{2}, QList<int>{1, 2, 3}, QList<int>{0, 2, 4}}) {
+    playlist_.set_current_row(2);
+    ASSERT_TRUE(CallRemoveRows(rows));
+    for (int pass = 0; pass < 2; ++pass) {
+      if (pass > 0) playlist_.undo_stack()->redo();
+      playlist_.undo_stack()->undo();
+      EXPECT_EQ(-1, playlist_.current_row());
+      EXPECT_EQ(2, playlist_.last_played_row());
+      EXPECT_EQ(1, playlist_.previous_row());
+      EXPECT_EQ(3, playlist_.next_row());
+    }
+  }
+
+  // Stopping a removed track clears the cursor even though its current row is already invalid.
+  playlist_.set_current_row(2);
+  ASSERT_TRUE(playlist_.removeRow(2));
+  playlist_.set_current_row(-1);
+  playlist_.undo_stack()->undo();
+  EXPECT_EQ(2, playlist_.last_played_row());
+  EXPECT_EQ(0, playlist_.next_row());
+
+}
+
+TEST_F(PlaylistTest, UndoRemoveCurrentRestoresShufflePosition) {
+
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 6; ++i) items << MakeMockItemP(QString::number(i), u"Artist"_s, u"Album"_s);
+  playlist_.InsertItems(items);
+
+  for (const auto mode : {PlaylistSequence::ShuffleMode::All, PlaylistSequence::ShuffleMode::InsideAlbum}) {
+    playlist_.sequence()->SetShuffleMode(mode);
+    playlist_.set_current_row(5);
+    SetVirtualOrder({3, 0, 5, 1, 4, 2}, 2);
+    ASSERT_TRUE(playlist_.removeRow(5));
+    playlist_.undo_stack()->undo();
+    EXPECT_EQ((QList<int>{3, 0, 5, 1, 4, 2}), VirtualOrder());
+    EXPECT_EQ((QList<int>{1, 4, 2}), PlayNextRows(6));
+  }
+
+}
+
+TEST_F(PlaylistTest, InsertAndUndoInGroupedShuffleKeepPlayedTracks) {
+
+  for (const auto mode : {PlaylistSequence::ShuffleMode::Albums, PlaylistSequence::ShuffleMode::Grouping}) {
+    playlist_.set_current_row(-1);
+    playlist_.Clear();
+    playlist_.sequence()->SetShuffleMode(mode);
+    const auto make_item = [this, mode](const QString &title) {
+      const QString key = title.left(1);
+      return mode == PlaylistSequence::ShuffleMode::Albums ? MakeMockItemP(title, u"Artist"_s, key) : MakeMockItemWithGroupingP(title, key);
+    };
+    PlaylistItemPtrList items;
+    for (const QString &key : {u"X"_s, u"Y"_s, u"Z"_s}) {
+      for (int i = 1; i <= 3; ++i) items << make_item(key + QString::number(i));
+    }
+    playlist_.InsertItems(items);
+
+    // Z and X1 have played, X2 is playing. Inserting Y0 before all rows must preserve the played groups.
+    playlist_.set_current_row(1);
+    SetVirtualOrder({6, 7, 8, 0, 1, 2, 3, 4, 5}, 4);
+    playlist_.InsertItems({make_item(u"Y0"_s)}, 0);
+    ASSERT_EQ((QList<int>{7, 8, 9, 1, 2}), VirtualOrder().first(5));
+    ASSERT_EQ(2, playlist_.current_row());
+    ASSERT_TRUE(playlist_.removeRow(2));
+    playlist_.undo_stack()->undo();
+    EXPECT_EQ((QList<int>{7, 8, 9, 1, 2}), VirtualOrder().first(5));
+    EXPECT_EQ((QList<int>{3, 0, 4, 5, 6}), PlayNextRows(10));
+  }
 
 }
 
