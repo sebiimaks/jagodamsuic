@@ -198,6 +198,7 @@ class Playlist : public QAbstractListModel {
   bool is_closed() const { return closed_; }
   void set_closed(const bool closed) { closed_ = closed; }
   bool has_pending_save() const;
+  bool has_pending_inserts() const { return pending_inserts_ > 0; }
   // Incremented every time saving is queued to the playlist backend.
   quint64 save_generation() const { return save_generation_; }
   void set_favorite(const bool favorite) { favorite_ = favorite; }
@@ -216,6 +217,8 @@ class Playlist : public QAbstractListModel {
   bool is_dynamic() const { return static_cast<bool>(dynamic_playlist_); }
   // True while the saved items are loaded, the playlist is not saved until they are inserted.
   bool is_restoring() const { return restoring_; }
+  // Explicitly clearing the playlist discards any items that have not been restored.
+  bool has_unrestored_items() const { return restore_failed_ || (restoring_ && !cancel_restore_); }
   int dynamic_history_length() const;
 
   QString special_type() const { return special_type_; }
@@ -340,7 +343,10 @@ class Playlist : public QAbstractListModel {
 
   // Saves the changes waiting for the save timer now, used when exiting, since the timer would fire after the playlist backend exited.
   // Changes made while restoring are saved when the playlist is restored, wait for RestoreDone() when is_restoring() is true.
+  // A failed read can cause this to start a new restore before saving.
   void SavePending();
+  // Retry edits left pending by a failed autosave once when closing or exiting.
+  void RetryFailedRestore();
 
  public Q_SLOTS:
   void set_current_row(const int i, const Playlist::AutoScroll autoscroll = Playlist::AutoScroll::Maybe, const bool is_stopping = false, const bool force_inform = false);
@@ -373,6 +379,7 @@ class Playlist : public QAbstractListModel {
 
  Q_SIGNALS:
   void PendingInsertsCancelled();
+  void PendingInsertsFinished();
   void RestoreFinished();
   // Emitted when restoring finished or was cancelled.
   void RestoreDone();
@@ -403,6 +410,7 @@ class Playlist : public QAbstractListModel {
 
  private:
   void Restore();
+  void StartRestore();
 
   void SetCurrentIsPaused(const bool paused);
   int NextVirtualIndex(int i, const bool ignore_repeat_track) const;
@@ -440,6 +448,7 @@ class Playlist : public QAbstractListModel {
   void TurnOnDynamicPlaylist(PlaylistGeneratorPtr gen);
   void ResetDynamicItemsPending();
   PlaylistGeneratorInserter *NewDynamicInserter(const int count);
+  void AddPendingInsert(QObject *inserter);
   void InsertDynamicItems(const int count);
 
   // Grays out and reloads all deleted songs in all playlists. Also, "ungreys" those songs which were once deleted but now got restored somehow.
@@ -534,6 +543,9 @@ class Playlist : public QAbstractListModel {
   // Cancel async restore if songs are already replaced
   bool restoring_;
   bool cancel_restore_;
+  bool restore_failed_;
+  // Playback may advance or finish while the saved rows are still unavailable.
+  bool last_played_changed_before_restored_;
   QHash<int, QList<CollectionSongChange>> songs_changed_while_restoring_;
 
   bool scrobbled_;
@@ -545,6 +557,7 @@ class Playlist : public QAbstractListModel {
   int dynamic_items_pending_;
   // The number of pending items which are not being generated yet, since only one batch is generated at a time.
   int dynamic_items_queued_;
+  int pending_inserts_;
   quint64 dynamic_generation_;
   QPointer<PlaylistGeneratorInserter> dynamic_inserter_;
 

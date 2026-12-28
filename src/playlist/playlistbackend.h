@@ -30,6 +30,7 @@
 #include <QList>
 #include <QSet>
 #include <QString>
+#include <QFuture>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
@@ -39,6 +40,7 @@
 #include "smartplaylists/playlistgenerator.h"
 
 class QThread;
+class ScopedTransaction;
 class Database;
 class TaggerClient;
 
@@ -72,12 +74,19 @@ class PlaylistBackend : public QObject {
   PlaylistList GetAllPlaylists();
   PlaylistList GetAllOpenPlaylists();
   PlaylistList GetAllFavoritePlaylists();
-  PlaylistBackend::Playlist GetPlaylist(const int id);
+  // An error reading the playlist can't be told from a playlist without items, or one which doesn't exist, by the result, so success is set to false on errors.
+  PlaylistBackend::Playlist GetPlaylist(const int id, bool *success = nullptr);
 
-  PlaylistItemPtrList GetPlaylistItems(const int playlist_id);
-  SongList GetPlaylistSongs(const int playlist_id);
+  PlaylistItemPtrList GetPlaylistItems(const int playlist_id, bool *success = nullptr);
+  SongList GetPlaylistSongs(const int playlist_id, bool *success = nullptr);
+  // Omit deleted collection entries when exporting, including from a fully restored playlist.
+  static SongList SongsForExport(const PlaylistItemPtrList &items);
+  // Gets the songs after the saves which are queued before it, and before a removal which is queued after it.
+  // The future has no result if the songs could not be read, or if the backend exits before they are read.
+  QFuture<SongList> GetPlaylistSongsAsync(const int playlist_id);
 
-  void SetPlaylistOrder(const QList<int> &ids);
+  // Save open tab order and hide closed favorites. Non-favorites remain recoverable until deletion succeeds.
+  void SetPlaylistOrder(const QList<int> &ids, const QList<int> &closed_ids);
   void SetPlaylistUiPath(const int id, const QString &path);
 
   int CreatePlaylist(const QString &name, const QString &special_type);
@@ -85,7 +94,7 @@ class PlaylistBackend : public QObject {
   void SavePlaylistItemsAsync(const int playlist_id, const PlaylistItemSaveDataList &items);
   void SavePlaylistLastPlayedAsync(const int playlist_id, const int last_played);
   void RenamePlaylist(const int id, const QString &new_name);
-  void FavoritePlaylist(const int id, bool is_favorite);
+  bool FavoritePlaylist(const int id, bool is_favorite);
   void RemovePlaylist(const int id);
   // Removes the playlist after the saves which are queued before it, so a queued save of the playlist doesn't run after it's removed.
   void RemovePlaylistAsync(const int id);
@@ -103,6 +112,9 @@ class PlaylistBackend : public QObject {
   void PlaylistSaved(const int id, const quint64 sequence);
 
  private:
+  bool CheckTransactionStarted(const ScopedTransaction &transaction);
+  void CommitTransaction(ScopedTransaction &transaction);
+
   struct NewSongFromQueryState {
     QHash<QString, SongList> cached_cues_;
     QMutex mutex_;

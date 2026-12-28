@@ -26,6 +26,7 @@
 
 #include <QtGlobal>
 #include <QObject>
+#include <QFutureWatcher>
 #include <QItemSelectionModel>
 #include <QList>
 #include <QMap>
@@ -106,7 +107,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   void SavePendingPlaylistsAsync();
 
  public Q_SLOTS:
-  void New(const QString &name, const SongList &songs = SongList(), const QString &special_type = QString()) override;
+  bool New(const QString &name, const SongList &songs = SongList(), const QString &special_type = QString()) override;
   void Load(const QString &filename) override;
   void Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) override;
   // Display a file dialog to let user choose a file before saving the file
@@ -185,6 +186,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   void DeleteClosedPlaylist(const int id);
   // Shows the file dialog for saving a playlist, and returns the file name, or an empty string if it was cancelled.
   QString GetSaveFileName(const QString &filename, const QString &filters, QString *selected_filter) const;
+  void SaveBeforeExit(Playlist *playlist);
   void PendingPlaylistSaved(Playlist *playlist);
 
  private:
@@ -210,8 +212,14 @@ class PlaylistManager : public PlaylistManagerInterface {
   // key = id
   QMap<int, Data> playlists_;
 
-  // Playlists being restored when saving the pending changes when exiting.
-  QSet<Playlist*> playlists_restoring_;
+  // Only the most recent export to each destination may write the file.
+  QMap<QString, QFutureWatcher<SongList>*> pending_exports_;
+
+  // Real playlists opened in this session, including tabs that were later closed.
+  QSet<int> opened_playlist_ids_;
+
+  // Open and closing playlists with unfinished work at exit.
+  QSet<Playlist*> playlists_saving_;
 
   // Playlists being restored at startup, AllPlaylistsLoaded() is emitted when they are all done.
   QSet<Playlist*> playlists_loading_;
@@ -220,7 +228,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   int active_;
   int last_playlist_;
   int album_preview_;
-  int next_album_id_;
+  int next_temporary_id_;
 
   // Closed favorite playlists, kept until their pending changes are saved, they are used again when they are opened before that.
   struct ClosedPlaylist {
@@ -229,8 +237,8 @@ class PlaylistManager : public PlaylistManagerInterface {
     quint64 save_sequence;
     // The save generation of the playlist when the save notification was queued.
     quint64 save_generation;
-    // The connection saving the playlist when it's restored, disconnected when it's opened again or removed before that.
-    QMetaObject::Connection restore_done_connection;
+    // Resume the save after restore or insertion, unless reopened or deleted.
+    QMetaObject::Connection wait_connection;
   };
   QMap<int, ClosedPlaylist> closed_playlists_;
   quint64 save_sequence_;

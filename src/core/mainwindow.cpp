@@ -2289,8 +2289,10 @@ void MainWindow::AddToPlaylist(QMimeData *q_mimedata) {
     }
 
     // Should we create a new playlist for the songs?
-    if (mimedata->open_in_new_playlist_) {
-      app_->playlist_manager()->New(mimedata->get_name_for_new_playlist());
+    if (mimedata->open_in_new_playlist_ && !app_->playlist_manager()->New(mimedata->get_name_for_new_playlist())) {
+      // Do not replace or append to the previous playlist if creation failed.
+      delete q_mimedata;
+      return;
     }
   }
   app_->playlist_manager()->current()->dropMimeData(q_mimedata, Qt::CopyAction, -1, 0, QModelIndex());
@@ -2321,9 +2323,7 @@ void MainWindow::AddToPlaylistFromAction(QAction *action) {
     // Save the current playlist to reactivate it
     const int current_id = app_->playlist_manager()->current_id();
     // Get the name from selection
-    app_->playlist_manager()->New(Song::GetNameForNewPlaylist(songs));
-    if (app_->playlist_manager()->current()->id() != current_id) {
-      // I'm sure the new playlist was created and is selected, so I can just insert items
+    if (app_->playlist_manager()->New(Song::GetNameForNewPlaylist(songs))) {
       app_->playlist_manager()->current()->InsertItems(items);
       // Set back the current playlist
       app_->playlist_manager()->SetCurrentPlaylist(current_id);

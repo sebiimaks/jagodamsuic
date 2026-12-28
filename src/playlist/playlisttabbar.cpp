@@ -47,6 +47,7 @@
 #include <QDialogButtonBox>
 #include <QtEvents>
 #include <QSettings>
+#include <QSignalBlocker>
 
 #include "includes/shared_ptr.h"
 #include "constants/playlistsettings.h"
@@ -217,9 +218,10 @@ void PlaylistTabBar::contextMenuEvent(QContextMenuEvent *e) {
   }
 
   menu_index_ = tabAt(e->pos());
-  action_star_->setEnabled(menu_index_ != -1 && count() > 1);
+  const bool saved_tab = menu_index_ != -1 && tabData(menu_index_).toInt() >= 0;
+  action_star_->setEnabled(saved_tab && count() > 1);
   action_close_->setEnabled(menu_index_ != -1 && count() > 1);
-  action_rename_->setEnabled(menu_index_ != -1);
+  action_rename_->setEnabled(saved_tab);
   action_save_->setEnabled(menu_index_ != -1);
 
   menu_->popup(e->globalPos());
@@ -254,7 +256,7 @@ void PlaylistTabBar::mouseDoubleClickEvent(QMouseEvent *e) {
     if (index == -1) {
       action_new_->activate(QAction::Trigger);
     }
-    else {
+    else if (tabData(index).toInt() >= 0) {
       menu_index_ = index;
       rename_playlist_id_ = tabData(index).toInt();
       rename_editor_->setGeometry(tabRect(index));
@@ -327,7 +329,10 @@ void PlaylistTabBar::CloseSlot() {
 
   const bool ask_for_delete = s.value(PlaylistSettings::kWarnClosePlaylist, PlaylistSettings::kDefaultWarnClosePlaylist).toBool();
 
-  if (ask_for_delete && !manager_->IsPlaylistFavorite(playlist_id) && !manager_->playlist(playlist_id)->GetAllSongs().empty()) {
+  // An empty view during or after a failed restore can still have saved tracks.
+  const Playlist *playlist = ask_for_delete && manager_ ? manager_->playlist(playlist_id) : nullptr;
+  if (playlist && !playlist->is_favorite() &&
+      (playlist->rowCount() > 0 || playlist->has_unrestored_items() || playlist->has_pending_inserts())) {
     QMessageBox confirmation_box;
     confirmation_box.setWindowIcon(QIcon(u":/icons/64x64/jagoda.png"_s));
     confirmation_box.setWindowTitle(tr("Remove playlist"));
@@ -495,12 +500,14 @@ void PlaylistTabBar::InsertTab(const int id, const int index, const QString &tex
   insertTab(index, new_text);
   setTabData(index, id);
   setTabToolTip(index, text);
-  FavoriteWidget *widget = new FavoriteWidget(id, favorite);
-  widget->setContentsMargins(kTabMargin + kTabPadding, 0, 0, 0);
-  widget->resize(widget->sizeHint());
-  widget->setToolTip(tr("Double-click here to favorite this playlist so it will be saved and remain accessible through the \"Playlists\" panel on the left side bar"));
-  QObject::connect(widget, &FavoriteWidget::FavoriteStateChanged, this, &PlaylistTabBar::PlaylistFavorited);
-  setTabButton(index, QTabBar::LeftSide, widget);
+  if (id >= 0) {
+    FavoriteWidget *widget = new FavoriteWidget(id, favorite);
+    widget->setContentsMargins(kTabMargin + kTabPadding, 0, 0, 0);
+    widget->resize(widget->sizeHint());
+    widget->setToolTip(tr("Double-click here to favorite this playlist so it will be saved and remain accessible through the \"Playlists\" panel on the left side bar"));
+    QObject::connect(widget, &FavoriteWidget::FavoriteStateChanged, this, &PlaylistTabBar::PlaylistFavorited);
+    setTabButton(index, QTabBar::LeftSide, widget);
+  }
   TabCloseButton *close_button = new TabCloseButton(this);
   close_button->setToolTip(tr("Close playlist"));
   close_button->setAccessibleName(tr("Close playlist"));
@@ -580,11 +587,9 @@ void PlaylistTabBar::dropEvent(QDropEvent *e) {
 
   if (drag_hover_tab_ == -1) {
     const MimeData *mime_data = qobject_cast<const MimeData*>(e->mimeData());
-    if (mime_data && !mime_data->name_for_new_playlist_.isEmpty()) {
-      manager_->New(mime_data->name_for_new_playlist_);
-    }
-    else {
-      manager_->New(tr("Playlist"));
+    if (!manager_->New(mime_data ? mime_data->get_name_for_new_playlist() : tr("Playlist"))) {
+      e->ignore();
+      return;
     }
     setCurrentIndex(count() - 1);
   }
@@ -626,6 +631,8 @@ void PlaylistTabBar::PlaylistFavoritedSlot(const int id, const bool favorite) {
   const int index = index_of(id);
   FavoriteWidget *favorite_widget = qobject_cast<FavoriteWidget*>(tabButton(index, QTabBar::LeftSide));
   if (favorite_widget) {
+    // Reflect the saved state without requesting another write.
+    const QSignalBlocker blocker(favorite_widget);
     favorite_widget->SetFavorite(favorite);
   }
 
