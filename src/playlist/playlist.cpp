@@ -701,6 +701,15 @@ int Playlist::last_played_row() const {
   return last_played_item_index_.isValid() ? last_played_item_index_.row() : -1;
 }
 
+void Playlist::reset_last_played() {
+
+  removed_last_played_item_uuid_ = QUuid();
+  if (!last_played_item_index_.isValid()) return;
+  last_played_item_index_ = QPersistentModelIndex();
+  ScheduleSaveLastPlayed();
+
+}
+
 void Playlist::ShuffleModeChanged(const PlaylistSequence::ShuffleMode shuffle_mode) {
   Q_UNUSED(shuffle_mode)
   ReshuffleIndices();
@@ -769,9 +778,11 @@ int Playlist::PreviousVirtualIndex(int i, const bool ignore_repeat_track) const 
     return i;
   }
 
-  // Without a current item, i is the position before the removed current item, so i itself is the first candidate.
+  // A removal leaves the cursor on the previous item. Undo moves it back to the playing item.
+  const bool on_current = current_item_index_.isValid() ||
+                          (!removed_current_item_uuid_.isNull() && i >= 0 && i < virtual_items_.count() && items_[virtual_items_[i]]->uuid() == removed_current_item_uuid_);
   // Cap it at the last valid index, since i is past the end of the list when wrapping around.
-  const int first_candidate = std::min(current_item_index_.isValid() ? i - 1 : i, static_cast<int>(virtual_items_.count()) - 1);
+  const int first_candidate = std::min(on_current ? i - 1 : i, static_cast<int>(virtual_items_.count()) - 1);
 
   // If we're not bothered about whether a song is on the same album then return the previous virtual index, whatever it is.
   if (!album_only) {
@@ -905,6 +916,7 @@ void Playlist::set_current_row(const int i, const AutoScroll autoscroll, const b
   }
 
   current_item_index_ = new_current_item_index;
+  removed_current_item_uuid_ = QUuid();
   removed_current_item_metadata_ = Song();
 
   // If the given item is the first in the queue, remove it from the queue
@@ -913,6 +925,8 @@ void Playlist::set_current_row(const int i, const AutoScroll autoscroll, const b
   }
 
   if (current_item_index_ == old_current_item_index && !force_inform) {
+    // Stop can clear an already invalid current row after a removal.
+    if (!current_item_index_.isValid()) current_virtual_index_ = -1;
     UpdateScrobblePoint();
     return;
   }
@@ -1019,6 +1033,7 @@ void Playlist::set_current_row(const int i, const AutoScroll autoscroll, const b
 
   if (current_item_index_.isValid()) {
     last_played_item_index_ = current_item_index_;
+    removed_last_played_item_uuid_ = QUuid();
     played_indexes_.append(current_item_index_);
     if (played_indexes_.count() > kMaxPlayedIndexes) {
       played_indexes_.remove(0, played_indexes_.count() - kMaxPlayedIndexes);
@@ -1578,9 +1593,12 @@ void Playlist::InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const in
     }
     virtual_items_ = virtual_items_.first(first_position) + merged_rows;
   }
+  else if (shuffle_mode == PlaylistSequence::ShuffleMode::Albums || shuffle_mode == PlaylistSequence::ShuffleMode::Grouping) {
+    // New items join the unplayed groups below, even when inserted at row zero.
+    virtual_items_ << new_rows;
+  }
   else {
-    // With shuffle off the virtual items are in order, so the new items go to the same position, inserted at once.
-    // Album and grouping shuffle are reshuffled below.
+    // With shuffle off the virtual items are in order.
     virtual_items_ = virtual_items_.first(start) + new_rows + virtual_items_.sliced(start);
   }
 
@@ -1594,6 +1612,28 @@ void Playlist::InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const in
   }
   else if (shuffle_mode == PlaylistSequence::ShuffleMode::Off && current_virtual_index_ >= start) {
     current_virtual_index_ += count;
+  }
+
+  // Undo restores the last played row even after Stop. Only restore the
+  // playback position if the removed track is still playing.
+  if (!removed_last_played_item_uuid_.isNull() || !removed_current_item_uuid_.isNull()) {
+    for (const int row : std::as_const(new_rows)) {
+      const QUuid uuid = items_.at(row)->uuid();
+      if (uuid == removed_last_played_item_uuid_) {
+        last_played_item_index_ = index(row);
+        removed_last_played_item_uuid_ = QUuid();
+      }
+      if (uuid == removed_current_item_uuid_) {
+        if (shuffle_mode == PlaylistSequence::ShuffleMode::Off) {
+          current_virtual_index_ = row;
+        }
+        else {
+          // The inserted rows are after the played part. Keep this one out of the remaining shuffle.
+          ++current_virtual_index_;
+          virtual_items_.move(virtual_items_.indexOf(row), current_virtual_index_);
+        }
+      }
+    }
   }
 
   if (!signal_track_ids.isEmpty()) {
@@ -1617,7 +1657,7 @@ void Playlist::InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const in
   }
 
   if (shuffle_mode == PlaylistSequence::ShuffleMode::Albums || shuffle_mode == PlaylistSequence::ShuffleMode::Grouping) {
-    ReshuffleIndices();
+    ReshuffleGroupsAfterInsert();
   }
 
   if (has_generated_uuids) {
@@ -1626,6 +1666,32 @@ void Playlist::InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const in
   else {
     ScheduleSave();
   }
+
+}
+
+void Playlist::ReshuffleGroupsAfterInsert() {
+
+  if (current_virtual_index_ < 0 && removed_current_item_uuid_.isNull()) {
+    ReshuffleIndices();
+    return;
+  }
+
+  // Reshuffle only the remaining songs, continuing with the current group.
+  const int position = current_virtual_index_;
+  const QList<int> played = virtual_items_.first(position + 1);
+  virtual_items_.remove(0, position + 1);
+  ReshuffleIndices();
+
+  const bool albums = ShuffleMode() == PlaylistSequence::ShuffleMode::Albums;
+  const Song current = current_item_index_.isValid() ? current_item_metadata() : removed_current_item_metadata_;
+  const QString key = albums ? current.AlbumKey() : current.GroupingKey();
+  std::stable_partition(virtual_items_.begin(), virtual_items_.end(), [this, albums, &key](const int row) {
+    const Song song = items_[row]->EffectiveMetadata();
+    return (albums ? song.AlbumKey() : song.GroupingKey()) == key;
+  });
+
+  virtual_items_ = played + virtual_items_;
+  current_virtual_index_ = position;
 
 }
 
@@ -1753,7 +1819,9 @@ void Playlist::UpdateItems(SongList songs) {
         }
       }
     }
-    items_by_uuid_.remove(item->uuid());
+    // Keep the entry ID used by playback and its saved position when
+    // finishing a metadata load replaces the item object.
+    new_item->set_uuid(item->uuid());
     items_by_uuid_.insert(new_item->uuid(), new_item);
     items_[i] = new_item;
     InvalidateItemRows();
@@ -2299,6 +2367,7 @@ void Playlist::ItemsLoaded() {
 
   // Restoring the playlist should not be undoable, and inserting at the top makes the rows stored in any existing undo commands invalid.
   is_loading_ = true;
+  removed_last_played_item_uuid_ = QUuid();
   InsertItemsWithoutUndo(items, 0);
   is_loading_ = false;
   undo_stack_->clear();
@@ -2477,6 +2546,11 @@ PlaylistItemPtrList Playlist::RemoveItemsWithoutUndo(const int row, const int co
   // Keep the metadata of the current item if it's removed, so the next track on the same album can still be found.
   if (current_item_index_.isValid() && current_item_index_.row() >= row && current_item_index_.row() < row + count) {
     removed_current_item_metadata_ = current_item_metadata();
+    removed_current_item_uuid_ = current_uuid();
+  }
+  const int last_played = last_played_row();
+  if (last_played >= row && last_played < row + count) {
+    removed_last_played_item_uuid_ = items_.at(last_played)->uuid();
   }
 
   // Remove items

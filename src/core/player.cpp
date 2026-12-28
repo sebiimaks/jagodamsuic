@@ -33,6 +33,7 @@
 #include <QVariant>
 #include <QString>
 #include <QUrl>
+#include <QUuid>
 #include <QDateTime>
 #include <QTimer>
 #include <QSettings>
@@ -74,6 +75,7 @@ constexpr char kSettingsGroup[] = "Player";
 constexpr char kVolume[] = "volume";
 constexpr char kPlaybackState[] = "playback_state";
 constexpr char kPlaybackPlaylist[] = "playback_playlist";
+constexpr char kPlaybackItem[] = "playback_item";
 constexpr char kPlaybackPosition[] = "playback_position";
 // Playing a track this long resets the count of errors that stops playback when repeating tracks that fail.
 constexpr int kErrorResetPlayingSec = 5;
@@ -93,7 +95,6 @@ Player::Player(const SharedPtr<TaskManager> task_manager, const SharedPtr<UrlHan
 #endif
       playlists_loaded_(false),
       skip_resume_playback_(false),
-      play_requested_(false),
       pause_(false),
       stream_change_type_(EngineBase::TrackChangeType::First),
       autoscroll_(Playlist::AutoScroll::Maybe),
@@ -193,6 +194,7 @@ void Player::UrlHandlerUnregistered(UrlHandler *url_handler) {
   if (current_track_loading_url_.scheme() == scheme) {
     current_track_loading_url_.clear();
   }
+  if (preloaded_item_ && preloaded_item_->OriginalUrl().scheme() == scheme) preloaded_item_.reset();
 
 }
 
@@ -219,18 +221,28 @@ void Player::SaveVolume() {
 
 void Player::SavePlaybackStatus() {
 
+  // Only a persistent playlist that still contains the playing item can
+  // resume it. A closed tab can leave another playlist active.
+  const Playlist *playlist = playlist_manager_->active();
+  const int row = playlist ? playlist->last_played_row() : -1;
+  const bool can_resume = current_item_ && playlist && playlist->id() >= 0 && !playlist_manager_->IsAlbumPlaylist(playlist->id()) &&
+                          playlist->has_item_at(row) && playlist->item_at(row)->uuid() == current_item_->uuid();
+  // During URL resolution the engine can still report the previous song.
+  const bool loading = !current_track_loading_url_.isEmpty();
+  const EngineBase::State state = loading ? (pause_ ? EngineBase::State::Paused : EngineBase::State::Playing) : GetState();
   Settings s;
-
   s.beginGroup(kSettingsGroup);
-  // Album previews exist only in this session and cannot be restored by playlist ID after restarting.
-  const bool album = playlist_manager_->IsAlbumPlaylist(playlist_manager_->active_id());
-  s.setValue(kPlaybackState, static_cast<int>(album ? EngineBase::State::Empty : GetState()));
-  if (!album && (GetState() == EngineBase::State::Playing || GetState() == EngineBase::State::Paused)) {
-    s.setValue(kPlaybackPlaylist, playlist_manager_->active()->id());
-    s.setValue(kPlaybackPosition, engine_->position_nanosec() / kNsecPerSec);
+  if (can_resume && (state == EngineBase::State::Playing || state == EngineBase::State::Paused)) {
+    s.setValue(kPlaybackState, static_cast<int>(state));
+    s.setValue(kPlaybackPlaylist, playlist->id());
+    s.setValue(kPlaybackItem, current_item_->uuid().toString(QUuid::WithoutBraces));
+    const quint64 position = loading ? play_offset_nanosec_ : static_cast<quint64>(std::max<qint64>(0, engine_->position_nanosec()));
+    s.setValue(kPlaybackPosition, position / kNsecPerSec);
   }
   else {
+    s.setValue(kPlaybackState, static_cast<int>(EngineBase::State::Empty));
     s.setValue(kPlaybackPlaylist, -1);
+    s.remove(kPlaybackItem);
     s.setValue(kPlaybackPosition, 0);
   }
   s.endGroup();
@@ -251,49 +263,49 @@ void Player::PlaylistsLoaded() {
   const EngineBase::State playback_state = static_cast<EngineBase::State>(s.value(kPlaybackState, static_cast<int>(EngineBase::State::Empty)).toInt());
   s.endGroup();
 
-  if (resume_playback && (playback_state == EngineBase::State::Playing || playback_state == EngineBase::State::Paused)) {
-    ResumePlayback();
-  }
-  else if (play_requested_) {
+  const bool resumable = playback_state == EngineBase::State::Playing || playback_state == EngineBase::State::Paused;
+  const bool resumed = resume_playback && resumable && ResumePlayback(playback_state);
+  // A startup play request still applies if the saved playlist or item is gone.
+  if (!resumed && startup_request_ == StartupRequest::Play && !current_item_ && !skip_resume_playback_) {
     Play();
   }
 
-  play_requested_ = false;
+  startup_request_ = StartupRequest::Unspecified;
 
 }
 
-void Player::ResumePlayback() {
-
-  qLog(Debug) << "Resuming playback";
+bool Player::ResumePlayback(const EngineBase::State state) {
 
   Settings s;
   s.beginGroup(kSettingsGroup);
-  const EngineBase::State playback_state = static_cast<EngineBase::State>(s.value(kPlaybackState, static_cast<int>(EngineBase::State::Empty)).toInt());
   const int playback_playlist = s.value(kPlaybackPlaylist, -1).toInt();
+  const QVariant saved_item = s.value(kPlaybackItem);
   const quint64 playback_position = s.value(kPlaybackPosition, 0).toULongLong();
-  s.endGroup();
 
-  // A track or files requested at startup, like with --play-playlist, are handled before this and take priority over the saved playback.
-  // The playlist may have been closed since, or not be the one that was shown when exiting.
-  if (!current_item_ && !skip_resume_playback_ && playlist_manager_->IsPlaylistOpen(playback_playlist) && !playlist_manager_->IsAlbumPlaylist(playback_playlist)) {
-    // Playing uses the current playlist, so make it current and active to resume playback on the correct playlist.
-    playlist_manager_->SetCurrentPlaylist(playback_playlist);
-    playlist_manager_->SetActiveToCurrent();
-    // A play request at startup resumes the saved track, but shouldn't leave it paused.
-    if (playback_state == EngineBase::State::Playing || play_requested_) {
-      Play(playback_position * kNsecPerSec);
-    }
-    else if (playback_state == EngineBase::State::Paused) {
-      PlayWithPause(playback_position * kNsecPerSec);
-    }
-  }
-
-  // Reset saved playback status so we don't resume again from the same position.
-  s.beginGroup(kSettingsGroup);
+  // Consume this snapshot even if a command-line request takes priority.
   s.setValue(kPlaybackState, static_cast<int>(EngineBase::State::Empty));
   s.setValue(kPlaybackPlaylist, -1);
+  s.remove(kPlaybackItem);
   s.setValue(kPlaybackPosition, 0);
   s.endGroup();
+
+  if (current_item_ || skip_resume_playback_ || startup_request_ == StartupRequest::Stop || playback_playlist < 0 ||
+      !playlist_manager_->IsPlaylistOpen(playback_playlist) || playlist_manager_->IsAlbumPlaylist(playback_playlist)) return false;
+
+  // Restore can drop missing collection entries, shifting the last played row.
+  // Only snapshots written by older versions lack an item ID.
+  const Playlist *playlist = playlist_manager_->playlist(playback_playlist);
+  int row = saved_item.isValid() ? playlist->IndexByUuId(saved_item.toUuid()) : playlist->current_row();
+  if (!saved_item.isValid() && row == -1) row = std::max(0, playlist->last_played_row());
+  if (!playlist->has_item_at(row)) return false;
+
+  // The user can be browsing an album while a saved playlist plays.
+  if (!playlist_manager_->IsAlbumPlaylist(playlist_manager_->current_id())) playlist_manager_->SetCurrentPlaylist(playback_playlist);
+  if (playlist_manager_->active_id() != playback_playlist) playlist_manager_->SetActivePlaylist(playback_playlist);
+  const bool paused = startup_request_ == StartupRequest::Pause ||
+                      (startup_request_ == StartupRequest::Unspecified && state == EngineBase::State::Paused);
+  PlayAt(row, paused, playback_position * kNsecPerSec, EngineBase::TrackChangeType::First, Playlist::AutoScroll::Always, true);
+  return true;
 
 }
 
@@ -303,7 +315,9 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult &result) {
     loading_async_.removeAll(result.media_url_);
   }
 
-  if (result.media_url_ == current_track_loading_url_) {
+  // The next track can have the same URL as the current track, so it's only for the current track when that is waiting for the URL.
+  const bool current_track_loading = result.media_url_ == current_track_loading_url_;
+  if (current_track_loading) {
     current_track_loading_url_.clear();
   }
 
@@ -326,7 +340,7 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult &result) {
   bool is_current = false;
   bool is_next = false;
 
-  if (result.media_url_ == current_item->OriginalUrl()) {
+  if (current_track_loading && result.media_url_ == current_item->OriginalUrl()) {
     is_current = true;
   }
   else if (has_next_row && next_item->OriginalUrl() == result.media_url_) {
@@ -339,16 +353,12 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult &result) {
   switch (result.type_) {
     case UrlHandler::LoadResult::Type::Error:
       // Continue with the next track from the event loop, a synchronous error for every track would otherwise recurse through PlayAt() and HandleLoadResult().
-      // Only once for the failed track, it can be started again before the next track is.
-      if (is_current && result.media_url_ != invalid_song_pending_url_) {
+      if (is_current) {
         // Count the error like an engine error, so repeat modes stop after too many errors.
         ++nb_errors_received_;
-        invalid_song_pending_url_ = result.media_url_;
-        const QUrl media_url = result.media_url_;
-        QTimer::singleShot(0, this, [this, media_url]() {
-          if (invalid_song_pending_url_ == media_url) invalid_song_pending_url_.clear();
-          // Don't skip a track the user started playing in the meantime.
-          if (current_item_ && current_item_->OriginalUrl() == media_url) InvalidSongRequested(media_url);
+        QTimer::singleShot(0, this, [this, request = play_request_id_, media_url = result.media_url_]() {
+          // A retry or another occurrence of this URL is a different request.
+          if (request == play_request_id_ && current_item_ && current_item_->OriginalUrl() == media_url) InvalidSongRequested(media_url);
         });
       }
       Q_EMIT Error(result.error_);
@@ -365,7 +375,10 @@ void Player::HandleLoadResult(const UrlHandler::LoadResult &result) {
 
       Song song;
       if (is_current) song = current_item->EffectiveMetadata();
-      else if (is_next) song = next_item->EffectiveMetadata();
+      else if (is_next) {
+        song = next_item->EffectiveMetadata();
+        preloaded_item_ = next_item;
+      }
 
       bool update = false;
 
@@ -448,7 +461,7 @@ void Player::Next() { NextInternal(EngineBase::TrackChangeType::Manual, Playlist
 void Player::TrackPositionChanged(const int position) {
 
   // The engine plays the previous track while the current track is still loading, only count the current track.
-  if (!current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return;
+  if (!current_track_loading_url_.isEmpty() || !current_item_ || engine_->media_url() != current_item_->OriginalUrl()) return;
 
   // The track played for a while, so it's not a series of errors.
   if (playing_start_position_ < 0 || position < playing_start_position_) {
@@ -603,7 +616,7 @@ void Player::TrackEnded() {
 
 void Player::PlayPause(const quint64 offset_nanosec, const Playlist::AutoScroll autoscroll) {
 
-  switch (engine_->state()) {
+  switch (PlaybackState()) {
     case EngineBase::State::Paused:
       UnPause();
       Q_EMIT Resumed();
@@ -612,6 +625,9 @@ void Player::PlayPause(const quint64 offset_nanosec, const Playlist::AutoScroll 
     case EngineBase::State::Playing:{
       if (current_item_ && current_item_->options() & PlaylistItem::Option::PauseDisabled) {
         Stop();
+      }
+      else if (!current_track_loading_url_.isEmpty()) {
+        PauseLoadingTrack();
       }
       else {
         pause_time_ = QDateTime::currentDateTime();
@@ -638,24 +654,78 @@ void Player::PlayPause(const quint64 offset_nanosec, const Playlist::AutoScroll 
 
 }
 
+EngineBase::State Player::PlaybackState() const {
+
+  if (current_track_loading_url_.isEmpty()) return engine_->state();
+
+  // Nothing was played before the track, like when playback is resumed at startup, then it's the state the track is going to start in, so pausing or resuming applies to the track, and keeps its position.
+  if (last_state_ != EngineBase::State::Playing && last_state_ != EngineBase::State::Paused) {
+    return pause_ ? EngineBase::State::Paused : EngineBase::State::Playing;
+  }
+
+  // The previous track can have ended already, then the engine doesn't play anything, so it's the state which was reported last.
+  return last_state_ == EngineBase::State::Playing && pause_ ? EngineBase::State::Paused : last_state_;
+
+}
+
+void Player::PauseLoadingTrack() {
+
+  // HandleLoadResult() uses this when the URL finished loading.
+  pause_ = true;
+
+  // The engine still plays the previous track, unless it ended already.
+  if (engine_->state() == EngineBase::State::Playing) {
+    engine_->Pause();
+  }
+  else if (last_state_ == EngineBase::State::Playing) {
+    EngineStateChanged(EngineBase::State::Paused);
+  }
+
+}
+
+void Player::UnPauseLoadingTrack() {
+
+  // It's already going to play when it's loaded, for example when resume was pressed twice.
+  if (!pause_) return;
+
+  pause_ = false;
+
+  if (engine_->state() == EngineBase::State::Paused) {
+    // The engine continues the previous track until the track is loaded, but not a track which is loaded again because its stream URL can be expired.
+    if (current_item_ && engine_->media_url() != current_item_->OriginalUrl()) {
+      engine_->Unpause();
+    }
+  }
+  else if (last_state_ == EngineBase::State::Paused) {
+    EngineStateChanged(EngineBase::State::Playing);
+  }
+
+}
+
 void Player::UnPause() {
 
-  if (current_item_ && pause_time_.isValid()) {
+  if (!current_track_loading_url_.isEmpty()) {
+    UnPauseLoadingTrack();
+    return;
+  }
+
+  if (current_item_ && pause_time_.isValid() && pause_time_.secsTo(QDateTime::currentDateTime()) >= 30) {
+    // The next track's URL can expire during the pause even if this track is local.
+    preloaded_item_.reset();
     const Song &song = current_item_->EffectiveMetadata();
     if (url_handlers_->CanHandle(song.url()) && song.stream_url_can_expire()) {
-      const qint64 time = QDateTime::currentSecsSinceEpoch() - pause_time_.toSecsSinceEpoch();
-      if (time >= 30) {  // Stream URL might be expired.
-        // It's already loading again, for example when resume was pressed twice.
-        if (loading_async_.contains(song.url())) return;
-        qLog(Debug) << "Re-requesting stream URL for" << song.url();
-        play_offset_nanosec_ = static_cast<quint64>(engine_->position_nanosec());
-        // The stream is loaded again to continue playing, not paused like the last PlayAt() might have been, and without crossfading into it.
-        pause_ = false;
-        stream_change_type_ = EngineBase::TrackChangeType::First;
-        UrlHandler *url_handler = url_handlers_->GetUrlHandler(song.url());
-        HandleLoadResult(url_handler->StartLoading(song.url()));
-        return;
-      }
+      qLog(Debug) << "Re-requesting stream URL for" << song.url();
+      // A retry supersedes a queued error even though the item and URL are unchanged.
+      ++play_request_id_;
+      play_offset_nanosec_ = static_cast<quint64>(std::max<qint64>(0, engine_->position_nanosec()));
+      pause_ = false;
+      stream_change_type_ = EngineBase::TrackChangeType::First;
+      current_track_loading_url_ = song.url();
+      // It's already loading for the next track, which has the same URL.
+      if (loading_async_.contains(song.url())) return;
+      UrlHandler *url_handler = url_handlers_->GetUrlHandler(song.url());
+      HandleLoadResult(url_handler->StartLoading(song.url()));
+      return;
     }
   }
 
@@ -682,9 +752,11 @@ void Player::RestartOrPrevious() {
 
 void Player::Stop(const bool stop_after) {
 
-  // A play request waiting for the playlists to be loaded is older than this request.
-  play_requested_ = false;
+  if (!playlists_loaded_) startup_request_ = StartupRequest::Stop;
 
+  ++play_request_id_;
+  current_track_loading_url_.clear();
+  preloaded_item_.reset();
   engine_->Stop(stop_after);
   playlist_manager_->active()->set_current_row(-1);
   playlist_manager_->active()->reset_played_indexes();
@@ -738,6 +810,9 @@ void Player::PreviousItem(const EngineBase::TrackChangeFlags change) {
 
 void Player::EngineStateChanged(const EngineBase::State state) {
 
+  // Until the URL resolves, engine failures belong to the previous track.
+  if (state == EngineBase::State::Error && !current_track_loading_url_.isEmpty()) return;
+
   // Reset the error count when playback stopped, not when playing starts, the engine reports playing before a stream fails to load.
   // A track that played for a while or to its end, or a track the user chose to play, also resets it, see TrackPositionChanged(), TrackEnded() and PlayAt().
   if (state == EngineBase::State::Error) {
@@ -751,15 +826,18 @@ void Player::EngineStateChanged(const EngineBase::State state) {
   sleep_inhibitor_->SetPlaying(state == EngineBase::State::Playing);
 #endif
 
+  // While the current track is loading, it's the state of the previous track, so the position the current track will start from is kept.
+  const bool current_track_loading = !current_track_loading_url_.isEmpty();
+
   switch (state) {
     case EngineBase::State::Paused:
       pause_time_ = QDateTime::currentDateTime();
-      play_offset_nanosec_ = static_cast<quint64>(engine_->position_nanosec());
+      if (!current_track_loading) play_offset_nanosec_ = static_cast<quint64>(engine_->position_nanosec());
       Q_EMIT Paused();
       break;
     case EngineBase::State::Playing:
       pause_time_ = QDateTime();
-      play_offset_nanosec_ = 0;
+      if (!current_track_loading) play_offset_nanosec_ = 0;
       Q_EMIT Playing();
       break;
     case EngineBase::State::Error:
@@ -768,7 +846,7 @@ void Player::EngineStateChanged(const EngineBase::State state) {
     case EngineBase::State::Empty:
     case EngineBase::State::Idle:
       pause_time_ = QDateTime();
-      play_offset_nanosec_ = 0;
+      if (!current_track_loading) play_offset_nanosec_ = 0;
       Q_EMIT Stopped();
       break;
   }
@@ -854,6 +932,7 @@ void Player::PlayAt(const int index, const bool pause, const quint64 offset_nano
     return;
   }
 
+  ++play_request_id_;
   pause_time_ = pause ? QDateTime::currentDateTime() : QDateTime();
   play_offset_nanosec_ = offset_nanosec;
   playing_start_position_ = -1;
@@ -900,9 +979,11 @@ void Player::PlayAt(const int index, const bool pause, const quint64 offset_nano
   }
 
   // A stream URL from an earlier playback of the item can have expired, or contain credentials that are not valid anymore, load it with the URL handler again.
-  // An automatic track change plays the stream URL that was just preloaded.
+  // An automatic track change plays the stream URL that was just preloaded for this item.
+  const bool url_preloaded = change & EngineBase::TrackChangeType::Auto && current_item_ == preloaded_item_;
+  preloaded_item_.reset();
   QUrl url = current_item_->EffectiveUrl();
-  if (!(change & EngineBase::TrackChangeType::Auto) && current_item_->EffectiveMetadata().stream_url_can_expire() && url_handlers_->CanHandle(current_item_->OriginalUrl())) {
+  if (!url_preloaded && current_item_->EffectiveMetadata().stream_url_can_expire() && url_handlers_->CanHandle(current_item_->OriginalUrl())) {
     url = current_item_->OriginalUrl();
   }
 
@@ -912,11 +993,10 @@ void Player::PlayAt(const int index, const bool pause, const quint64 offset_nano
     stream_change_type_ = change;
     autoscroll_ = autoscroll;
 
+    current_track_loading_url_ = url;
+
     // It's already loading.
-    if (loading_async_.contains(url)) {
-      current_track_loading_url_ = url;
-      return;
-    }
+    if (loading_async_.contains(url)) return;
 
     UrlHandler *url_handler = url_handlers_->GetUrlHandler(url);
     HandleLoadResult(url_handler->StartLoading(url));
@@ -1035,8 +1115,12 @@ void Player::SetMuted(const bool mute) {
 
 void Player::Pause() {
 
-  // A play request waiting for the playlists to be loaded is older than this request.
-  play_requested_ = false;
+  if (!playlists_loaded_) startup_request_ = StartupRequest::Pause;
+
+  if (!current_track_loading_url_.isEmpty()) {
+    PauseLoadingTrack();
+    return;
+  }
 
   engine_->Pause();
 
@@ -1045,13 +1129,14 @@ void Player::Pause() {
 void Player::Play(const quint64 offset_nanosec) {
 
   if (!playlists_loaded_) {
-    play_requested_ = true;
+    startup_request_ = StartupRequest::Play;
     return;
   }
 
-  switch (GetState()) {
+  switch (PlaybackState()) {
     case EngineBase::State::Playing:
-      SeekToNanosec(offset_nanosec);
+      // The engine still plays the previous track while the current track is loading.
+      if (current_track_loading_url_.isEmpty()) SeekToNanosec(offset_nanosec);
       break;
     case EngineBase::State::Paused:
       UnPause();
@@ -1120,6 +1205,10 @@ void Player::TrackAboutToEnd() {
   if (!has_next_row || !next_item) return;
 
   QUrl url = next_item->EffectiveUrl();
+  // The stream URL can be from an earlier playback, or it was preloaded before other songs were queued in front of it, so it can have expired.
+  if (next_item != preloaded_item_ && next_item->EffectiveMetadata().stream_url_can_expire() && url_handlers_->CanHandle(next_item->OriginalUrl())) {
+    url = next_item->OriginalUrl();
+  }
 
   // Get the actual track URL rather than the stream URL.
   if (url_handlers_->CanHandle(url)) {
@@ -1142,6 +1231,7 @@ void Player::TrackAboutToEnd() {
         Song song = next_item->EffectiveMetadata();
         song.set_stream_url(url);
         next_item->SetStreamMetadata(song);
+        preloaded_item_ = next_item;
         break;
     }
   }
@@ -1157,6 +1247,7 @@ void Player::TrackAboutToEnd() {
 }
 
 void Player::FatalError() {
+  if (!current_track_loading_url_.isEmpty()) return;
   nb_errors_received_ = 0;
   Stop();
 }
@@ -1166,6 +1257,9 @@ void Player::ValidSongRequested(const QUrl &url) {
 }
 
 void Player::InvalidSongRequested(const QUrl &url) {
+
+  // A failure of the previous pipeline must not skip the pending selection.
+  if (!current_track_loading_url_.isEmpty()) return;
 
   if (greyout_) Q_EMIT SongChangeRequestProcessed(url, false);
 

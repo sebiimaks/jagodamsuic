@@ -21,6 +21,7 @@
 
 #include <gst/gst.h>
 
+#include <atomic>
 #include <thread>
 #include <initializer_list>
 #include <utility>
@@ -30,7 +31,6 @@
 #ifndef Q_OS_WIN32
 #  include <unistd.h>
 #  include <csignal>
-#  include <thread>
 #endif
 
 #include "gtest_include.h"
@@ -142,6 +142,14 @@ class GstEnginePipelineTest {
     pipeline.stream_url_ = stream_url;
   }
 
+  static bool UsesPlaybin3(const GstEnginePipeline &pipeline) {
+    return pipeline.playbin3_support_ && pipeline.playbin3_enabled_;
+  }
+
+  static GstElement *AudioSink(GstEnginePipeline &pipeline) {
+    return pipeline.audiosink_;
+  }
+
   // Connects a handler to a signal of the playbin, the handler runs after the handler of the pipeline, which was connected first.
   // The pipeline doesn't disconnect it, so the data must be kept until the pipeline is deleted.
   static void ConnectPlaybinSignal(GstEnginePipeline &pipeline, const char *signal_name, GCallback callback, gpointer data) {
@@ -172,9 +180,8 @@ class GstEnginePipelineTest {
 
 namespace {
 
-// These tests exercise our state, warm-up and fading logic with a real audio pipeline.
-// Use playbin, like GstEngineFadingTest: playbin3 can drop the first data during preroll or deadlock during next-stream teardown, before these assertions run.
-// Tests that only inspect metadata or a property setter do not need this setup.
+// Keep deterministic legacy playbin coverage of state, warm-up and fading.
+// The playbin3 tests below exercise its own startup and gapless handoff.
 void ConfigurePlaybackPipeline(GstEnginePipeline &pipeline) {
   pipeline.set_playbin3_enabled(false);
   pipeline.set_output_device(u"fakesink"_s, QVariant());
@@ -1330,6 +1337,133 @@ TEST(GstEnginePipelineTest, FaderContinuesFromFaderNotRunningYet) {
   EXPECT_DOUBLE_EQ(1.0, GstEnginePipelineTest::FaderVolume(pipeline_fadeout));
   GstEnginePipelineTest::StartFader(pipeline_fadeout, 2000, QTimeLine::Direction::Forward);
   EXPECT_DOUBLE_EQ(1.0, GstEnginePipelineTest::FaderVolume(pipeline_fadeout));
+
+}
+
+// Runs after the pipeline's source-setup handler and before the source starts.
+void Decodebin3StateSourceSetupCallback(GstElement *playbin, GstElement *source, gpointer data) {
+
+  Q_UNUSED(source)
+
+  GstIterator *iterator = gst_bin_iterate_all_by_element_factory_name(GST_BIN(playbin), "decodebin3");
+  if (!iterator) return;
+  GValue value = G_VALUE_INIT;
+  if (gst_iterator_next(iterator, &value) == GST_ITERATOR_OK) {
+    GstElement *decodebin3 = GST_ELEMENT(g_value_get_object(&value));
+    GST_OBJECT_LOCK(decodebin3);
+    *static_cast<std::atomic<GstState>*>(data) = GST_STATE(decodebin3);
+    GST_OBJECT_UNLOCK(decodebin3);
+    g_value_unset(&value);
+  }
+  gst_iterator_free(iterator);
+
+}
+
+TEST(GstEnginePipelineTest, Decodebin3IsPausedBeforeSourceStarts) {
+
+  GstStartup::Initialize();
+  TemporaryResource res(u":/audio/strawberry.wav"_s);
+  ASSERT_TRUE(QFile::exists(res.fileName()));
+  const QUrl url = QUrl::fromLocalFile(res.fileName());
+
+  // Make a fresh pipeline each time. A previous stream can leave the decoder
+  // ready to receive data and hide a startup race.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    SCOPED_TRACE(attempt);
+    std::atomic<GstState> decodebin3_state{GST_STATE_VOID_PENDING};
+    bool finished = false;
+    GstEnginePipeline pipeline;
+    if (!GstEnginePipelineTest::UsesPlaybin3(pipeline)) {
+      GTEST_SKIP() << "playbin3 is unsupported";
+    }
+    pipeline.set_output_device(u"fakesink"_s, QVariant());
+    QString error;
+    ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
+    GstEnginePipelineTest::ConnectPlaybinSignal(pipeline, "source-setup", G_CALLBACK(Decodebin3StateSourceSetupCallback), &decodebin3_state);
+    QObject::connect(&pipeline, &GstEnginePipeline::EndOfStreamReached, &pipeline, [&finished](int, const bool has_next_track) {
+      if (!has_next_track) finished = true;
+    });
+
+    pipeline.Play(false, 0);
+    ASSERT_TRUE(WaitFor([&finished]() { return finished; }));
+    EXPECT_EQ(GST_STATE_PAUSED, decodebin3_state.load());
+  }
+
+}
+
+struct GaplessHandoff {
+  GstEnginePipeline *pipeline = nullptr;
+  QUrl next_url;
+  std::atomic<bool> requested{false};
+  bool awaiting_buffer = false;
+  std::atomic<int> streams_with_audio{0};
+};
+
+// The first STREAM_START bus message can arrive after the next URI was set.
+// Count the first buffer of each stream at the sink independently of URL changes.
+GstPadProbeReturn CountAudioStreams(GstPad *, GstPadProbeInfo *info, gpointer data) {
+  auto *handoff = static_cast<GaplessHandoff*>(data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_STREAM_START) handoff->awaiting_buffer = true;
+  }
+  else if (handoff->awaiting_buffer) {
+    handoff->awaiting_buffer = false;
+    ++handoff->streams_with_audio;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+void Playbin3AboutToFinishCallback(GstElement *, gpointer data) {
+  auto *handoff = static_cast<GaplessHandoff*>(data);
+  if (handoff->requested.exchange(true)) return;
+  // This short fixture can be completely decoded during preroll, before
+  // the application would normally request the next URL. Supply it before
+  // returning from about-to-finish so playbin3 doesn't queue a final EOS.
+  GstEnginePipelineTest::SetAboutToFinish(*handoff->pipeline);
+  const QUrl &url = handoff->next_url;
+  handoff->pipeline->PrepareNextUrl(url, url, url.toEncoded(), 0, 0);
+}
+
+TEST(GstEnginePipelineTest, Playbin3CompletesNextStreamBeforeTeardown) {
+
+  GstStartup::Initialize();
+  TemporaryResource res(u":/audio/strawberry.wav"_s);
+  TemporaryResource next_res(u":/audio/strawberry.wav"_s);
+  ASSERT_TRUE(QFile::exists(res.fileName()));
+  ASSERT_TRUE(QFile::exists(next_res.fileName()));
+  const QUrl url = QUrl::fromLocalFile(res.fileName());
+  const QUrl next_url = QUrl::fromLocalFile(next_res.fileName());
+
+  GaplessHandoff handoff;
+  bool finished = false;
+  GstEnginePipeline pipeline;
+  if (!GstEnginePipelineTest::UsesPlaybin3(pipeline)) {
+    GTEST_SKIP() << "playbin3 is unsupported";
+  }
+  pipeline.set_output_device(u"fakesink"_s, QVariant());
+  QString error;
+  ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
+  // Synchronize the sink to the clock so the short file lasts through setup.
+  GstElement *sink = GstEnginePipelineTest::AudioSink(pipeline);
+  g_object_set(G_OBJECT(sink), "sync", TRUE, nullptr);
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  ASSERT_NE(nullptr, pad);
+  gst_pad_add_probe(pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER), CountAudioStreams, &handoff, nullptr);
+  gst_object_unref(pad);
+  handoff.pipeline = &pipeline;
+  handoff.next_url = next_url;
+  GstEnginePipelineTest::ConnectPlaybinSignal(pipeline, "about-to-finish", G_CALLBACK(Playbin3AboutToFinishCallback), &handoff);
+  QObject::connect(&pipeline, &GstEnginePipeline::EndOfStreamReached, &pipeline, [&finished](int, const bool has_next_track) {
+    if (!has_next_track) finished = true;
+  });
+
+  pipeline.Play(false, 0);
+  // Stopping playbin3 while it is setting up the next stream can deadlock.
+  ASSERT_TRUE(WaitFor([&finished]() { return finished; }));
+  EXPECT_TRUE(handoff.requested.load());
+  EXPECT_EQ(2, handoff.streams_with_audio.load());
+  EXPECT_EQ(1, pipeline.track_changes());
+  EXPECT_EQ(next_url, pipeline.media_url());
 
 }
 

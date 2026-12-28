@@ -205,7 +205,7 @@ class Playlist : public QAbstractListModel {
 
   int current_row() const;
   int last_played_row() const;
-  void reset_last_played() { last_played_item_index_ = QPersistentModelIndex(); }
+  void reset_last_played();
   void reset_played_indexes() { played_indexes_.clear(); }
   int next_row(const bool ignore_repeat_track = false);
   int previous_row(const bool ignore_repeat_track = false) const;
@@ -425,6 +425,7 @@ class Playlist : public QAbstractListModel {
 
   // Modify the playlist without changing the undo stack.  These are used by our friends in PlaylistUndoCommands
   void InsertItemsWithoutUndo(const PlaylistItemPtrList &items, const int pos, const bool enqueue = false, const bool enqueue_next = false);
+  void ReshuffleGroupsAfterInsert();
   PlaylistItemPtrList RemoveItemsWithoutUndo(const int row, const int count);
   QList<QUndoCommand*> UndoCommands() const;
   static PlaylistItemPtrList UndoCommandItems(const QUndoCommand *command);
@@ -520,11 +521,14 @@ class Playlist : public QAbstractListModel {
 
   QPersistentModelIndex current_item_index_;
   QPersistentModelIndex last_played_item_index_;
+  // Undo can restore the last played entry even after playback has stopped.
+  QUuid removed_last_played_item_uuid_;
   QPersistentModelIndex stop_after_;
   bool current_is_paused_;
   int current_virtual_index_;
 
-  // Metadata of the current item if it was removed from the playlist, used to find the next track on the same album.
+  // Keep the playing item's identity and album until playback moves on, even if the removal is undone.
+  QUuid removed_current_item_uuid_;
   Song removed_current_item_metadata_;
 
   PlaylistSequence *playlist_sequence_;

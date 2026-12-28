@@ -141,12 +141,19 @@ class Player : public PlayerInterface {
   void HandleLoadResult(const UrlHandler::LoadResult &result);
 
  private:
-  void ResumePlayback();
+  bool ResumePlayback(EngineBase::State state);
 
   // Returns true if we were supposed to stop after this track.
   bool HandleStopAfter(const Playlist::AutoScroll autoscroll);
 
   void UnPause();
+
+  // Returns the state of the current track, also while its URL is loading, when the engine still has the state of the previous track.
+  EngineBase::State PlaybackState() const;
+
+  // Pauses or continues while the URL of the current track is loading, so the track starts paused or playing when it's loaded.
+  void PauseLoadingTrack();
+  void UnPauseLoadingTrack();
 
   void SetMuted(const bool mute);
 
@@ -164,9 +171,11 @@ class Player : public PlayerInterface {
 
   bool playlists_loaded_;
   bool skip_resume_playback_;
-  bool play_requested_;
+  enum class StartupRequest { Unspecified, Play, Pause, Stop };
+  StartupRequest startup_request_ = StartupRequest::Unspecified;
 
   PlaylistItemPtr current_item_;
+  PlaylistItemPtr preloaded_item_;
 
   bool pause_;
   EngineBase::TrackChangeFlags stream_change_type_;
@@ -189,7 +198,7 @@ class Player : public PlayerInterface {
   quint64 play_offset_nanosec_;
   qint64 play_end_sec_;
   int playing_start_position_;  // Position when playing the current track was first reported, to reset the error count after it played for a while.
-  QUrl invalid_song_pending_url_;  // The track failed to load, and continuing with the next track is queued.
+  quint64 play_request_id_ = 0;  // Invalidate deferred error handling even when the next request has the same URL.
 };
 
 #endif  // PLAYER_H
