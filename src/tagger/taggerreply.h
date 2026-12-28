@@ -1,6 +1,6 @@
 /*
  * Strawberry Music Player
- * Copyright 2024-2025, Jonas Kvinge <jonas@jkvinge.net>
+ * Copyright 2024-2026, Jonas Kvinge <jonas@jkvinge.net>
  *
  * Strawberry is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -27,21 +27,22 @@
 
 #include "taggerresult.h"
 
-class TaggerReply : public QObject {
+class TaggerReply : public QObject, public QEnableSharedFromThis<TaggerReply> {
   Q_OBJECT
 
  public:
   explicit TaggerReply(const QString &filename, QObject *parent = nullptr);
   virtual ~TaggerReply() override;
 
+  // The reply is deleted with deleteLater(), since the last reference can be released in the tagger thread, and the reply belongs to the thread which created it.
   template<typename T>
   static QSharedPointer<T> Create(const QString &filename) {
-    return QSharedPointer<T>(new T(filename));
+    return QSharedPointer<T>(new T(filename), &QObject::deleteLater);
   }
 
   template<typename T>
   static QSharedPointer<T> Create(const QUrl &url, const QString &filename) {
-    return QSharedPointer<T>(new T(url, filename));
+    return QSharedPointer<T>(new T(url, filename), &QObject::deleteLater);
   }
 
   QString filename() const { return filename_; }
@@ -53,7 +54,7 @@ class TaggerReply : public QObject {
   bool success() const { return result_.success(); }
   QString error() const { return result_.error_string(); }
 
-  virtual void Finish();
+  void Finish();
 
  Q_SIGNALS:
   void Finished(const QString &filename, const TaggerResult &result);
@@ -65,6 +66,10 @@ class TaggerReply : public QObject {
   const QString filename_;
   bool finished_;
   TaggerResult result_;
+
+ private:
+  // Keeps the reply until it has emitted Finished.
+  QSharedPointer<TaggerReply> self_;
 };
 
 using TaggerReplyPtr = QSharedPointer<TaggerReply>;

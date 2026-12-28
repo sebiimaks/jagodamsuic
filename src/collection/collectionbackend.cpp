@@ -2582,7 +2582,7 @@ void CollectionBackend::UpdateSongLyricsAsync(const int id, const bool synced_ly
   QMetaObject::invokeMethod(this, "UpdateSongLyrics", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(bool, synced_lyrics), Q_ARG(QString, lyrics), Q_ARG(int, static_cast<int>(storage_type)), Q_ARG(bool, only_if_empty), Q_ARG(bool, save_tags));
 }
 
-void CollectionBackend::UpdateSongLyricsStorageType(const int id, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type) {
+void CollectionBackend::UpdateSongLyricsStorageType(const int id, const QUrl &expected_url, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type) {
 
   if (id == -1) return;
 
@@ -2592,7 +2592,9 @@ void CollectionBackend::UpdateSongLyricsStorageType(const int id, const bool syn
   // Compare and set in one statement, so newer lyrics, or the same lyrics saved somewhere else in the meantime, for example from the tag editor, are not changed.
   const QString lyrics_column = synced_lyrics ? u"synced_lyrics"_s : u"lyrics"_s;
   SqlQuery q(db);
-  q.prepare(QStringLiteral("UPDATE %1 SET %2_storage_type = :storage_type WHERE ROWID = :id AND %2 = :lyrics AND %2_storage_type = :expected_storage_type").arg(songs_table_, lyrics_column));
+  q.prepare(QStringLiteral("UPDATE %1 SET %2_storage_type = :storage_type WHERE ROWID = :id AND %2 = :lyrics AND %2_storage_type = :expected_storage_type "
+                           "AND unavailable = 0 AND IFNULL(cue_path, '') = '' AND url IN (:url1, :url2, :url3, :url4)").arg(songs_table_, lyrics_column));
+  BindSongUrl(q, expected_url);
   q.BindValue(u":storage_type"_s, storage_type);
   q.BindValue(u":expected_storage_type"_s, expected_storage_type);
   q.BindValue(u":id"_s, id);
@@ -2613,8 +2615,8 @@ void CollectionBackend::UpdateSongLyricsStorageType(const int id, const bool syn
 
 }
 
-void CollectionBackend::UpdateSongLyricsStorageTypeAsync(const int id, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type) {
-  QMetaObject::invokeMethod(this, "UpdateSongLyricsStorageType", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(bool, synced_lyrics), Q_ARG(QString, expected_lyrics), Q_ARG(int, static_cast<int>(expected_storage_type)), Q_ARG(int, static_cast<int>(storage_type)));
+void CollectionBackend::UpdateSongLyricsStorageTypeAsync(const int id, const QUrl &expected_url, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type) {
+  QMetaObject::invokeMethod(this, "UpdateSongLyricsStorageType", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(QUrl, expected_url), Q_ARG(bool, synced_lyrics), Q_ARG(QString, expected_lyrics), Q_ARG(int, static_cast<int>(expected_storage_type)), Q_ARG(int, static_cast<int>(storage_type)));
 }
 
 void CollectionBackend::UpdateLastSeen(const int directory_id, const int expire_unavailable_songs_days) {

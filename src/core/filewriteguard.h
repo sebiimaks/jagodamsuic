@@ -22,7 +22,10 @@
 
 #include "config.h"
 
+#include <optional>
+
 #include <QtGlobal>
+#include <QDateTime>
 #include <QString>
 #include <QTemporaryFile>
 
@@ -47,9 +50,21 @@ class FileWriteGuard {
   bool Commit();
 
  private:
+  struct TargetVersion {
+    quint64 device;
+    quint64 inode;
+    qint64 size;
+    QDateTime modified;
+    bool operator==(const TargetVersion &) const = default;
+  };
+  std::optional<TargetVersion> GetTargetVersion() const;
+
+  const QString original_filename_;
+  // Rename over the target of a link, leaving the link itself intact.
   QString filename_;
   QString working_filename_;
   bool active_;
+  std::optional<TargetVersion> original_version_;
   QTemporaryFile temp_file_;
 
   Q_DISABLE_COPY(FileWriteGuard)

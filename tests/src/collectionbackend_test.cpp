@@ -802,7 +802,7 @@ TEST_F(SingleSong, UpdateSongLyricsStorageType) {
 
   QSignalSpy spy(&*backend_, &CollectionBackend::SongsLyricsChanged);
 
-  backend_->UpdateSongLyricsStorageType(1, false, u"strawberry lyrics"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
+  backend_->UpdateSongLyricsStorageType(1, song_.url(), false, u"strawberry lyrics"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
 
   // Nothing more is saved to the tags after changing the storage type.
   ASSERT_EQ(1, spy.count());
@@ -825,7 +825,7 @@ TEST_F(SingleSong, UpdateSongLyricsStorageTypeChangedLyrics) {
 
   QSignalSpy spy(&*backend_, &CollectionBackend::SongsLyricsChanged);
 
-  backend_->UpdateSongLyricsStorageType(1, false, u"strawberry lyrics"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
+  backend_->UpdateSongLyricsStorageType(1, song_.url(), false, u"strawberry lyrics"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
   EXPECT_EQ(0, spy.count());
 
   const Song song = backend_->GetSongById(1);
@@ -844,11 +844,23 @@ TEST_F(SingleSong, UpdateSongLyricsStorageTypeChangedStorageType) {
 
   QSignalSpy spy(&*backend_, &CollectionBackend::SongsLyricsChanged);
 
-  backend_->UpdateSongLyricsStorageType(1, true, u"[00:01.00]Line one"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
+  backend_->UpdateSongLyricsStorageType(1, song_.url(), true, u"[00:01.00]Line one"_s, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
   EXPECT_EQ(0, spy.count());
 
   const Song song = backend_->GetSongById(1);
   EXPECT_EQ(Song::StorageType::File, song.synced_lyrics_storage_type());
+
+}
+
+TEST_F(SingleSong, LyricsWrittenToAnotherPathStayInTheDatabase) {
+
+  ASSERT_NO_FATAL_FAILURE(AddDummySong());
+  const QString lyrics = u"strawberry lyrics"_s;
+  backend_->UpdateSongLyrics(1, false, lyrics, static_cast<int>(Song::StorageType::Database), false, false);
+  QSignalSpy spy(&*backend_, &CollectionBackend::SongsLyricsChanged);
+  backend_->UpdateSongLyricsStorageType(1, QUrl::fromLocalFile(u"old.flac"_s), false, lyrics, static_cast<int>(Song::StorageType::Database), static_cast<int>(Song::StorageType::Tag));
+  EXPECT_EQ(0, spy.count());
+  EXPECT_EQ(Song::StorageType::Database, backend_->GetSongById(1).lyrics_storage_type());
 
 }
 

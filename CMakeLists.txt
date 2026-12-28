@@ -207,6 +207,7 @@ if(TARGET TagLib::TagLib)
   set(HAVE_TAGLIB_DSDIFFFILE ON)
 else()
   pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=1.12)
+  set(TAGLIB_LIBRARIES PkgConfig::TAGLIB)
 endif()
 
 find_package(GTest)
@@ -602,6 +603,9 @@ set(SOURCES
   src/tagger/taggerresult.cpp
   src/tagger/taggerbase.cpp
   src/tagger/taggertaglib.cpp
+  src/tagger/filereffactory.cpp
+  src/tagger/taglibfilereffactory.cpp
+  src/tagger/taggerfilestream.cpp
   src/tagger/taggergme.cpp
   src/tagger/taggerrequest.cpp
   src/tagger/taggerismediafilerequest.cpp

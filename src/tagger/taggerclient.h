@@ -77,6 +77,9 @@ class TaggerClient : public QObject {
 #endif
 
   TaggerResult WriteFileBlocking(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options = SaveTagsOption::Tags, const SaveTagCoverData &save_tag_cover_data = SaveTagCoverData(), const TagID3v2Version tag_id3v2_version = TagID3v2Version::Default);
+  // Fetch the latest collection values under the file's write lock. Return false to skip a stale request.
+  TaggerResult WriteFileBlocking(const QString &filename, const std::function<bool(Song &song)> &get_song, const SaveTagsOptions save_tags_options);
+  [[nodiscard]] TaggerReplyPtr WriteFileAsync(const QString &filename, const std::function<bool(Song &song)> &get_song, const SaveTagsOptions save_tags_options);
   [[nodiscard]] TaggerReplyPtr WriteFileAsync(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options = SaveTagsOption::Tags, const SaveTagCoverData &save_tag_cover_data = SaveTagCoverData(), const TagID3v2Version tag_id3v2_version = TagID3v2Version::Default);
   // Reads the tags from the file, changes them with update_song, and writes them, so only the changed tags are written, the other tags are kept as they are in the file.
   // update_song is called in the tagger thread, it returns false when the tags can't be changed, then the file is not written.
@@ -98,6 +101,8 @@ class TaggerClient : public QObject {
   TaggerResult SaveSongRatingBlocking(const QString &filename, const float rating);
 
   [[nodiscard]] TaggerReplyPtr SaveSongLyricsAsync(const QString &filename, const QString &lyrics);
+  // Check collection edits under the file lock, immediately before writing.
+  [[nodiscard]] TaggerReplyPtr SaveSongLyricsAsync(const QString &filename, const QString &lyrics, bool synced, const std::function<bool()> &can_save);
   TaggerResult SaveSongLyricsBlocking(const QString &filename, const QString &lyrics);
 
   [[nodiscard]] TaggerReplyPtr SaveSongSyncedLyricsAsync(const QString &filename, const QString &synced_lyrics);
@@ -117,10 +122,6 @@ class TaggerClient : public QObject {
  private Q_SLOTS:
   void Exit();
   void ProcessRequests();
-
- public Q_SLOTS:
-  void SaveSongsPlaycountAsync(const SongList &songs);
-  void SaveSongsRatingAsync(const SongList &songs);
 
  private:
   QThread *original_thread_;

@@ -20,6 +20,8 @@
 #ifndef TAGGERSAVELYRICSREQUEST_H
 #define TAGGERSAVELYRICSREQUEST_H
 
+#include <functional>
+
 #include <QString>
 
 #include "includes/shared_ptr.h"
@@ -32,6 +34,7 @@ class TaggerSaveLyricsRequest : public TaggerRequest {
   explicit TaggerSaveLyricsRequest(const QString &_filename);
   static SharedPtr<TaggerSaveLyricsRequest> Create(const QString &filename) { return make_shared<TaggerSaveLyricsRequest>(filename); }
   QString lyrics;
+  std::function<bool()> can_save;
   bool synced;  // Whether the lyrics are synchronized lyrics in LRC format.
 };
 

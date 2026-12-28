@@ -36,6 +36,7 @@
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
+#include "tagger/savetagsoptions.h"
 
 class QThread;
 class Thread;
@@ -83,12 +84,22 @@ class CollectionManager : public QObject {
   void SyncPlaycountAndRatingToFilesAsync();
 
  private:
+  struct PendingSongSave {
+    Song song;
+    SaveTagsOptions statistics;
+    QString lyrics;
+    QString synced_lyrics;
+  };
+
   void SyncPlaycountAndRatingToFiles();
+  PendingSongSave &PendingSaveFor(const Song &song);
   void SavePendingSongSaves();
-  static Song CurrentLyricsToSave(const SharedPtr<CollectionBackend> &backend, const Song &song);
-  void SaveLyricsToFile(const Song &song);
+  void SaveStatistics(const SongList &songs, SaveTagsOption field);
+  void SaveStatisticsToFile(const Song &song, SaveTagsOptions options);
+  void SaveLyricsToFile(const Song &song, const QString &lyrics, bool synced);
   void LyricsSaveFinished();
   void SavePendingSongSavesAndExit();
+  void BackendChangesReceived();
   void ExitBackendAndWatcher();
   void CheckExitFinished();
   static bool IsCurrentSongSaveDeferred(const Song &song, const QUrl &current_song_url);
@@ -129,14 +140,6 @@ class CollectionManager : public QObject {
   void ScanAccessChanged(const QString &message);
 
  private:
-  class PendingSongSave {
-   public:
-    Song song;
-    bool save_playcount = false;
-    bool save_rating = false;
-    bool save_lyrics = false;
-  };
-
   const SharedPtr<TaskManager> task_manager_;
   const SharedPtr<TaggerClient> tagger_client_;
 
@@ -163,7 +166,7 @@ class CollectionManager : public QObject {
 
   QUrl current_song_url_;
 
-  QMap<QUrl, SharedPtr<PendingSongSave>> pending_song_saves_;
+  QMap<QUrl, PendingSongSave> pending_song_saves_;
 
   // The sync runs in a concurrent thread using this object, so it is aborted and waited for when exiting.
   QFuture<void> sync_playcount_and_rating_future_;
@@ -174,7 +177,7 @@ class CollectionManager : public QObject {
   // Lyrics being saved to the files, the storage type is updated in the backend when they are saved, so the backend exits after them.
   int lyrics_saves_running_;
   bool exiting_;
-  bool pending_song_saves_saved_;
+  bool exit_backend_after_lyrics_saves_;
   bool backend_exiting_;
 };
 

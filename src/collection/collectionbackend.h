@@ -247,8 +247,8 @@ class CollectionBackend : public CollectionBackendInterface {
   // Updates only the lyrics and their storage type of lyrics_songs, and only the synchronized lyrics, their storage type and the LRC file mtime of synced_lyrics_songs.
   // Other changes to the songs since they were loaded, including the other lyrics, are kept.
   void UpdateSongsLyricsAsync(const SongList &lyrics_songs, const SongList &synced_lyrics_songs);
-  // Sets where the lyrics, or the synchronized lyrics when synced_lyrics is true, are stored, only if they are still the expected lyrics stored as expected.
-  void UpdateSongLyricsStorageTypeAsync(const int id, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type);
+  // Confirm a lyric write only if the song, file and lyrics still match.
+  void UpdateSongLyricsStorageTypeAsync(const int id, const QUrl &expected_url, const bool synced_lyrics, const QString &expected_lyrics, const Song::StorageType expected_storage_type, const Song::StorageType storage_type);
 
   void DeleteSongsAsync(const SongList &songs);
   void DeleteSongsByUrlsAsync(const QList<QUrl> &url);
@@ -297,7 +297,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void UpdateSongsRating(const QList<int> &id_list, const float rating, const bool save_tags = false);
   void UpdateSongLyrics(const int id, const bool synced_lyrics, const QString &lyrics, const int storage_type, const bool only_if_empty, const bool save_tags);
   void UpdateSongsLyrics(const SongList &lyrics_songs, const SongList &synced_lyrics_songs);
-  void UpdateSongLyricsStorageType(const int id, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type);
+  void UpdateSongLyricsStorageType(const int id, const QUrl &expected_url, const bool synced_lyrics, const QString &expected_lyrics, const int expected_storage_type, const int storage_type);
 
   void UpdateLastSeen(const int directory_id, const int expire_unavailable_songs_days);
   void ExpireSongs(const int directory_id, const int expire_unavailable_songs_days);
@@ -326,6 +326,7 @@ class CollectionBackend : public CollectionBackendInterface {
   void SongsRatingChanged(const SongList &songs, const bool save_tags);
   void SongsLyricsChanged(const SongList &songs, const bool save_lyrics_tags, const bool save_synced_lyrics_tags);
 
+  void PendingChangesProcessed();
   void ExitFinished();
 
   void Error(const QString &error);
