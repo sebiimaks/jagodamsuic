@@ -146,8 +146,8 @@ class GstEnginePipelineTest {
     return pipeline.playbin3_support_ && pipeline.playbin3_enabled_;
   }
 
-  static void SyncAudioSink(GstEnginePipeline &pipeline) {
-    g_object_set(G_OBJECT(pipeline.audiosink_), "sync", TRUE, nullptr);
+  static GstElement *AudioSink(GstEnginePipeline &pipeline) {
+    return pipeline.audiosink_;
   }
 
   // Connects a handler to a signal of the playbin, the handler runs after the handler of the pipeline, which was connected first.
@@ -1395,7 +1395,23 @@ struct GaplessHandoff {
   GstEnginePipeline *pipeline = nullptr;
   QUrl next_url;
   std::atomic<bool> requested{false};
+  bool awaiting_buffer = false;
+  std::atomic<int> streams_with_audio{0};
 };
+
+// The first STREAM_START bus message can arrive after the next URI was set.
+// Count the first buffer of each stream at the sink independently of URL changes.
+GstPadProbeReturn CountAudioStreams(GstPad *, GstPadProbeInfo *info, gpointer data) {
+  auto *handoff = static_cast<GaplessHandoff*>(data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_STREAM_START) handoff->awaiting_buffer = true;
+  }
+  else if (handoff->awaiting_buffer) {
+    handoff->awaiting_buffer = false;
+    ++handoff->streams_with_audio;
+  }
+  return GST_PAD_PROBE_OK;
+}
 
 void Playbin3AboutToFinishCallback(GstElement *, gpointer data) {
   auto *handoff = static_cast<GaplessHandoff*>(data);
@@ -1428,7 +1444,12 @@ TEST(GstEnginePipelineTest, Playbin3CompletesNextStreamBeforeTeardown) {
   QString error;
   ASSERT_TRUE(pipeline.InitFromUrl(url, url, url.toEncoded(), 0, 0, 0.0, error)) << error.toStdString();
   // Synchronize the sink to the clock so the short file lasts through setup.
-  GstEnginePipelineTest::SyncAudioSink(pipeline);
+  GstElement *sink = GstEnginePipelineTest::AudioSink(pipeline);
+  g_object_set(G_OBJECT(sink), "sync", TRUE, nullptr);
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  ASSERT_NE(nullptr, pad);
+  gst_pad_add_probe(pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_BUFFER), CountAudioStreams, &handoff, nullptr);
+  gst_object_unref(pad);
   handoff.pipeline = &pipeline;
   handoff.next_url = next_url;
   GstEnginePipelineTest::ConnectPlaybinSignal(pipeline, "about-to-finish", G_CALLBACK(Playbin3AboutToFinishCallback), &handoff);
@@ -1440,6 +1461,7 @@ TEST(GstEnginePipelineTest, Playbin3CompletesNextStreamBeforeTeardown) {
   // Stopping playbin3 while it is setting up the next stream can deadlock.
   ASSERT_TRUE(WaitFor([&finished]() { return finished; }));
   EXPECT_TRUE(handoff.requested.load());
+  EXPECT_EQ(2, handoff.streams_with_audio.load());
   EXPECT_EQ(1, pipeline.track_changes());
   EXPECT_EQ(next_url, pipeline.media_url());
 
