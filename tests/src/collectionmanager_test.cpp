@@ -39,6 +39,7 @@
 #include <QThreadPool>
 #include <QSet>
 #include <QElapsedTimer>
+#include <QSemaphore>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
@@ -164,6 +165,7 @@ class CollectionManagerTest : public ::testing::Test {
     song.set_filetype(Song::FileType::MPEG);
     song.set_directory_id(1);
     song.set_title(name);
+    song.set_artist(u"Test artist"_s);
     song.set_mtime(1);
     song.set_ctime(1);
     song.set_filesize(1);
@@ -171,6 +173,29 @@ class CollectionManagerTest : public ::testing::Test {
     const SongList songs = collection_manager_->backend()->GetSongsByUrl(song.url());
     ASSERT_EQ(1, songs.count());
     song = songs.first();
+  }
+
+  void QueueTagSaves(const Song &song) {
+    const auto backend = collection_manager_->backend();
+    backend->UpdatePlayCount(song.artist(), song.title(), 7, true);
+    backend->UpdateSongRating(song.id(), 0.8F, true);
+    backend->UpdateSongLyrics(song.id(), false, u"Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
+    backend->UpdateSongLyrics(song.id(), true, u"[00:01.00]Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
+  }
+
+  void CheckSkippedTagSaves(const Song &original) const {
+    QFile sample(u":/audio/strawberry.mp3"_s);
+    QFile file(original.url().toLocalFile());
+    ASSERT_TRUE(sample.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(sample.readAll(), file.readAll());
+    const Song current = collection_manager_->backend()->GetSongById(original.id());
+    EXPECT_EQ(7U, current.playcount());
+    EXPECT_FLOAT_EQ(0.8F, current.rating());
+    EXPECT_EQ(u"Lyrics"_s, current.lyrics());
+    EXPECT_EQ(u"[00:01.00]Lyrics"_s, current.synced_lyrics());
+    EXPECT_EQ(Song::StorageType::Database, current.lyrics_storage_type());
+    EXPECT_EQ(Song::StorageType::Database, current.synced_lyrics_storage_type());
   }
 };
 
@@ -383,9 +408,7 @@ TEST_F(CollectionManagerTest, DeferredTagsSkipMovedFilesAndNewCueTracks) {
     ASSERT_NO_FATAL_FAILURE(AddTestMp3(moved ? u"original.mp3"_s : u"shared.mp3"_s, original));
     originals << original;
     collection_manager_->CurrentSongChanged(original);
-    backend->UpdateSongRating(original.id(), 0.8F, true);
-    backend->UpdateSongLyrics(original.id(), false, u"Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
-    backend->UpdateSongLyrics(original.id(), true, u"[00:01.00]Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
+    QueueTagSaves(original);
     if (moved) {
       // Another file now occupies the old location.
       const QString destination = temp_dir_.filePath(u"moved.mp3"_s);
@@ -402,19 +425,86 @@ TEST_F(CollectionManagerTest, DeferredTagsSkipMovedFilesAndNewCueTracks) {
   }
 
   ASSERT_TRUE(Exit());
-  QFile sample(u":/audio/strawberry.mp3"_s);
-  ASSERT_TRUE(sample.open(QIODevice::ReadOnly));
-  const QByteArray pristine = sample.readAll();
   for (const Song &original : originals) {
-    QFile file(original.url().toLocalFile());
-    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    EXPECT_EQ(pristine, file.readAll());
-    const Song current = backend->GetSongById(original.id());
-    EXPECT_EQ(u"Lyrics"_s, current.lyrics());
-    EXPECT_EQ(u"[00:01.00]Lyrics"_s, current.synced_lyrics());
-    EXPECT_EQ(Song::StorageType::Database, current.lyrics_storage_type());
-    EXPECT_EQ(Song::StorageType::Database, current.synced_lyrics_storage_type());
+    CheckSkippedTagSaves(original);
   }
+
+}
+
+TEST_F(CollectionManagerTest, SyncAndDeferredSavesSkipUnavailableSongs) {
+
+  const auto backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  Song song;
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"unavailable.mp3"_s, song));
+  collection_manager_->CurrentSongChanged(song);
+  QueueTagSaves(song);
+
+  // A new file can occupy the missing song's path before another scan.
+  backend->MarkSongsUnavailable({song});
+  ASSERT_TRUE(backend->GetSongById(song.id()).unavailable());
+  collection_manager_->SyncPlaycountAndRatingToFilesAsync();
+  ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+  CheckSkippedTagSaves(song);
+  ASSERT_TRUE(Exit());
+  CheckSkippedTagSaves(song);
+
+}
+
+TEST_F(CollectionManagerTest, QueuedTagSavesRecheckTheSongAndLyricsWhenTheTaggerIsReady) {
+
+  const auto backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  Song moved;
+  Song unavailable;
+  Song edited;
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"original.mp3"_s, moved));
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"unavailable.mp3"_s, unavailable));
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"edited.mp3"_s, edited));
+  Song original;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(edited.url().toLocalFile(), &original).success());
+
+  // No playback deferral. Hold the tagger until the database changes have
+  // overtaken the queued requests, including both kinds of lyrics.
+  {
+    const auto paused = make_shared<QSemaphore>();
+    const auto resume = make_shared<QSemaphore>();
+    const auto release = qScopeGuard([resume]() { resume->release(); });
+    ASSERT_TRUE(QMetaObject::invokeMethod(tagger_client_raw_, [paused, resume]() {
+      paused->release();
+      EXPECT_TRUE(resume->tryAcquire(1, 10000));
+    }, Qt::QueuedConnection));
+    ASSERT_TRUE(paused->tryAcquire(1, 10000));
+    QueueTagSaves(moved);
+    QueueTagSaves(unavailable);
+    QueueTagSaves(edited);
+    const QString destination = temp_dir_.filePath(u"moved.mp3"_s);
+    ASSERT_TRUE(QFile::copy(moved.url().toLocalFile(), destination));
+    backend->SongPathChanged(moved, QFileInfo(destination), {});
+    ASSERT_EQ(QUrl::fromLocalFile(destination), backend->GetSongById(moved.id()).url());
+    backend->MarkSongsUnavailable({unavailable});
+    ASSERT_TRUE(backend->GetSongById(unavailable.id()).unavailable());
+    backend->UpdateSongLyrics(edited.id(), false, u"Updated"_s, static_cast<int>(Song::StorageType::Database), false, false);
+    backend->UpdateSongLyrics(edited.id(), true, u"[00:02.00]Updated"_s, static_cast<int>(Song::StorageType::Database), false, false);
+  }
+
+  ASSERT_TRUE(Exit());
+  CheckSkippedTagSaves(moved);
+  CheckSkippedTagSaves(unavailable);
+  // Only the statistics are still eligible for writing to the edited file.
+  Song saved;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(edited.url().toLocalFile(), &saved).success());
+  EXPECT_EQ(7U, saved.playcount());
+  EXPECT_FLOAT_EQ(0.8F, saved.rating());
+  EXPECT_EQ(original.lyrics(), saved.lyrics());
+  EXPECT_EQ(original.synced_lyrics(), saved.synced_lyrics());
+  const Song current = backend->GetSongById(edited.id());
+  EXPECT_EQ(u"Updated"_s, current.lyrics());
+  EXPECT_EQ(u"[00:02.00]Updated"_s, current.synced_lyrics());
+  EXPECT_EQ(Song::StorageType::Database, current.lyrics_storage_type());
+  EXPECT_EQ(Song::StorageType::Database, current.synced_lyrics_storage_type());
 
 }
 

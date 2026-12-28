@@ -40,6 +40,8 @@ QString TaggerResult::error_string() const {
       return QObject::tr("Could not save file");
     case ErrorCode::CustomError:
       return error_text;
+    case ErrorCode::Skipped:
+      return QObject::tr("The file no longer needs this change");
   }
 
   return QObject::tr("Unknown error");

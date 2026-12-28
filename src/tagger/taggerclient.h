@@ -101,6 +101,8 @@ class TaggerClient : public QObject {
   TaggerResult SaveSongRatingBlocking(const QString &filename, const float rating);
 
   [[nodiscard]] TaggerReplyPtr SaveSongLyricsAsync(const QString &filename, const QString &lyrics);
+  // Check collection edits under the file lock, immediately before writing.
+  [[nodiscard]] TaggerReplyPtr SaveSongLyricsAsync(const QString &filename, const QString &lyrics, bool synced, const std::function<bool()> &can_save);
   TaggerResult SaveSongLyricsBlocking(const QString &filename, const QString &lyrics);
 
   [[nodiscard]] TaggerReplyPtr SaveSongSyncedLyricsAsync(const QString &filename, const QString &synced_lyrics);
@@ -120,10 +122,6 @@ class TaggerClient : public QObject {
  private Q_SLOTS:
   void Exit();
   void ProcessRequests();
-
- public Q_SLOTS:
-  void SaveSongsPlaycountAsync(const SongList &songs);
-  void SaveSongsRatingAsync(const SongList &songs);
 
  private:
   QThread *original_thread_;

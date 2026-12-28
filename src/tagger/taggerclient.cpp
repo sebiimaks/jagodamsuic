@@ -300,11 +300,15 @@ void TaggerClient::ProcessRequest(TaggerRequestPtr request) {
     result = SaveSongRatingBlocking(save_rating_request->filename, save_rating_request->rating);
   }
   else if (TaggerSaveLyricsRequestPtr save_lyrics_request = dynamic_pointer_cast<TaggerSaveLyricsRequest>(request)) {
-    if (save_lyrics_request->synced) {
-      result = SaveSongSyncedLyricsBlocking(save_lyrics_request->filename, save_lyrics_request->lyrics);
+    const TaggerFileLocks::Locker l(&file_locks_, save_lyrics_request->filename, TaggerFileLocks::Mode::Write);
+    if (save_lyrics_request->can_save && !save_lyrics_request->can_save()) {
+      result = TaggerResult::ErrorCode::Skipped;
+    }
+    else if (save_lyrics_request->synced) {
+      result = tagger_.SaveSongSyncedLyrics(save_lyrics_request->filename, save_lyrics_request->lyrics);
     }
     else {
-      result = SaveSongLyricsBlocking(save_lyrics_request->filename, save_lyrics_request->lyrics);
+      result = tagger_.SaveSongLyrics(save_lyrics_request->filename, save_lyrics_request->lyrics);
     }
   }
   else {
@@ -569,16 +573,6 @@ TaggerResult TaggerClient::SaveSongPlaycountBlocking(const QString &filename, co
 
 }
 
-void TaggerClient::SaveSongsPlaycountAsync(const SongList &songs) {
-
-  Q_ASSERT(exited_ || QThread::currentThread() != thread());
-
-  for (const Song &song : songs) {
-    (void)SaveSongPlaycountAsync(song.url().toLocalFile(), song.playcount());
-  }
-
-}
-
 TaggerResult TaggerClient::SaveSongRatingBlocking(const QString &filename, const float rating) {
 
   const TaggerFileLocks::Locker l(&file_locks_, filename, TaggerFileLocks::Mode::Write);
@@ -603,16 +597,6 @@ TaggerReplyPtr TaggerClient::SaveSongRatingAsync(const QString &filename, const 
 
 }
 
-void TaggerClient::SaveSongsRatingAsync(const SongList &songs) {
-
-  Q_ASSERT(exited_ || QThread::currentThread() != thread());
-
-  for (const Song &song : songs) {
-    (void)SaveSongRatingAsync(song.url().toLocalFile(), song.rating());
-  }
-
-}
-
 TaggerResult TaggerClient::SaveSongLyricsBlocking(const QString &filename, const QString &lyrics) {
 
   const TaggerFileLocks::Locker l(&file_locks_, filename, TaggerFileLocks::Mode::Write);
@@ -622,6 +606,12 @@ TaggerResult TaggerClient::SaveSongLyricsBlocking(const QString &filename, const
 
 TaggerReplyPtr TaggerClient::SaveSongLyricsAsync(const QString &filename, const QString &lyrics) {
 
+  return SaveSongLyricsAsync(filename, lyrics, false, {});
+
+}
+
+TaggerReplyPtr TaggerClient::SaveSongLyricsAsync(const QString &filename, const QString &lyrics, const bool synced, const std::function<bool()> &can_save) {
+
   Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   TaggerReplyPtr reply = TaggerReply::Create<TaggerReply>(filename);
@@ -630,7 +620,8 @@ TaggerReplyPtr TaggerClient::SaveSongLyricsAsync(const QString &filename, const 
   request->reply = reply;
   request->filename = filename;
   request->lyrics = lyrics;
-  request->synced = false;
+  request->synced = synced;
+  request->can_save = can_save;
 
   EnqueueRequest(request);
 
@@ -647,18 +638,6 @@ TaggerResult TaggerClient::SaveSongSyncedLyricsBlocking(const QString &filename,
 
 TaggerReplyPtr TaggerClient::SaveSongSyncedLyricsAsync(const QString &filename, const QString &synced_lyrics) {
 
-  Q_ASSERT(exited_ || QThread::currentThread() != thread());
-
-  TaggerReplyPtr reply = TaggerReply::Create<TaggerReply>(filename);
-
-  TaggerSaveLyricsRequestPtr request = TaggerSaveLyricsRequest::Create(filename);
-  request->reply = reply;
-  request->filename = filename;
-  request->lyrics = synced_lyrics;
-  request->synced = true;
-
-  EnqueueRequest(request);
-
-  return reply;
+  return SaveSongLyricsAsync(filename, synced_lyrics, true, {});
 
 }
