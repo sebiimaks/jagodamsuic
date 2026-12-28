@@ -22,9 +22,12 @@
 #include "gtest_include.h"
 #include "gmock_include.h"
 
+#include <atomic>
 #include <string>
 #include <functional>
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
 #include <QImage>
 #include <QDir>
@@ -42,9 +45,20 @@
 #include <QCryptographicHash>
 #include <QThread>
 #include <QEventLoop>
+#include <QPointer>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTest>
 #include <QSemaphore>
 
+#ifdef Q_OS_UNIX
+#  include <csignal>
+#  include <sys/resource.h>
+#endif
+
 #include <taglib/tstring.h>
+#include <taglib/fileref.h>
+#include <taglib/tag.h>
 #include <taglib/asffile.h>
 #include <taglib/asftag.h>
 #include <taglib/asfattribute.h>
@@ -2152,6 +2166,114 @@ TEST_F(TaggerTest, TestM4AAudioFileTagging) {
     EXPECT_FALSE(sha256sum.isEmpty());
     // EXPECT_EQ(sha256sum, sha256sum_notags);
   }
+
+}
+
+// Updating another field should keep the full recording date, including the month and day.
+TEST_F(TaggerTest, TestMP3AudioFileWriteKeepsDate) {
+
+  TemporaryResource r(u":/audio/strawberry.mp3"_s);
+
+  const auto recording_time = [&r]() {
+    TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.hasID3v2Tag()) return QString();
+    const TagLib::ID3v2::FrameList frames = file.ID3v2Tag()->frameList("TDRC");
+    return frames.isEmpty() ? QString() : TaggerTagLib::TagLibStringToQString(frames.front()->toString());
+  };
+
+  {
+    TagLib::MPEG::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    TagLib::ID3v2::Tag *tag = file.ID3v2Tag(true);
+    tag->removeFrames("TDRC");
+    TagLib::ID3v2::TextIdentificationFrame *frame = new TagLib::ID3v2::TextIdentificationFrame("TDRC", TagLib::String::UTF8);
+    frame->setText("2001-05-03");
+    tag->addFrame(frame);
+    ASSERT_TRUE(file.save(TagLib::MPEG::File::ID3v2));
+  }
+
+  // Saving the tags keeps the date.
+  Song song = ReadSongFromFile(r.fileName());
+  ASSERT_EQ(2001, song.year());
+  song.set_title(u"New Title"_s);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(u"2001-05-03"_s, recording_time());
+
+  // A changed year is written.
+  song.set_year(2002);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(u"2002"_s, recording_time());
+  EXPECT_EQ(2002, ReadSongFromFile(r.fileName()).year());
+
+}
+
+TEST_F(TaggerTest, TestFLACAudioFileWriteKeepsDate) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+
+  const auto date = [&r]() {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.hasXiphComment()) return QStringList();
+    const TagLib::Ogg::FieldListMap map = file.xiphComment()->fieldListMap();
+    QStringList values;
+    if (!map.contains("DATE")) return values;
+    for (const TagLib::String &value : map["DATE"]) {
+      values << TaggerTagLib::TagLibStringToQString(value);
+    }
+    return values;
+  };
+
+  {
+    TagLib::FLAC::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.xiphComment(true)->addField("DATE", "2001-05-03", true);
+    ASSERT_TRUE(file.save());
+  }
+
+  // Saving the tags keeps the date.
+  Song song = ReadSongFromFile(r.fileName());
+  ASSERT_EQ(2001, song.year());
+  song.set_title(u"New Title"_s);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(QStringList() << u"2001-05-03"_s, date());
+
+  // A changed year is written.
+  song.set_year(2002);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(QStringList() << u"2002"_s, date());
+  EXPECT_EQ(2002, ReadSongFromFile(r.fileName()).year());
+
+}
+
+TEST_F(TaggerTest, TestMP4AudioFileWriteKeepsDate) {
+
+  TemporaryResource r(u":/audio/strawberry.m4a"_s);
+
+  const auto date = [&r]() {
+    TagLib::MP4::File file(TagLibFileName(r.fileName()).data());
+    if (!file.isValid() || !file.tag()->contains("\251day")) return QString();
+    return TaggerTagLib::TagLibStringToQString(file.tag()->item("\251day").toStringList().toString());
+  };
+
+  {
+    TagLib::MP4::File file(TagLibFileName(r.fileName()).data());
+    ASSERT_TRUE(file.isValid());
+    file.tag()->setItem("\251day", TagLib::StringList("2001-05-03"));
+    ASSERT_TRUE(file.save());
+  }
+
+  // Saving the tags keeps the date.
+  Song song = ReadSongFromFile(r.fileName());
+  ASSERT_EQ(2001, song.year());
+  song.set_title(u"New Title"_s);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(u"2001-05-03"_s, date());
+
+  // A changed year is written.
+  song.set_year(2002);
+  ASSERT_TRUE(WriteSongToFile(song, r.fileName()).success());
+  EXPECT_EQ(u"2002"_s, date());
+  EXPECT_EQ(2002, ReadSongFromFile(r.fileName()).year());
 
 }
 
@@ -4297,6 +4419,238 @@ TEST(TaggerGMETest, VGMNonASCIIStrings) {
   EXPECT_EQ(u"Grüße"_s, song.album());
   EXPECT_EQ(u"Björk"_s, song.artist());
   EXPECT_EQ(1994, song.year());
+
+}
+
+#ifdef Q_OS_UNIX
+// Regression test: files on GVFS mounts are edited as a temporary copy which is renamed over the original, which only needs write permission on the directory, so a read-only file was changed, while writing it directly fails.
+TEST_F(TaggerTest, TestGVFSReadOnlyFileIsNotWritten) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  // A path with a gvfs directory is handled as a file on a GVFS mount.
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"gvfs"_s));
+  const QString filename = temp_dir.filePath(u"gvfs/strawberry.mp3"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+  ASSERT_TRUE(QFile::setPermissions(filename, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+
+  const auto file_data = [&filename]() {
+    QFile file(filename);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+
+  // A writable file is written.
+  Song song;
+  song.set_title(u"Written on GVFS"_s);
+  ASSERT_TRUE(WriteSongToFile(song, filename).success());
+  EXPECT_EQ(u"Written on GVFS"_s, ReadSongFromFile(filename).title());
+
+  // A read-only file is not written.
+  ASSERT_TRUE(QFile::setPermissions(filename, QFileDevice::ReadOwner));
+  const auto restore_permissions = qScopeGuard([&filename]() { QFile::setPermissions(filename, QFileDevice::ReadOwner | QFileDevice::WriteOwner); });
+  if (QFileInfo(filename).isWritable()) {
+    GTEST_SKIP() << "The file is still writable, like when running as root.";
+  }
+  const QByteArray data = file_data();
+  ASSERT_FALSE(data.isEmpty());
+  song.set_title(u"Not written"_s);
+  EXPECT_FALSE(WriteSongToFile(song, filename).success());
+  EXPECT_EQ(data, file_data());
+  EXPECT_EQ(QFileDevice::ReadOwner, QFile::permissions(filename) & (QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+
+}
+#endif
+
+#ifdef Q_OS_UNIX
+// Simulate a full disk by preventing a temporary MP3 from growing. TagLib can report success even when the underlying write fails.
+TEST_F(TaggerTest, TestFailedWriteIsReported) {
+
+  // A large cover which doesn't fit in the padding of the tag, so the file grows.
+  // The pixels are noise, which can't be compressed.
+  QImage image(256, 256, QImage::Format_RGB32);
+  quint32 noise = 1;
+  for (int y = 0; y < image.height(); ++y) {
+    for (int x = 0; x < image.width(); ++x) {
+      noise = noise * 1664525U + 1013904223U;
+      image.setPixel(x, y, noise >> 8);
+    }
+  }
+  QByteArray cover_data;
+  {
+    QBuffer buffer(&cover_data);
+    ASSERT_TRUE(buffer.open(QIODevice::WriteOnly));
+    ASSERT_TRUE(image.save(&buffer, "PNG"));
+  }
+  ASSERT_GT(cover_data.size(), 100000);
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  // A path with a gvfs directory is handled as a file on a GVFS mount, which is edited as a temporary copy.
+  ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"gvfs"_s));
+
+  for (const QString &filename : QStringList({ temp_dir.filePath(u"strawberry.mp3"_s), temp_dir.filePath(u"gvfs/strawberry.mp3"_s) })) {
+    SCOPED_TRACE(filename.toStdString());
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+    ASSERT_TRUE(QFile::setPermissions(filename, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+
+    const auto file_data = [&filename]() {
+      QFile file(filename);
+      return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    const QByteArray original_data = file_data();
+    ASSERT_FALSE(original_data.isEmpty());
+
+    TaggerResult result;
+    {
+      struct rlimit original_limit {};
+      ASSERT_EQ(0, getrlimit(RLIMIT_FSIZE, &original_limit));
+      const auto original_handler = std::signal(SIGXFSZ, SIG_IGN);
+      ASSERT_NE(SIG_ERR, original_handler);
+      const auto restore = qScopeGuard([&original_limit, original_handler]() {
+        EXPECT_EQ(0, setrlimit(RLIMIT_FSIZE, &original_limit));
+        std::signal(SIGXFSZ, original_handler);
+      });
+      struct rlimit limit = original_limit;
+      limit.rlim_cur = static_cast<rlim_t>(original_data.size());
+      ASSERT_EQ(0, setrlimit(RLIMIT_FSIZE, &limit));
+      result = tagger_client_->SaveCoverBlocking(filename, SaveTagCoverData(cover_data, u"image/png"_s));
+    }
+
+    EXPECT_FALSE(result.success());
+    EXPECT_EQ(TaggerResult::ErrorCode::FileSaveError, result.error_code);
+    // On GVFS mounts the temporary copy is not copied back, so the original is not changed.
+    if (filename.contains(u"/gvfs/"_s)) {
+      EXPECT_EQ(original_data, file_data());
+    }
+
+    // Without the limit the cover is saved.
+    ASSERT_TRUE(WriteCoverToFile(filename, SaveTagCoverData(cover_data, u"image/png"_s)).success());
+    EXPECT_FALSE(ReadCoverFromFile(filename).isNull());
+  }
+
+}
+#endif
+
+TEST_F(TaggerTest, CombinedStatisticsWriteKeepsExternalTagChanges) {
+
+  SaveTagsOptions options;
+  options.setFlag(SaveTagsOption::Playcount);
+  options.setFlag(SaveTagsOption::Rating);
+  for (const QString &resource : {u":/audio/strawberry.flac"_s, u":/audio/strawberry.mp3"_s}) {
+    SCOPED_TRACE(resource.toStdString());
+    TemporaryResource r(resource);
+    Song stale = ReadSongFromFile(r.fileName());
+    stale.set_playcount(17);
+    stale.set_rating(0.8F);
+
+    // Another editor changes the file after Jagoda queues the statistics.
+    {
+      TagLib::FileRef file(TagLibFileName(r.fileName()).data());
+      ASSERT_FALSE(file.isNull());
+      ASSERT_NE(nullptr, file.tag());
+      file.tag()->setTitle("Edited after queueing");
+      ASSERT_TRUE(file.save());
+    }
+
+    ASSERT_TRUE(tagger_client_->WriteFileBlocking(r.fileName(), stale, options).success());
+    const Song saved = ReadSongFromFile(r.fileName());
+    EXPECT_EQ(u"Edited after queueing"_s, saved.title());
+    EXPECT_EQ(17U, saved.playcount());
+    EXPECT_EQ(0.8F, saved.rating());
+
+    // A missing rating in the collection is different from deliberately
+    // clearing one. Saving a new play count must preserve the existing rating.
+    stale.set_rating(-1.0F);
+    stale.set_playcount(18);
+    ASSERT_TRUE(tagger_client_->WriteFileBlocking(r.fileName(), stale, options).success());
+    const Song updated = ReadSongFromFile(r.fileName());
+    EXPECT_EQ(18U, updated.playcount());
+    EXPECT_EQ(0.8F, updated.rating());
+    stale.set_rating(0.0F);
+    ASSERT_TRUE(tagger_client_->WriteFileBlocking(r.fileName(), stale, options).success());
+    EXPECT_LE(ReadSongFromFile(r.fileName()).rating(), 0.0F);
+  }
+
+}
+
+TEST_F(TaggerTest, TestTaggerClientWriteFileGetsSongWhileFileIsLocked) {
+
+  TemporaryResource r(u":/audio/strawberry.mp3"_s);
+  SaveTagsOptions save_tags_options;
+  save_tags_options.setFlag(SaveTagsOption::Rating);
+
+  TaggerReplyPtr newer_reply;
+  const TaggerResult result = tagger_client_->WriteFileBlocking(r.fileName(), [this, &r, &newer_reply](Song &song) {
+    newer_reply = tagger_client_->SaveSongRatingAsync(r.fileName(), 0.8F);
+    // Give the worker time to attempt the newer rating while the first write holds the file lock.
+    QThread::msleep(200);
+    song.set_rating(0.4F);
+    return true;
+  }, save_tags_options);
+  ASSERT_TRUE(result.success());
+  ASSERT_TRUE(newer_reply);
+  QSignalSpy finished(newer_reply.data(), &TaggerReply::Finished);
+  ASSERT_TRUE(QTest::qWaitFor([&finished]() { return !finished.isEmpty(); }, 10000));
+  EXPECT_TRUE(newer_reply->result().success());
+  EXPECT_EQ(0.8F, ReadSongFromFile(r.fileName()).rating());
+
+  // If the song disappeared while queued, skip the write entirely.
+  QFile file(r.fileName());
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const QByteArray data = file.readAll();
+  file.close();
+  EXPECT_TRUE(tagger_client_->WriteFileBlocking(r.fileName(), [](Song &song) {
+    song.set_rating(0.2F);
+    return false;
+  }, save_tags_options).success());
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  EXPECT_EQ(data, file.readAll());
+
+}
+
+TEST_F(TaggerTest, TestReplyIsDeletedInItsOwnThread) {
+
+  TemporaryResource r(u":/audio/strawberry.flac"_s);
+
+  // Block the tagger thread, so the reference to the reply is released here before the request is processed, and the tagger thread releases the last reference.
+  QSemaphore blocker;
+  QMetaObject::invokeMethod(tagger_client_, [&blocker]() { blocker.acquire(); }, Qt::QueuedConnection);
+
+  const auto deleted_in_thread = make_shared<std::atomic<QThread*>>(nullptr);
+  {
+    TaggerReplyPtr reply = tagger_client_->SaveSongPlaycountAsync(r.fileName(), 5);
+    // Without a context object, the functor is called directly, in the thread which deletes the reply.
+    QObject::connect(&*reply, &QObject::destroyed, [deleted_in_thread]() {
+      deleted_in_thread->store(QThread::currentThread());
+    });
+  }
+
+  blocker.release();
+  ASSERT_TRUE(QTest::qWaitFor([&deleted_in_thread]() { return deleted_in_thread->load() != nullptr; }, 10000));
+  EXPECT_EQ(QThread::currentThread(), deleted_in_thread->load());
+
+}
+
+TEST_F(TaggerTest, ReplySurvivesDeferredDeletionUntilBothFinishedSignals) {
+
+  TaggerReadFileReplyPtr reply = TaggerReply::Create<TaggerReadFileReply>(u"track.flac"_s);
+  QPointer<TaggerReadFileReply> pending(reply.data());
+  QSignalSpy base_finished(reply.data(), &TaggerReply::Finished);
+  QSignalSpy read_finished(reply.data(), &TaggerReadFileReply::Finished);
+  reply->Finish();
+  reply.clear();
+
+  // Qt can process deferred deletes separately before the queued completion.
+  QCoreApplication::sendPostedEvents(pending.data(), QEvent::DeferredDelete);
+  ASSERT_FALSE(pending.isNull());
+  EXPECT_TRUE(base_finished.isEmpty());
+  EXPECT_TRUE(read_finished.isEmpty());
+  QCoreApplication::sendPostedEvents(pending.data(), QEvent::MetaCall);
+  EXPECT_EQ(1, base_finished.size());
+  EXPECT_EQ(1, read_finished.size());
+  ASSERT_FALSE(pending.isNull());
+  QCoreApplication::sendPostedEvents(pending.data(), QEvent::DeferredDelete);
+  EXPECT_TRUE(pending.isNull());
 
 }
 

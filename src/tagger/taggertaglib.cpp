@@ -21,11 +21,14 @@
 #include "config.h"
 
 #include "taggertaglib.h"
+#include "taglibfilereffactory.h"
+#include "taggerfilestream.h"
 
 #ifdef HAVE_STREAMTAGREADER
 #  include "streamtagreader.h"
 #endif
 
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <algorithm>
@@ -36,7 +39,6 @@
 #include <taglib/fileref.h>
 #include <taglib/tbytevector.h>
 #include <taglib/tfile.h>
-#include <taglib/tfilestream.h>
 #include <taglib/tlist.h>
 #include <taglib/tstring.h>
 #include <taglib/tstringlist.h>
@@ -299,6 +301,10 @@ QString NumberWithTotal(const int number, const QString &previous_value) {
 
 }
 
+bool IsSameRating(const float rating1, const float rating2) {
+  return (rating1 <= 0.0F && rating2 <= 0.0F) || std::abs(rating1 - rating2) < 0.001F;
+}
+
 // Returns whether the comments frame has data of iTunes, like the gapless and normalization info, which is not a comment.
 bool IsITunesCommentsFrame(const TagLib::ID3v2::Frame *frame) {
 
@@ -487,46 +493,6 @@ void ClearTags(Song *song) {
 
 }  // namespace
 
-class FileRefFactory {
- public:
-  FileRefFactory() = default;
-  virtual ~FileRefFactory() = default;
-  virtual TagLib::IOStream *GetReadOnlyStream(const QString &filename) = 0;
-  virtual TagLib::IOStream *GetReadWriteStream(const QString &filename) = 0;
-  virtual TagLib::FileRef *GetFileRef(TagLib::IOStream *iostream) = 0;
-
- private:
-  Q_DISABLE_COPY(FileRefFactory)
-};
-
-class TagLibFileRefFactory : public FileRefFactory {
- public:
-  TagLibFileRefFactory() = default;
-
-  TagLib::IOStream *GetReadOnlyStream(const QString &filename) override {
-#ifdef Q_OS_WIN32
-    return new TagLib::FileStream(filename.toStdWString().c_str(), true);
-#else
-    return new TagLib::FileStream(QFile::encodeName(filename).constData(), true);
-#endif
-  }
-
-  TagLib::IOStream *GetReadWriteStream(const QString &filename) override {
-#ifdef Q_OS_WIN32
-    return new TagLib::FileStream(filename.toStdWString().c_str(), false);
-#else
-    return new TagLib::FileStream(QFile::encodeName(filename).constData(), false);
-#endif
-  }
-
-  TagLib::FileRef *GetFileRef(TagLib::IOStream *iostream) override {
-    return new TagLib::FileRef(iostream);
-  }
-
- private:
-  Q_DISABLE_COPY(TagLibFileRefFactory)
-};
-
 TaggerTagLib::TaggerTagLib() : factory_(new TagLibFileRefFactory) {}
 
 TaggerTagLib::~TaggerTagLib() {
@@ -653,6 +619,17 @@ bool TaggerTagLib::SaveFile(TagLib::FileRef *fileref, const TagID3v2Version tag_
 
   // TagLib can't save TrueAudio files with ID3v2.3 tags, they are saved with ID3v2.4.
   return fileref->save();
+
+}
+
+// Closes the stream after the file is saved, returns false when writing the file failed, TagLib returns success when saving even when the writes failed.
+bool TaggerTagLib::CloseWriteStream(TagLib::IOStream *stream) {
+
+  if (TaggerFileStream *file_stream = dynamic_cast<TaggerFileStream*>(stream)) {
+    return file_stream->Close();
+  }
+
+  return true;
 
 }
 
@@ -1470,9 +1447,21 @@ TaggerResult TaggerTagLib::WriteFile(const QString &filename, const Song &song, 
   }
 
   const bool save_tags = save_tags_options.testFlag(SaveTagsOption::Tags);
-  const bool save_playcount = save_tags_options.testFlag(SaveTagsOption::Playcount);
-  const bool save_rating = save_tags_options.testFlag(SaveTagsOption::Rating);
+  bool save_playcount = save_tags_options.testFlag(SaveTagsOption::Playcount);
+  bool save_rating = save_tags_options.testFlag(SaveTagsOption::Rating);
   const bool save_cover = save_tags_options.testFlag(SaveTagsOption::Cover);
+
+  // Compare before opening for writing so an unchanged file on GVFS need not be copied.
+  if ((save_playcount || save_rating) && !save_tags && !save_cover) {
+    Song file_song;
+    const TaggerResult result = ReadFile(filename, &file_song);
+    if (!result.success()) return result;
+
+    save_playcount = save_playcount && file_song.playcount() != song.playcount();
+    // As in SaveSongRating, a negative rating is unset. Zero explicitly clears the rating.
+    save_rating = save_rating && song.rating() >= 0.0F && !IsSameRating(file_song.rating(), song.rating());
+    if (!save_playcount && !save_rating) return TaggerResult::ErrorCode::Success;
+  }
 
   QStringList save_tags_options_list;
   if (save_tags) {
@@ -1531,7 +1520,11 @@ TaggerResult TaggerTagLib::WriteFile(const QString &filename, const Song &song, 
       if (id3v2_tag) {
         RestoreCommentsFrames(id3v2_tag, itunes_comments_frames);
       }
-      tag->setYear(song.year() <= 0 ? 0 : static_cast<uint>(song.year()));
+      // Only the year of the date is read, so it's only written when the year changed, otherwise the date would be replaced by the year.
+      const uint year = song.year() <= 0 ? 0 : static_cast<uint>(song.year());
+      if (year != tag->year()) {
+        tag->setYear(year);
+      }
       tag->setTrack(song.track() <= 0 ? 0 : static_cast<uint>(song.track()));
     }
   }
@@ -1723,10 +1716,11 @@ TaggerResult TaggerTagLib::WriteFile(const QString &filename, const Song &song, 
     }
   }
 
-  const bool success = SaveFile(&*fileref, tag_id3v2_version);
+  const bool saved = SaveFile(&*fileref, tag_id3v2_version);
 
   // Tear down the TagLib stream first so all writes are flushed and the temporary file is closed before it is copied back.
   fileref.reset();
+  const bool success = CloseWriteStream(&*stream) && saved;
   stream.reset();
   if (success && !write_guard.Commit()) {
     qLog(Error) << "Failed to write edited file back to" << filename;
@@ -2461,9 +2455,10 @@ TaggerResult TaggerTagLib::SaveEmbeddedCover(const QString &filename, const Save
     return TaggerResult::ErrorCode::Unsupported;
   }
 
-  const bool success = SaveFile(&*fileref);
+  const bool saved = SaveFile(&*fileref);
 
   fileref.reset();
+  const bool success = CloseWriteStream(&*stream) && saved;
   stream.reset();
   if (success && !write_guard.Commit()) {
     qLog(Error) << "Failed to write edited file back to" << filename;
@@ -2622,9 +2617,10 @@ TaggerResult TaggerTagLib::SaveSongPlaycount(const QString &filename, const uint
     return TaggerResult::ErrorCode::Unsupported;
   }
 
-  const bool success = SaveFile(&*fileref);
+  const bool saved = SaveFile(&*fileref);
 
   fileref.reset();
+  const bool success = CloseWriteStream(&*stream) && saved;
   stream.reset();
   if (success && !write_guard.Commit()) {
     qLog(Error) << "Failed to write edited file back to" << filename;
@@ -2764,12 +2760,13 @@ TaggerResult TaggerTagLib::SaveSongRating(const QString &filename, const float r
     return TaggerResult::ErrorCode::Unsupported;
   }
 
-  const bool success = SaveFile(&*fileref);
-  if (!success) {
+  const bool saved = SaveFile(&*fileref);
+  if (!saved) {
     qLog(Error) << "TagLib hasn't been able to save file" << write_guard.working_filename();
   }
 
   fileref.reset();
+  const bool success = CloseWriteStream(&*stream) && saved;
   stream.reset();
   if (success && !write_guard.Commit()) {
     qLog(Error) << "Failed to write edited file back to" << filename;
@@ -2979,12 +2976,13 @@ TaggerResult TaggerTagLib::SaveLyricsToFile(const QString &filename, const QStri
     }
   }
 
-  const bool success = SaveFile(&*fileref);
-  if (!success) {
+  const bool saved = SaveFile(&*fileref);
+  if (!saved) {
     qLog(Error) << "TagLib hasn't been able to save file" << write_guard.working_filename();
   }
 
   fileref.reset();
+  const bool success = CloseWriteStream(&*stream) && saved;
   stream.reset();
   if (success && !write_guard.Commit()) {
     qLog(Error) << "Failed to write edited file back to" << filename;

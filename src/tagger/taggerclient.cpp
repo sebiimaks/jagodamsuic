@@ -250,7 +250,10 @@ void TaggerClient::ProcessRequest(TaggerRequestPtr request) {
   }
 #endif  // HAVE_STREAMTAGREADER
   else if (TaggerWriteFileRequestPtr write_file_request = dynamic_pointer_cast<TaggerWriteFileRequest>(request)) {
-    if (write_file_request->update_song) {
+    if (write_file_request->get_song) {
+      result = WriteFileBlocking(write_file_request->filename, write_file_request->get_song, write_file_request->save_tags_options);
+    }
+    else if (write_file_request->update_song) {
       // The file is read and written under the same lock as the other writes, so a write from another thread in between is not overwritten with the tags read before it.
       const TaggerFileLocks::Locker l(&file_locks_, write_file_request->filename, TaggerFileLocks::Mode::Write);
       // Read without the values of a song, so the tags which are not in the file are not written.
@@ -403,6 +406,31 @@ TaggerResult TaggerClient::WriteFileBlocking(const QString &filename, const Song
 
 }
 
+TaggerResult TaggerClient::WriteFileBlocking(const QString &filename, const std::function<bool(Song &song)> &get_song, const SaveTagsOptions save_tags_options) {
+
+  const TaggerFileLocks::Locker l(&file_locks_, filename, TaggerFileLocks::Mode::Write);
+  Song song;
+  if (!get_song(song)) {
+    return TaggerResult::ErrorCode::Success;
+  }
+
+  return tagger_.WriteFile(filename, song, save_tags_options, SaveTagCoverData(), TagID3v2Version::Default);
+
+}
+
+TaggerReplyPtr TaggerClient::WriteFileAsync(const QString &filename, const std::function<bool(Song &song)> &get_song, const SaveTagsOptions save_tags_options) {
+
+  Q_ASSERT(exited_ || QThread::currentThread() != thread());
+
+  TaggerWriteFileRequestPtr request = TaggerWriteFileRequest::Create(filename);
+  request->reply = TaggerReply::Create<TaggerReply>(filename);
+  request->get_song = get_song;
+  request->save_tags_options = save_tags_options;
+  EnqueueRequest(request);
+  return request->reply;
+
+}
+
 TaggerReplyPtr TaggerClient::WriteFileAsync(const QString &filename, const Song &song, const SaveTagsOptions save_tags_options, const SaveTagCoverData &save_tag_cover_data, const TagID3v2Version tag_id3v2_version) {
 
   Q_ASSERT(exited_ || QThread::currentThread() != thread());
@@ -546,11 +574,7 @@ void TaggerClient::SaveSongsPlaycountAsync(const SongList &songs) {
   Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   for (const Song &song : songs) {
-    SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-    TaggerReplyPtr reply = SaveSongPlaycountAsync(song.url().toLocalFile(), song.playcount());
-    *connection = QObject::connect(&*reply, &TaggerReply::Finished, this, [reply, connection]() {
-      QObject::disconnect(*connection);
-    }, Qt::QueuedConnection);
+    (void)SaveSongPlaycountAsync(song.url().toLocalFile(), song.playcount());
   }
 
 }
@@ -584,11 +608,7 @@ void TaggerClient::SaveSongsRatingAsync(const SongList &songs) {
   Q_ASSERT(exited_ || QThread::currentThread() != thread());
 
   for (const Song &song : songs) {
-    SharedPtr<QMetaObject::Connection> connection = make_shared<QMetaObject::Connection>();
-    TaggerReplyPtr reply = SaveSongRatingAsync(song.url().toLocalFile(), song.rating());
-    *connection = QObject::connect(&*reply, &TaggerReply::Finished, this, [reply, connection]() {
-      QObject::disconnect(*connection);
-    }, Qt::QueuedConnection);
+    (void)SaveSongRatingAsync(song.url().toLocalFile(), song.rating());
   }
 
 }

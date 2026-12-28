@@ -22,6 +22,7 @@
 #include <functional>
 
 #include <QCoreApplication>
+#include <QByteArray>
 #include <QObject>
 #include <QEvent>
 #include <QThread>
@@ -31,8 +32,10 @@
 #include <QString>
 #include <QDir>
 #include <QFile>
+#include <QIODevice>
 #include <QTemporaryDir>
 #include <QFileInfo>
+#include <QDateTime>
 #include <QThreadPool>
 #include <QSet>
 #include <QElapsedTimer>
@@ -149,6 +152,25 @@ class CollectionManagerTest : public ::testing::Test {
     QMetaObject::invokeMethod(watcher, [watcher, &paused]() { paused = watcher->rescan_paused(); }, Qt::BlockingQueuedConnection);
     return paused;
 
+  }
+
+  // Use an empty watched directory so scans cannot modify these test rows.
+  void AddTestMp3(const QString &name, Song &song) {
+    const QString filename = temp_dir_.filePath(name);
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, filename));
+    ASSERT_TRUE(QFile::setPermissions(filename, QFile::ReadOwner | QFile::WriteOwner));
+    song = Song(Song::Source::Collection);
+    song.set_url(QUrl::fromLocalFile(filename));
+    song.set_filetype(Song::FileType::MPEG);
+    song.set_directory_id(1);
+    song.set_title(name);
+    song.set_mtime(1);
+    song.set_ctime(1);
+    song.set_filesize(1);
+    collection_manager_->backend()->AddOrUpdateSongs({song});
+    const SongList songs = collection_manager_->backend()->GetSongsByUrl(song.url());
+    ASSERT_EQ(1, songs.count());
+    song = songs.first();
   }
 };
 
@@ -323,6 +345,151 @@ TEST_F(CollectionManagerTest, ExitSavesDeferredLyrics) {
 
 }
 
+TEST_F(CollectionManagerTest, DeferredStatisticsUseLatestCollectionValuesOnExit) {
+
+  const auto backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  Song song;
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"playing.mp3"_s, song));
+  collection_manager_->CurrentSongChanged(song);
+  song.set_playcount(12);
+  song.set_rating(0.2F);
+  ASSERT_TRUE(QMetaObject::invokeMethod(collection_manager_, "SongsPlaycountChanged", Qt::DirectConnection, Q_ARG(SongList, SongList() << song), Q_ARG(bool, true)));
+  ASSERT_TRUE(QMetaObject::invokeMethod(collection_manager_, "SongsRatingChanged", Qt::DirectConnection, Q_ARG(SongList, SongList() << song), Q_ARG(bool, true)));
+
+  // The collection has newer values before the pending write gets the file lock.
+  backend->IncrementPlayCount(song.id());
+  backend->UpdateSongRating(song.id(), 0.8F);
+  const Song current = backend->GetSongById(song.id());
+  ASSERT_NE(song.playcount(), current.playcount());
+  ASSERT_NE(song.rating(), current.rating());
+  ASSERT_TRUE(Exit());
+  Song saved;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(song.url().toLocalFile(), &saved).success());
+  EXPECT_EQ(current.playcount(), saved.playcount());
+  EXPECT_FLOAT_EQ(current.rating(), saved.rating());
+
+}
+
+TEST_F(CollectionManagerTest, DeferredTagsSkipMovedFilesAndNewCueTracks) {
+
+  SharedPtr<CollectionBackend> backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  SongList originals;
+  for (const bool moved : {true, false}) {
+    Song original;
+    ASSERT_NO_FATAL_FAILURE(AddTestMp3(moved ? u"original.mp3"_s : u"shared.mp3"_s, original));
+    originals << original;
+    collection_manager_->CurrentSongChanged(original);
+    backend->UpdateSongRating(original.id(), 0.8F, true);
+    backend->UpdateSongLyrics(original.id(), false, u"Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
+    backend->UpdateSongLyrics(original.id(), true, u"[00:01.00]Lyrics"_s, static_cast<int>(Song::StorageType::Database), false, true);
+    if (moved) {
+      // Another file now occupies the old location.
+      const QString destination = temp_dir_.filePath(u"moved.mp3"_s);
+      ASSERT_TRUE(QFile::copy(original.url().toLocalFile(), destination));
+      backend->SongPathChanged(original, QFileInfo(destination), {});
+      ASSERT_EQ(QUrl::fromLocalFile(destination), backend->GetSongById(original.id()).url());
+    }
+    else {
+      Song track = backend->GetSongById(original.id());
+      track.set_cue_path(temp_dir_.filePath(u"shared.cue"_s));
+      backend->AddOrUpdateSongs({track});
+      ASSERT_TRUE(backend->GetSongById(original.id()).has_cue());
+    }
+  }
+
+  ASSERT_TRUE(Exit());
+  QFile sample(u":/audio/strawberry.mp3"_s);
+  ASSERT_TRUE(sample.open(QIODevice::ReadOnly));
+  const QByteArray pristine = sample.readAll();
+  for (const Song &original : originals) {
+    QFile file(original.url().toLocalFile());
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(pristine, file.readAll());
+    const Song current = backend->GetSongById(original.id());
+    EXPECT_EQ(u"Lyrics"_s, current.lyrics());
+    EXPECT_EQ(u"[00:01.00]Lyrics"_s, current.synced_lyrics());
+    EXPECT_EQ(Song::StorageType::Database, current.lyrics_storage_type());
+    EXPECT_EQ(Song::StorageType::Database, current.synced_lyrics_storage_type());
+  }
+
+}
+
+// A queued lyric edit must reach the tags and update its storage type before the database exits.
+TEST_F(CollectionManagerTest, LyricsSavedWhileExitingAreStoredInTags) {
+
+  SharedPtr<CollectionBackend> backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  Song song;
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"01.mp3"_s, song));
+
+  // The lyrics are changed in the backend's thread right before exiting, the collection waits for the backend's signal for them, and saves them before the backend exits.
+  ASSERT_TRUE(QMetaObject::invokeMethod(&*backend, "UpdateSongLyrics", Qt::QueuedConnection, Q_ARG(int, song.id()), Q_ARG(bool, false), Q_ARG(QString, u"Lyrics"_s), Q_ARG(int, static_cast<int>(Song::StorageType::Database)), Q_ARG(bool, false), Q_ARG(bool, true)));
+  ASSERT_TRUE(WaitForSignal([this]() { collection_manager_->Exit(); }, collection_manager_, &CollectionManager::ExitFinished));
+
+  // Checked before anything else runs, the database is closed when the collection finished exiting.
+  const Song saved_song = backend->GetSongById(song.id());
+  EXPECT_EQ(u"Lyrics"_s, saved_song.lyrics());
+  EXPECT_EQ(Song::StorageType::Tag, saved_song.lyrics_storage_type());
+
+  ASSERT_TRUE(WaitForSignal([this]() { tagger_client_->ExitAsync(); }, tagger_client_raw_, &TaggerClient::ExitFinished));
+  Song song_in_file;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(song.url().toLocalFile(), &song_in_file).success());
+  EXPECT_EQ(u"Lyrics"_s, song_in_file.lyrics());
+
+}
+
+// Playback continuing during shutdown must not defer a lyric write past backend exit.
+TEST_F(CollectionManagerTest, LyricsOfSongPlayedWhileExitingAreNotSavedAfterExit) {
+
+  SharedPtr<CollectionBackend> backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  SongList songs;
+  for (const QString &name : {u"01.mp3"_s, u"02.mp3"_s}) {
+    Song song;
+    ASSERT_NO_FATAL_FAILURE(AddTestMp3(name, song));
+    songs << song;
+  }
+
+  QSignalSpy exited(collection_manager_, &CollectionManager::ExitFinished);
+
+  // The lyrics of the first song are being saved when the collection exits, the second song starts playing, and its lyrics are changed after the collection received the changes of the backend.
+  ASSERT_TRUE(QMetaObject::invokeMethod(&*backend, "UpdateSongLyrics", Qt::QueuedConnection, Q_ARG(int, songs[0].id()), Q_ARG(bool, false), Q_ARG(QString, u"Lyrics 1"_s), Q_ARG(int, static_cast<int>(Song::StorageType::Database)), Q_ARG(bool, false), Q_ARG(bool, true)));
+  ASSERT_TRUE(WaitForSignal([this, backend, &songs]() {
+    collection_manager_->Exit();
+    collection_manager_->CurrentSongChanged(songs[1]);
+    QMetaObject::invokeMethod(&*backend, "UpdateSongLyrics", Qt::QueuedConnection, Q_ARG(int, songs[1].id()), Q_ARG(bool, false), Q_ARG(QString, u"Lyrics 2"_s), Q_ARG(int, static_cast<int>(Song::StorageType::Database)), Q_ARG(bool, false), Q_ARG(bool, true));
+  }, collection_manager_, &CollectionManager::ExitFinished));
+  const Song song_at_exit = backend->GetSongById(songs[1].id());
+
+  // The song stops after the collection exited, the tagger exits after that, when the saves started by stopping are sent to it.
+  collection_manager_->Stopped();
+  QThreadPool::globalInstance()->waitForDone();
+  QCoreApplication::processEvents();
+  QCoreApplication::processEvents();
+  ASSERT_TRUE(WaitForSignal([this]() { tagger_client_->ExitAsync(); }, tagger_client_raw_, &TaggerClient::ExitFinished));
+  QCoreApplication::processEvents();
+
+  EXPECT_EQ(1, exited.count());
+
+  // The lyrics are in the tags only if they were saved before the collection exited.
+  Song song_in_file;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(songs[1].url().toLocalFile(), &song_in_file).success());
+  EXPECT_EQ(u"Lyrics 2"_s, song_at_exit.lyrics());
+  if (song_at_exit.lyrics_storage_type() == Song::StorageType::Tag) {
+    EXPECT_EQ(u"Lyrics 2"_s, song_in_file.lyrics());
+  }
+  else {
+    EXPECT_TRUE(song_in_file.lyrics().isEmpty());
+  }
+
+}
+
 // Returns a CUE track of the file, CUE tracks share one media file.
 Song CueTrack(const QString &filename, const int track) {
 
@@ -423,6 +590,97 @@ TEST_F(CollectionManagerTest, SyncDoesNotSaveCueTracksToFile) {
   ASSERT_TRUE(TaggerTagLib().ReadFile(filename, &saved_song).success());
   EXPECT_EQ(5U, saved_song.playcount());
   EXPECT_FLOAT_EQ(0.6F, saved_song.rating());
+
+}
+
+TEST_F(CollectionManagerTest, StatisticsSyncReportsFailedFilesOnceAndContinues) {
+
+  const auto backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  Song song;
+  for (const QString &name : {u"one.mp3"_s, u"two.mp3"_s}) {
+    ASSERT_NO_FATAL_FAILURE(AddTestMp3(name, song));
+    ASSERT_TRUE(QFile::remove(song.url().toLocalFile()));
+  }
+  ASSERT_NO_FATAL_FAILURE(AddTestMp3(u"available.mp3"_s, song));
+  backend->UpdateSongRating(song.id(), 0.8F);
+
+  QSignalSpy errors(collection_manager_, &CollectionManager::Error);
+  collection_manager_->SyncPlaycountAndRatingToFilesAsync();
+  ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+  ASSERT_EQ(1, errors.count());
+  EXPECT_TRUE(errors.first().first().toString().contains(u"2 file"_s));
+  Song saved;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(song.url().toLocalFile(), &saved).success());
+  EXPECT_FLOAT_EQ(0.8F, saved.rating());
+
+}
+
+// A sync used to write every file twice, even when the play count and rating were unchanged.
+TEST_F(CollectionManagerTest, SyncOnlyWritesFilesWithChangedPlaycountAndRating) {
+
+  SharedPtr<CollectionBackend> backend = collection_manager_->backend();
+  ASSERT_TRUE(QDir().mkpath(temp_dir_.filePath(u"collection"_s)));
+  backend->AddDirectory(temp_dir_.filePath(u"collection"_s));
+  const QString unplayed_filename = temp_dir_.filePath(u"unplayed.mp3"_s);
+  const QString played_filename = temp_dir_.filePath(u"played.mp3"_s);
+  for (const QString &file : {unplayed_filename, played_filename}) {
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, file));
+    ASSERT_TRUE(QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner));
+  }
+
+  SongList songs;
+  Song unplayed_song(Song::Source::Collection);
+  unplayed_song.set_url(QUrl::fromLocalFile(unplayed_filename));
+  unplayed_song.set_title(u"Unplayed"_s);
+  songs << unplayed_song;
+  Song played_song(Song::Source::Collection);
+  played_song.set_url(QUrl::fromLocalFile(played_filename));
+  played_song.set_title(u"Played"_s);
+  played_song.set_playcount(5);
+  played_song.set_rating(0.6F);
+  songs << played_song;
+  for (Song &collection_song : songs) {
+    collection_song.set_filetype(Song::FileType::MPEG);
+    collection_song.set_directory_id(1);
+    collection_song.set_mtime(1);
+    collection_song.set_ctime(1);
+    collection_song.set_filesize(1);
+  }
+  backend->AddOrUpdateSongs(songs);
+  ASSERT_EQ(2, backend->GetAllSongs().count());
+
+  // The modification time is set back, so a write is seen even within the same second.
+  const QDateTime old_time = QDateTime::currentDateTime().addDays(-1);
+  const auto set_old_time = [&old_time](const QString &filename) {
+    QFile file(filename);
+    return file.open(QIODevice::ReadWrite) && file.setFileTime(old_time, QFileDevice::FileModificationTime);
+  };
+  const auto modified = [&old_time](const QString &filename) {
+    return QFileInfo(filename).lastModified() != old_time;
+  };
+  ASSERT_TRUE(set_old_time(unplayed_filename));
+  ASSERT_TRUE(set_old_time(played_filename));
+  ASSERT_FALSE(modified(unplayed_filename));
+
+  collection_manager_->SyncPlaycountAndRatingToFilesAsync();
+  QThreadPool::globalInstance()->waitForDone();
+
+  // The file without a play count and rating is not written, the other file is.
+  EXPECT_FALSE(modified(unplayed_filename));
+  EXPECT_TRUE(modified(played_filename));
+  Song saved_song;
+  ASSERT_TRUE(TaggerTagLib().ReadFile(played_filename, &saved_song).success());
+  EXPECT_EQ(5U, saved_song.playcount());
+  EXPECT_FLOAT_EQ(0.6F, saved_song.rating());
+
+  // Saving them again doesn't write the files, they already have them.
+  ASSERT_TRUE(set_old_time(played_filename));
+  collection_manager_->SyncPlaycountAndRatingToFilesAsync();
+  QThreadPool::globalInstance()->waitForDone();
+  EXPECT_FALSE(modified(unplayed_filename));
+  EXPECT_FALSE(modified(played_filename));
 
 }
 

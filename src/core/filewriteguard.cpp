@@ -43,6 +43,13 @@ bool FileWriteGuard::Init() {
 
   if (!active_) return true;
 
+  // A writable parent directory alone would allow a temporary copy to
+  // replace a read-only original on a GVFS mount.
+  if (!QFileInfo(filename_).isWritable()) {
+    qLog(Error) << "File" << filename_ << "is not writable";
+    return false;
+  }
+
   temp_file_.setFileTemplate(QDir::tempPath() + "/jagoda_tag_XXXXXX."_L1 + QFileInfo(filename_).suffix());
   if (!temp_file_.open()) {
     qLog(Error) << "Failed to create temporary file for" << filename_ << ":" << temp_file_.errorString();

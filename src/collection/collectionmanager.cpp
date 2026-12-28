@@ -27,6 +27,7 @@
 #include <QObject>
 #include <QThread>
 #include <QList>
+#include <QUrl>
 #include <QSettings>
 #include <QtConcurrentRun>
 #include <QFuture>
@@ -77,7 +78,7 @@ CollectionManager::CollectionManager(const SharedPtr<Database> database,
       sync_playcount_and_rating_pending_(false),
       lyrics_saves_running_(0),
       exiting_(false),
-      pending_song_saves_saved_(false),
+      exit_backend_after_lyrics_saves_(false),
       backend_exiting_(false) {
 
   setObjectName(QLatin1String(QObject::metaObject()->className()));
@@ -177,10 +178,11 @@ void CollectionManager::Init() {
 
 void CollectionManager::Exit() {
 
+  if (exiting_) return;
   exiting_ = true;
 
-  // Abort syncing playcounts and ratings to the files, and wait for it before saving the deferred playcounts and ratings.
-  // The sync writes the songs read when it started, which could overwrite them with older values.
+  // The bulk sync uses both the tagger and the database. Drain its last write
+  // before flushing saves deferred during playback.
   sync_playcount_and_rating_pending_ = false;
   if (sync_playcount_and_rating_future_.isRunning()) {
     abort_sync_playcount_and_rating_ = true;
@@ -199,8 +201,6 @@ void CollectionManager::Exit() {
 
 void CollectionManager::SavePendingSongSavesAndExit() {
 
-  pending_song_saves_saved_ = true;
-
   // Save the playcounts, ratings and lyrics deferred for the playing song, playback is not stopped when exiting without fadeout.
   // The tagger exits after the collection, so these are saved.
   current_song_url_ = QUrl();
@@ -208,7 +208,18 @@ void CollectionManager::SavePendingSongSavesAndExit() {
     SavePendingSongSaves();
   }
 
+  // Queue a round trip through the database thread. Its reply follows the
+  // signals from changes queued just before shutdown, including lyric edits.
+  QMetaObject::invokeMethod(&*backend_, [this]() {
+    QMetaObject::invokeMethod(this, &CollectionManager::BackendChangesReceived, Qt::QueuedConnection);
+  }, Qt::QueuedConnection);
+
+}
+
+void CollectionManager::BackendChangesReceived() {
+
   // The backend exits when the lyrics are saved, since their storage type is updated in the backend.
+  exit_backend_after_lyrics_saves_ = true;
   if (lyrics_saves_running_ == 0) {
     ExitBackendAndWatcher();
   }
@@ -216,6 +227,8 @@ void CollectionManager::SavePendingSongSavesAndExit() {
 }
 
 void CollectionManager::ExitBackendAndWatcher() {
+
+  if (backend_exiting_) return;
 
   backend_exiting_ = true;
 
@@ -244,8 +257,7 @@ void CollectionManager::ExitReceived() {
 
 void CollectionManager::CheckExitFinished() {
 
-  // Lyrics can still be saved after the backend started exiting, when they were changed in the backend just before.
-  if (backend_exiting_ && wait_for_exit_.isEmpty() && lyrics_saves_running_ == 0) {
+  if (backend_exiting_ && wait_for_exit_.isEmpty()) {
     Q_EMIT ExitFinished();
   }
 
@@ -255,14 +267,9 @@ void CollectionManager::LyricsSaveFinished() {
 
   --lyrics_saves_running_;
 
-  // The backend exits when the deferred saves are started and the lyrics are saved.
-  if (pending_song_saves_saved_ && lyrics_saves_running_ == 0) {
-    if (backend_exiting_) {
-      CheckExitFinished();
-    }
-    else {
-      ExitBackendAndWatcher();
-    }
+  // The database thread must process the storage type updates before it exits.
+  if (exit_backend_after_lyrics_saves_ && lyrics_saves_running_ == 0) {
+    ExitBackendAndWatcher();
   }
 
 }
@@ -379,6 +386,8 @@ void CollectionManager::ReloadSettings() {
 
 void CollectionManager::CurrentSongChanged(const Song &song) {
 
+  if (exiting_) return;
+
   current_song_url_ = song.url();
 
   if (!pending_song_saves_.isEmpty()) {
@@ -388,6 +397,8 @@ void CollectionManager::CurrentSongChanged(const Song &song) {
 }
 
 void CollectionManager::Stopped() {
+
+  if (exiting_) return;
 
   current_song_url_ = QUrl();
 
@@ -430,9 +441,12 @@ void CollectionManager::SyncPlaycountAndRatingToFiles() {
   task_manager_->SetTaskBlocksCollectionScans(task_id);
 
   const SongList songs = backend_->GetAllSongs();
-  // This is done in a concurrent thread so close the unique DB connection.
-  backend_->Close();
   const quint64 nb_songs = static_cast<quint64>(songs.size());
+  SaveTagsOptions save_tags_options;
+  save_tags_options.setFlag(SaveTagsOption::Playcount);
+  save_tags_options.setFlag(SaveTagsOption::Rating);
+  int failures = 0;
+  QString first_error;
   quint64 i = 0;
   for (const Song &song : songs) {
     if (abort_sync_playcount_and_rating_) break;
@@ -440,12 +454,30 @@ void CollectionManager::SyncPlaycountAndRatingToFiles() {
       task_manager_->SetTaskProgress(task_id, ++i, nb_songs);
       continue;
     }
-    (void)tagger_client_->SaveSongPlaycountBlocking(song.url().toLocalFile(), song.playcount());
-    if (abort_sync_playcount_and_rating_) break;
-    (void)tagger_client_->SaveSongRatingBlocking(song.url().toLocalFile(), song.rating());
+    // Recheck the row under the file lock. The track may have moved or
+    // received a newer play count or rating since the sync started.
+    const int song_id = song.id();
+    const QUrl url = song.url();
+    const TaggerResult result = tagger_client_->WriteFileBlocking(url.toLocalFile(), [this, song_id, url](Song &current_song) {
+      if (abort_sync_playcount_and_rating_) return false;
+      current_song = backend_->GetSongById(song_id);
+      return current_song.is_valid() && current_song.url() == url && CanSaveToFile(current_song);
+    }, save_tags_options);
+    if (!result.success()) {
+      ++failures;
+      if (failures == 1) first_error = tr("%1 (%2)").arg(url.toLocalFile(), result.error_string());
+    }
     task_manager_->SetTaskProgress(task_id, ++i, nb_songs);
   }
+
+  // This is done in a concurrent thread so close the unique DB connection.
+  backend_->Close();
+
   task_manager_->SetTaskFinished(task_id);
+  // An offline folder can fail for many songs. Report the manual sync once.
+  if (failures && !abort_sync_playcount_and_rating_) {
+    Q_EMIT Error(tr("Could not save play counts and ratings for %n file(s). The first error occurred in %1.", nullptr, failures).arg(first_error));
+  }
 
 }
 
@@ -530,6 +562,12 @@ void CollectionManager::SongsLyricsChanged(const SongList &songs, const bool sav
 
   if (!save_lyrics_tags && !save_synced_lyrics_tags) return;
 
+  // Lyrics changed after the backend started exiting are kept in the database, the storage type can't be updated when they're saved to the tags.
+  if (backend_exiting_) {
+    qLog(Debug) << "Not saving lyrics to the tags while exiting, they're kept in the collection";
+    return;
+  }
+
   for (const Song &song : songs) {
 
     // CUE tracks share one media file, so their lyrics are kept in the database, the tags would be for all tracks.
@@ -588,13 +626,19 @@ Song CollectionManager::CurrentLyricsToSave(const SharedPtr<CollectionBackend> &
   const Song collection_song = backend->GetSongById(song.id());
   // This is done in a concurrent thread so close the unique DB connection.
   backend->Close();
+  // A move can leave another file at the old path. A rescan can also turn
+  // the same row into a CUE track sharing its file with other songs.
+  if (!collection_song.is_valid() || collection_song.url() != song.url() || !CanSaveToFile(collection_song)) {
+    return Song();
+  }
+
   Song song_to_save(song);
-  if (song.lyrics_storage_type() == Song::StorageType::Tag && (!collection_song.is_valid() || collection_song.lyrics() != song.lyrics() || collection_song.lyrics_storage_type() != Song::StorageType::Database)) {
+  if (song.lyrics_storage_type() == Song::StorageType::Tag && (collection_song.lyrics() != song.lyrics() || collection_song.lyrics_storage_type() != Song::StorageType::Database)) {
     qLog(Debug) << "Lyrics for" << song.url().toLocalFile() << "changed while the save was deferred, not saving them";
     // Anything but the tags, SaveLyricsToFile() only saves lyrics with the storage type set to the tags.
     song_to_save.set_lyrics_storage_type(Song::StorageType::Database);
   }
-  if (song.synced_lyrics_storage_type() == Song::StorageType::Tag && (!collection_song.is_valid() || collection_song.synced_lyrics() != song.synced_lyrics() || collection_song.synced_lyrics_storage_type() != Song::StorageType::Database)) {
+  if (song.synced_lyrics_storage_type() == Song::StorageType::Tag && (collection_song.synced_lyrics() != song.synced_lyrics() || collection_song.synced_lyrics_storage_type() != Song::StorageType::Database)) {
     qLog(Debug) << "Synchronized lyrics for" << song.url().toLocalFile() << "changed while the save was deferred, not saving them";
     song_to_save.set_synced_lyrics_storage_type(Song::StorageType::Database);
   }
@@ -671,11 +715,23 @@ void CollectionManager::SavePendingSongSaves() {
       continue;
     }
     qLog(Debug) << "Saving deferred playcount, rating or lyrics for" << url.toLocalFile();
-    if (pending_song_save->save_playcount) {
-      tagger_client_->SaveSongsPlaycountAsync(SongList() << pending_song_save->song);
-    }
-    if (pending_song_save->save_rating) {
-      tagger_client_->SaveSongsRatingAsync(SongList() << pending_song_save->song);
+    if (pending_song_save->save_playcount || pending_song_save->save_rating) {
+      SaveTagsOptions options;
+      options.setFlag(SaveTagsOption::Playcount, pending_song_save->save_playcount);
+      options.setFlag(SaveTagsOption::Rating, pending_song_save->save_rating);
+      const int id = pending_song_save->song.id();
+      if (id == -1) {
+        (void)tagger_client_->WriteFileAsync(url.toLocalFile(), pending_song_save->song, options);
+      }
+      else {
+        // Playback can last long enough for a rescan or move to replace the file.
+        // Read both values once under the same lock as a bulk sync.
+        (void)tagger_client_->WriteFileAsync(url.toLocalFile(), [backend = backend_, id, url](Song &current) {
+          current = backend->GetSongById(id);
+          backend->Close();
+          return current.is_valid() && current.url() == url && CanSaveToFile(current);
+        }, options);
+      }
     }
     if (pending_song_save->save_lyrics) {
       // Check the lyrics against the collection outside the GUI thread, and save them when that is done.
