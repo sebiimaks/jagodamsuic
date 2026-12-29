@@ -850,8 +850,8 @@ void SongEditor::SaveDataFinished() {
     // Compare against the values shown in the editor. Reloading tags can
     // supply a rating or play count that wasn't in the collection.
     SongList previous_songs;
-    for (const Data &data : std::as_const(data_)) {
-      if (data.original_.is_local_collection_song()) previous_songs << data.original_;
+    for (const Data &tag_data : std::as_const(data_)) {
+      if (tag_data.original_.is_local_collection_song()) previous_songs << tag_data.original_;
     }
     collection_backend_->UpdateEditedSongsAsync(collection_songs_.values(), previous_songs, replaced_cover_ids_);
     collection_songs_.clear();
