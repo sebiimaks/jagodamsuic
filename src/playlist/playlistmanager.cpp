@@ -32,8 +32,11 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QList>
+#include <QPointer>
+#include <QScopeGuard>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QUndoStack>
@@ -96,6 +99,8 @@ PlaylistManager::PlaylistManager(const SharedPtr<TaskManager> task_manager,
 
 PlaylistManager::~PlaylistManager() {
 
+  // A destroyed playlist must not start another pass over partially deleted tabs.
+  saving_pending_playlists_ = false;
   const QList<Data> datas = playlists_.values();
   for (const Data &data : datas) delete data.p;
 
@@ -158,27 +163,37 @@ void PlaylistManager::PlaylistLoadingFinished(Playlist *playlist) {
 
 void PlaylistManager::SavePendingPlaylistsAsync() {
 
-  // The backend must stay alive until both the restored rows and any tracks
-  // still being inserted have been included in the last queued save.
+  if (saving_pending_playlists_) return;
+  saving_pending_playlists_ = true;
+
+  // Retry a failed read once at shutdown, never on every pass over the playlists.
   for (const Data &data : std::as_const(playlists_)) {
     data.p->CancelRescanItems();
-    if (!data.album) playlists_saving_ << data.p;
+    if (!data.album) data.p->RetryFailedRestore();
   }
   for (const ClosedPlaylist &closed : std::as_const(closed_playlists_)) {
-    playlists_saving_ << closed.playlist;
+    closed.playlist->RetryFailedRestore();
   }
+  CheckPendingPlaylistsSaved();
 
-  if (playlists_saving_.isEmpty()) {
-    Q_EMIT PendingPlaylistsSaved();
-    return;
-  }
+}
 
-  const auto pending = playlists_saving_;
-  for (Playlist *playlist : pending) {
-    QObject::connect(playlist, &QObject::destroyed, this, [this, playlist]() { PendingPlaylistSaved(playlist); }, Qt::SingleShotConnection);
-    playlist->RetryFailedRestore();
-    SaveBeforeExit(playlist);
+void PlaylistManager::CheckPendingPlaylistsSaved() {
+
+  if (!saving_pending_playlists_ || !playlists_saving_.isEmpty()) return;
+
+  // A tab can be opened or edited while an export, restore or insert is
+  // pending. Flush its timer before the backend's exit request is queued.
+  for (const Data &data : std::as_const(playlists_)) {
+    if (!data.album) SaveBeforeExit(data.p);
   }
+  for (const ClosedPlaylist &closed : std::as_const(closed_playlists_)) {
+    SaveBeforeExit(closed.playlist);
+  }
+  if (!playlists_saving_.isEmpty() || pending_file_saves_ != 0) return;
+
+  saving_pending_playlists_ = false;
+  Q_EMIT PendingPlaylistsSaved();
 
 }
 
@@ -186,23 +201,21 @@ void PlaylistManager::SaveBeforeExit(Playlist *playlist) {
 
   // A pending edit can trigger a retry after an earlier read failure.
   if (!playlist->is_restoring()) playlist->SavePending();
-  if (playlist->is_restoring()) {
-    QObject::connect(playlist, &Playlist::RestoreDone, this, [this, playlist]() { SaveBeforeExit(playlist); }, Qt::SingleShotConnection);
-  }
-  else if (playlist->has_pending_inserts()) {
-    QObject::connect(playlist, &Playlist::PendingInsertsFinished, this, [this, playlist]() { SaveBeforeExit(playlist); }, Qt::SingleShotConnection);
-  }
-  else {
+  if (!playlist->is_restoring() && !playlist->has_pending_inserts()) return;
+
+  playlists_saving_.insert(playlist);
+  const auto finished = playlist->is_restoring() ? &Playlist::RestoreDone : &Playlist::PendingInsertsFinished;
+  const auto destroyed_connection = QObject::connect(playlist, &QObject::destroyed, this, [this, playlist]() { PendingPlaylistSaved(playlist); }, Qt::SingleShotConnection);
+  QObject::connect(playlist, finished, this, [this, playlist, destroyed_connection]() {
+    QObject::disconnect(destroyed_connection);
     PendingPlaylistSaved(playlist);
-  }
+  }, Qt::SingleShotConnection);
 
 }
 
 void PlaylistManager::PendingPlaylistSaved(Playlist *playlist) {
 
-  if (playlists_saving_.remove(playlist) && playlists_saving_.isEmpty()) {
-    Q_EMIT PendingPlaylistsSaved();
-  }
+  if (playlists_saving_.remove(playlist)) CheckPendingPlaylistsSaved();
 
 }
 
@@ -391,6 +404,12 @@ void PlaylistManager::Load(const QString &filename) {
 
 void PlaylistManager::Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) {
 
+  ExportPlaylist(id, playlist_name, filename, path_type, PlaylistParser::SaveMode::SingleFile);
+
+}
+
+void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type, const PlaylistParser::SaveMode mode) {
+
   if (IsAlbumPlaylist(id) || (id < 0 && !playlists_.contains(id))) return;
 
   Playlist *playlist = nullptr;
@@ -402,32 +421,34 @@ void PlaylistManager::Save(const int id, const QString &playlist_name, const QSt
   }
 
   const QString destination = QDir::cleanPath(QFileInfo(filename).absoluteFilePath());
+  const auto write_file = [this, playlist_name, filename, path_type, mode](const SongList &songs) {
+    parser_->Save(playlist_name, songs, filename, path_type, mode);
+  };
   const SongList current_songs = playlist ? PlaylistBackend::SongsForExport(playlist->GetAllItems()) : SongList();
   if (playlist && !playlist->has_unrestored_items()) {
     // A slow read from a previous export must not overwrite this newer save.
     pending_exports_.remove(destination);
-    parser_->Save(playlist_name, current_songs, filename, path_type);
+    write_file(current_songs);
     return;
   }
 
   // Queue the database read before a later clear or close. A restoring
   // playlist contains only the tracks added since the read began.
   QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
+  ++pending_file_saves_;
   pending_exports_.insert(destination, watcher);
-  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, current_songs, playlist_name, filename, destination, path_type]() {
+  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, current_songs, destination, write_file]() {
+    // Even a failed or superseded read must release the shutdown wait.
+    const auto finished = qScopeGuard([this]() {
+      if (--pending_file_saves_ == 0) CheckPendingPlaylistsSaved();
+    });
     watcher->deleteLater();
     if (pending_exports_.value(destination) != watcher) return;
     pending_exports_.remove(destination);
     if (watcher->future().resultCount() == 0) return;
-    ItemsLoadedForSavePlaylist(playlist_name, watcher->result() + current_songs, filename, path_type);
+    write_file(watcher->result() + current_songs);
   });
   watcher->setFuture(playlist_backend_->GetPlaylistSongsAsync(id));
-
-}
-
-void PlaylistManager::ItemsLoadedForSavePlaylist(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType path_type) {
-
-  parser_->Save(playlist_name, songs, filename, path_type);
 
 }
 
@@ -1023,7 +1044,7 @@ void PlaylistManager::SaveAllPlaylists() {
   }
 
   const QString path = dialog.path();
-  if (path.isEmpty() || !QDir().exists(path)) return;
+  if (path.isEmpty() || !QFileInfo(path).isDir()) return;
 
   QString extension = dialog.extension();
   if (extension.isEmpty()) extension = parser()->default_extension();
@@ -1068,8 +1089,16 @@ void PlaylistManager::SaveAllPlaylists() {
     }
     return filename.left(i).trimmed();
   };
-  for (QMap<int, Data>::const_iterator it = playlists_.constBegin(); it != playlists_.constEnd(); ++it) {
-    const Data &data = *it;
+  struct PlaylistFile {
+    QPointer<Playlist> playlist;
+    QString name;
+    QString filepath;
+    bool existed;
+  };
+  QList<PlaylistFile> playlist_files;
+  playlist_files.reserve(playlists_.count());
+  QStringList existing_filenames;
+  for (const Data &data : std::as_const(playlists_)) {
     if (data.album) continue;
 
     // The playlist name can contain characters that are not valid in a filename, a "/" would point to a directory that doesn't exist.
@@ -1092,8 +1121,32 @@ void PlaylistManager::SaveAllPlaylists() {
     }
     filename_keys << filename_key(unique_filename);
 
-    const QString filepath = path + QLatin1Char('/') + unique_filename + QLatin1Char('.') + extension;
-    Save(it.key(), data.name, filepath, path_type);
+    const QFileInfo file(QDir(path), unique_filename + QLatin1Char('.') + extension);
+    if (file.isSymLink() || (file.exists() && !file.isFile())) {
+      Q_EMIT Error(tr("Cannot replace %1. Choose a folder without links or directories named like playlists.").arg(file.absoluteFilePath()));
+      return;
+    }
+    const bool existed = file.exists();
+    if (existed) existing_filenames << file.fileName();
+    playlist_files << PlaylistFile{data.p, data.name, file.absoluteFilePath(), existed};
+  }
+
+  // Ask once before starting any export, including exports to new files.
+  if (!existing_filenames.isEmpty()) {
+    const int count = static_cast<int>(existing_filenames.size());
+    const QString text = count == 1 ? tr("%1 already exists. Do you want to replace it?").arg(existing_filenames.first()) : tr("%n files already exist. Do you want to replace them?", "", count);
+    QMessageBox question(QMessageBox::Question, tr("Save playlists"), text, QMessageBox::Yes | QMessageBox::No, playlist_container_);
+    question.setTextFormat(Qt::PlainText);
+    question.setDefaultButton(QMessageBox::No);
+    if (count > 1) question.setDetailedText(existing_filenames.join(u'\n'));
+    if (question.exec() != QMessageBox::Yes) return;
+  }
+
+  for (const PlaylistFile &file : std::as_const(playlist_files)) {
+    // A tab may have closed or been replaced while the question was open.
+    if (!file.playlist || playlist(file.playlist->id()) != file.playlist) continue;
+    const auto mode = file.existed ? PlaylistParser::SaveMode::ReplaceExisting : PlaylistParser::SaveMode::CreateNew;
+    ExportPlaylist(file.playlist->id(), file.name, file.filepath, path_type, mode);
   }
 
 }

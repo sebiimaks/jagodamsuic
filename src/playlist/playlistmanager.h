@@ -39,6 +39,7 @@
 #include "constants/playlistsettings.h"
 #include "playlistmanagerinterface.h"
 #include "playlist.h"
+#include "playlistparsers/playlistparser.h"
 #include "smartplaylists/playlistgenerator.h"
 
 class TaskManager;
@@ -48,7 +49,6 @@ class CollectionBackend;
 class CurrentAlbumCoverLoader;
 class PlaylistBackend;
 class PlaylistContainer;
-class PlaylistParser;
 class PlaylistSequence;
 
 class PlaylistManager : public PlaylistManagerInterface {
@@ -103,7 +103,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   PlaylistContainer *playlist_container() const override { return playlist_container_; }
 
   // Saves the changes of the playlists waiting to be saved, before the playlist backend exits.
-  // Playlists still being restored are saved when they are restored, PendingPlaylistsSaved() is emitted when all playlists are saved.
+  // PendingPlaylistsSaved() is emitted after the final database writes are queued and file exports finish.
   void SavePendingPlaylistsAsync();
 
  public Q_SLOTS:
@@ -166,7 +166,6 @@ class PlaylistManager : public PlaylistManagerInterface {
   void UpdateSummaryText();
   void UpdateCollectionSongs(const SongList &songs);
   void ApplyCollectionChanges(const SongList &before, const SongList &after);
-  void ItemsLoadedForSavePlaylist(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType path_type);
   void PlaylistLoadingFinished(Playlist *playlist);
   void ClosedPlaylistSaved(const int id, const quint64 sequence);
 
@@ -186,8 +185,10 @@ class PlaylistManager : public PlaylistManagerInterface {
   void DeleteClosedPlaylist(const int id);
   // Shows the file dialog for saving a playlist, and returns the file name, or an empty string if it was cancelled.
   QString GetSaveFileName(const QString &filename, const QString &filters, QString *selected_filter) const;
+  void ExportPlaylist(int id, const QString &playlist_name, const QString &filename, PlaylistSettings::PathType path_type, PlaylistParser::SaveMode mode);
   void SaveBeforeExit(Playlist *playlist);
   void PendingPlaylistSaved(Playlist *playlist);
+  void CheckPendingPlaylistsSaved();
 
  private:
   struct Data {
@@ -214,12 +215,15 @@ class PlaylistManager : public PlaylistManagerInterface {
 
   // Only the most recent export to each destination may write the file.
   QMap<QString, QFutureWatcher<SongList>*> pending_exports_;
+  // Superseded exports also have a database read in flight.
+  int pending_file_saves_ = 0;
 
   // Real playlists opened in this session, including tabs that were later closed.
   QSet<int> opened_playlist_ids_;
 
   // Open and closing playlists with unfinished work at exit.
   QSet<Playlist*> playlists_saving_;
+  bool saving_pending_playlists_ = false;
 
   // Playlists being restored at startup, AllPlaylistsLoaded() is emitted when they are all done.
   QSet<Playlist*> playlists_loading_;

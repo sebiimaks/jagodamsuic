@@ -411,6 +411,7 @@ class Playlist : public QAbstractListModel {
  private:
   void Restore();
   void StartRestore();
+  bool has_unsaved_changes() const { return save_all_ || save_last_played_ || !save_item_uuids_.isEmpty(); }
 
   void SetCurrentIsPaused(const bool paused);
   int NextVirtualIndex(int i, const bool ignore_repeat_track) const;
@@ -547,7 +548,10 @@ class Playlist : public QAbstractListModel {
   // Cancel async restore if songs are already replaced
   bool restoring_;
   bool cancel_restore_;
+  // Stays set throughout a retry until the saved rows are read successfully or explicitly cleared.
   bool restore_failed_;
+  // Close or quit requested a final attempt while a retry was still running.
+  bool retry_after_restore_;
   // Playback may advance or finish while the saved rows are still unavailable.
   bool last_played_changed_before_restored_;
   QHash<int, QList<CollectionSongChange>> songs_changed_while_restoring_;

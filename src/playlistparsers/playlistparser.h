@@ -51,6 +51,12 @@ class PlaylistParser : public QObject {
     Save
   };
 
+  enum class SaveMode {
+    SingleFile,
+    CreateNew,
+    ReplaceExisting
+  };
+
   static const int kMagicSize;
 
   QStringList file_extensions(const Type type) const;
@@ -71,7 +77,7 @@ class PlaylistParser : public QObject {
 
   SongList LoadFromFile(const QString &filename) const;
   SongList LoadFromDevice(QIODevice *device, const QString &path_hint = QString(), const QDir &dir_hint = QDir()) const;
-  void Save(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType) const;
+  void Save(const QString &playlist_name, const SongList &songs, const QString &filename, PlaylistSettings::PathType path_type, SaveMode mode = SaveMode::SingleFile) const;
 
  Q_SIGNALS:
   void Error(const QString &error) const;

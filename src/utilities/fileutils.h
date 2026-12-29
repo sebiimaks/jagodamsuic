@@ -35,6 +35,8 @@ QByteArray ReadDataFromFile(const QString &filename);
 bool Copy(QIODevice *source, QIODevice *destination);
 bool CopyRecursive(const QString &source, const QString &destination);
 bool RemoveRecursive(const QString &path);
+// Publish a completed file on the same filesystem only if the destination is unused.
+bool RenameFileNoReplace(const QString &source, const QString &destination);
 // Removes a temporary file, also when it's read-only, which can't be removed on Windows without making it writable, returns true when the file is gone.
 bool RemoveTemporaryFile(const QString &filename);
 // Returns the permissions of the file, to give a copy of the file the same permissions.

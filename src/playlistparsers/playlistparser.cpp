@@ -30,10 +30,12 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QUuid>
 
 #include "includes/shared_ptr.h"
 #include "constants/playlistsettings.h"
 #include "core/logging.h"
+#include "utilities/fileutils.h"
 #include "playlistparser.h"
 #include "parserbase.h"
 #include "asxiniparser.h"
@@ -265,7 +267,7 @@ SongList PlaylistParser::LoadFromDevice(QIODevice *device, const QString &path_h
 
 }
 
-void PlaylistParser::Save(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType path_type) const {
+void PlaylistParser::Save(const QString &playlist_name, const SongList &songs, const QString &filename, const PlaylistSettings::PathType path_type, const SaveMode mode) const {
 
   QFileInfo fileinfo(filename);
   QDir dir(fileinfo.path());
@@ -291,10 +293,27 @@ void PlaylistParser::Save(const QString &playlist_name, const SongList &songs, c
     dir.setPath(dir.canonicalPath());
   }
 
-  // Write to a temporary file that replaces the playlist when it's committed, so a failed write doesn't leave the existing playlist truncated.
-  QSaveFile file(fileinfo.absoluteFilePath());
-  // Write directly when the temporary file can't be created in the directory, so saving still works where only the playlist itself is writable.
-  file.setDirectWriteFallback(true);
+  // QSaveFile follows links. A confirmed Save All destination can change
+  // while the prompt is open or the playlist is being read from the database.
+  const auto replacement_changed = [this, mode, &filename]() {
+    if (mode != SaveMode::ReplaceExisting) return false;
+    const QFileInfo current(filename);
+    if (!current.isSymLink() && current.isFile()) return false;
+    Q_EMIT Error(tr("The destination %1 changed during export. It was not replaced.").arg(filename));
+    return true;
+  };
+  if (replacement_changed()) return;
+
+  // QSaveFile replaces the destination on commit. For a new Save All file,
+  // first commit to a unique sibling, then publish it without replacing any
+  // file created during the write. The M3U parser uses the suffix to choose its encoding.
+  const QString destination = fileinfo.absoluteFilePath();
+  const QString output = mode == SaveMode::CreateNew
+      ? fileinfo.absoluteDir().filePath(u".jagoda-"_s + QUuid::createUuid().toString(QUuid::Id128) + u'.' + fileinfo.suffix())
+      : destination;
+  QSaveFile file(output);
+  // Only a single, explicitly chosen file permits an in-place write.
+  file.setDirectWriteFallback(mode == SaveMode::SingleFile);
   if (!file.open(QIODevice::WriteOnly)) {
     qLog(Error) << "Failed to open" << filename << "for writing.";
     Q_EMIT Error(tr("Failed to open %1 for writing.").arg(filename));
@@ -303,10 +322,21 @@ void PlaylistParser::Save(const QString &playlist_name, const SongList &songs, c
 
   parser->Save(playlist_name, songs, &file, dir, path_type);
 
+  if (replacement_changed()) return;
+
   // QSaveFile remembers write errors, and doesn't replace the playlist when committing after one.
   if (!file.commit()) {
     qLog(Error) << "Failed to save" << filename << file.errorString();
     Q_EMIT Error(tr("Failed to save %1: %2").arg(filename, file.errorString()));
+    return;
+  }
+
+  if (mode == SaveMode::CreateNew && !Utilities::RenameFileNoReplace(output, destination)) {
+    Utilities::RemoveTemporaryFile(output);
+    fileinfo.refresh();
+    Q_EMIT Error(fileinfo.exists() || fileinfo.isSymLink()
+                     ? tr("The file %1 appeared during export and was left unchanged.").arg(filename)
+                     : tr("Failed to save %1.").arg(filename));
   }
 
 }
