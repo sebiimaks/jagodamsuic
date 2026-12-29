@@ -853,6 +853,85 @@ TEST_F(SongEditorTest, LyricsEditorKeepsCollectionChangesWhenSavingLyrics) {
 
 }
 
+// Saving a title used to overwrite collection changes made while the editor was open.
+TEST_F(SongEditorTest, TagEditorKeepsCollectionChangesWhenSavingTags) {
+
+  QTemporaryDir temp_dir;
+  QTemporaryDir other_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(other_dir.isValid());
+  Song song = CreateSong(temp_dir);
+  Song other = CreateSong(other_dir);
+  ASSERT_TRUE(song.IsEditable());
+  ASSERT_TRUE(other.IsEditable());
+
+  // Named collections share a database. Both roots have a copy with the same filename and tags.
+  collection_backend_->AddDirectory(temp_dir.path());
+  collection_backend_->AddDirectory(other_dir.path());
+  song.set_source(Song::Source::Collection);
+  song.set_directory_id(1);
+  other.set_source(Song::Source::Collection);
+  other.set_directory_id(2);
+  collection_backend_->AddOrUpdateSongs({song, other});
+  song = collection_backend_->GetSongByUrl(song.url());
+  other = collection_backend_->GetSongByUrl(other.url());
+  ASSERT_TRUE(song.is_valid());
+  ASSERT_TRUE(other.is_valid());
+  ASSERT_NE(song.id(), other.id());
+  ASSERT_EQ(0U, song.playcount());
+
+  // Re-reading the file can import play statistics and a rating that weren't
+  // in the collection. Neither is an edit made by the user in this dialog.
+  Song tagged = song;
+  tagged.set_playcount(7);
+  tagged.set_rating(0.2F);
+  SaveTagsOptions options;
+  options.setFlag(SaveTagsOption::Playcount);
+  options.setFlag(SaveTagsOption::Rating);
+  ASSERT_TRUE(tagger_client_->WriteFileBlocking(song.url().toLocalFile(), tagged, options).success());
+
+  SharedPtr<AlbumCoverLoader> albumcover_loader = make_shared<AlbumCoverLoader>(tagger_client_);
+  TagEditor editor(make_shared<NetworkAccessManager>(), tagger_client_, collection_backend_, albumcover_loader, make_shared<CurrentAlbumCoverLoader>(albumcover_loader), make_shared<CoverProviders>(), lyrics_providers_, make_shared<StreamingServices>());
+  ASSERT_TRUE(editor.SetSongs(SongList() << song));
+  ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 1; }));
+
+  EXPECT_EQ(7U, editor.songs().first().playcount());
+  EXPECT_FLOAT_EQ(0.2F, editor.songs().first().rating());
+
+  // The song is played, rated and gets new lyrics while the editor is open.
+  collection_backend_->IncrementPlayCount(song.id());
+  collection_backend_->UpdateSongRating(song.id(), 0.8F);
+  collection_backend_->UpdateSongLyrics(song.id(), true, u"[00:01.00]New synced lyrics"_s, static_cast<int>(Song::StorageType::Database), false, false);
+  collection_backend_->UpdateSongRating(other.id(), 0.4F);
+
+  LineEdit *title = editor.findChild<LineEdit*>(u"title"_s);
+  ASSERT_NE(nullptr, title);
+  title->setText(u"New title"_s);
+
+  QSignalSpy spy_accepted(&editor, &QDialog::accepted);
+  QSignalSpy spy_error(&editor, &SongEditor::Error);
+  QSignalSpy spy_songs_changed(&*collection_backend_, &CollectionBackend::SongsChanged);
+  editor.accept();
+  ASSERT_TRUE(WaitFor([&spy_accepted]() { return spy_accepted.count() > 0; }));
+  ASSERT_TRUE(WaitFor([&spy_songs_changed]() { return spy_songs_changed.count() > 0; }));
+  EXPECT_EQ(0, spy_error.count());
+
+  const Song saved_song = collection_backend_->GetSongById(song.id());
+  EXPECT_EQ(u"New title"_s, saved_song.title());
+  EXPECT_EQ(1U, saved_song.playcount());
+  EXPECT_GT(saved_song.lastplayed(), 0);
+  EXPECT_FLOAT_EQ(0.8F, saved_song.rating());
+  EXPECT_EQ(u"[00:01.00]New synced lyrics"_s, saved_song.synced_lyrics());
+  EXPECT_EQ(Song::StorageType::Database, saved_song.synced_lyrics_storage_type());
+  const Song other_song = collection_backend_->GetSongById(other.id());
+  EXPECT_EQ(other.title(), other_song.title());
+  EXPECT_FLOAT_EQ(0.4F, other_song.rating());
+
+  // The tag completers load their models from the collection backend in the background, wait for them before the backend is deleted.
+  ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+
+}
+
 // Regression test: lyrics which could not be written to the tags were kept in the edited songs, so the playlist got lyrics which were not saved anywhere.
 TEST_F(SongEditorTest, LyricsEditorRevertsLyricsNotWrittenToTags) {
 

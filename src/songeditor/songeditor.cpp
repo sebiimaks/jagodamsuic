@@ -847,7 +847,13 @@ void SongEditor::SaveDataFinished() {
   saved_collection_songs.insert(collection_synced_lyrics_songs_);
 
   if (!collection_songs_.isEmpty()) {
-    collection_backend_->AddOrUpdateSongsAsync(collection_songs_.values(), replaced_cover_ids_);
+    // Compare against the values shown in the editor. Reloading tags can
+    // supply a rating or play count that wasn't in the collection.
+    SongList previous_songs;
+    for (const Data &tag_data : std::as_const(data_)) {
+      if (tag_data.original_.is_local_collection_song()) previous_songs << tag_data.original_;
+    }
+    collection_backend_->UpdateEditedSongsAsync(collection_songs_.values(), previous_songs, replaced_cover_ids_);
     collection_songs_.clear();
     replaced_cover_ids_.clear();
   }

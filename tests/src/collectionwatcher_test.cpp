@@ -2163,6 +2163,189 @@ TEST_F(CollectionWatcherTest, MediaFileMovedToAnotherDirectoryIsFoundByFingerpri
 
 }
 
+// Identical media files moved together, by renaming their directory, all keep their own song.
+TEST_F(CollectionWatcherTest, IdenticalMediaFilesMovedTogetherKeepTheirSongs) {
+
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir().mkpath(temp_dir.filePath(u"A"_s)));
+  const QStringList names = QStringList() << u"four.wav"_s << u"one.wav"_s << u"three.wav"_s << u"two.wav"_s;
+  for (const QString &name : names) {
+    WriteWavFile(temp_dir.filePath(u"A/"_s + name), 1);
+    if (HasFatalFailure()) return;
+  }
+  backend_->AddDirectory(temp_dir.path());
+
+  ScanDirectoryToCollection(temp_dir.path(), true);
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(names.count(), songs.count());
+  QHash<QString, int> song_ids;
+  for (const Song &song : songs) {
+    if (song.fingerprint().isEmpty() || song.fingerprint() == u"NONE"_s) GTEST_SKIP() << "No fingerprint for the test media file";
+    song_ids.insert(song.url().fileName(), song.id());
+  }
+
+  ASSERT_TRUE(QDir().rename(temp_dir.filePath(u"A"_s), temp_dir.filePath(u"B"_s)));
+  const ScanResult scan = ScanDirectoryToCollection(temp_dir.path(), true, QStringList() << temp_dir.filePath(u"A"_s) << temp_dir.filePath(u"B"_s));
+  EXPECT_EQ(0, scan.deleted);
+  EXPECT_EQ(0, scan.unavailable);
+
+  const SongList moved_songs = backend_->GetAllSongs();
+  ASSERT_EQ(names.count(), moved_songs.count());
+  QHash<QString, int> moved_song_ids;
+  for (const Song &song : moved_songs) {
+    EXPECT_FALSE(song.unavailable()) << song.url().toLocalFile().toStdString();
+    EXPECT_EQ(temp_dir.filePath(u"B/"_s + song.url().fileName()), song.url().toLocalFile());
+    moved_song_ids.insert(song.url().fileName(), song.id());
+  }
+  EXPECT_EQ(song_ids, moved_song_ids);
+
+}
+
+// A copy found before the moved file must not take the song and its statistics.
+TEST_F(CollectionWatcherTest, MediaFileMovedAndCopiedAddsBoth) {
+
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir().mkpath(temp_dir.filePath(u"A"_s)));
+  ASSERT_TRUE(QDir().mkpath(temp_dir.filePath(u"B"_s)));
+  const QString old_filename = temp_dir.filePath(u"A/one.wav"_s);
+  WriteWavFile(old_filename, 1);
+  if (HasFatalFailure()) return;
+  backend_->AddDirectory(temp_dir.path());
+
+  ScanDirectoryToCollection(temp_dir.path(), true);
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.count());
+  if (songs.first().fingerprint().isEmpty() || songs.first().fingerprint() == u"NONE"_s) GTEST_SKIP() << "No fingerprint for the test media file";
+
+  // The root is always scanned before its subdirectories.
+  ASSERT_TRUE(QFile::copy(old_filename, temp_dir.filePath(u"copy.wav"_s)));
+  ASSERT_TRUE(QFile::rename(old_filename, temp_dir.filePath(u"B/one.wav"_s)));
+  const ScanResult scan = ScanDirectoryToCollection(temp_dir.path(), true, {temp_dir.filePath(u"A"_s), temp_dir.filePath(u"B"_s)});
+  EXPECT_EQ(0, scan.deleted);
+  EXPECT_EQ(0, scan.unavailable);
+
+  const SongList songs_after_scan = backend_->GetAllSongs();
+  ASSERT_EQ(2, songs_after_scan.count());
+  QStringList filenames;
+  for (const Song &song : songs_after_scan) {
+    EXPECT_FALSE(song.unavailable()) << song.url().toLocalFile().toStdString();
+    filenames << song.url().fileName();
+    EXPECT_EQ(song.url().fileName() == u"one.wav"_s, song.id() == songs.first().id());
+  }
+  filenames.sort();
+  EXPECT_EQ(QStringList() << u"copy.wav"_s << u"one.wav"_s, filenames);
+
+}
+
+// Identical media files with their own CUE sheets moved together keep the CUE songs of their own CUE sheet.
+TEST_F(CollectionWatcherTest, IdenticalMediaFilesWithCueSheetsMovedTogetherKeepTheirSongs) {
+
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QDir().mkpath(temp_dir.filePath(u"A"_s)));
+  const QStringList names = QStringList() << u"one"_s << u"two"_s;
+  for (const QString &name : names) {
+    WriteWavFile(temp_dir.filePath(u"A/"_s + name + u".wav"_s), 1);
+    if (HasFatalFailure()) return;
+    QByteArray cue;
+    cue += "PERFORMER \"Artist\"\n";
+    cue += "TITLE \"Album\"\n";
+    cue += "FILE \"" + name.toUtf8() + ".wav\" WAVE\n";
+    cue += "  TRACK 01 AUDIO\n";
+    cue += "    TITLE \"" + name.toUtf8() + " first\"\n";
+    cue += "    INDEX 01 00:00:00\n";
+    cue += "  TRACK 02 AUDIO\n";
+    cue += "    TITLE \"" + name.toUtf8() + " second\"\n";
+    cue += "    INDEX 01 00:05:00\n";
+    WriteFile(temp_dir.filePath(u"A/"_s + name + u".cue"_s), cue);
+    if (HasFatalFailure()) return;
+  }
+  backend_->AddDirectory(temp_dir.path());
+
+  ScanDirectoryToCollection(temp_dir.path(), true);
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(4, songs.count());
+  QHash<QString, int> song_ids;
+  for (const Song &song : songs) {
+    if (song.fingerprint().isEmpty() || song.fingerprint() == u"NONE"_s) GTEST_SKIP() << "No fingerprint for the test media file";
+    song_ids.insert(song.title(), song.id());
+  }
+  ASSERT_EQ(4, song_ids.count());
+
+  ASSERT_TRUE(QDir().rename(temp_dir.filePath(u"A"_s), temp_dir.filePath(u"B"_s)));
+  const ScanResult scan = ScanDirectoryToCollection(temp_dir.path(), true, QStringList() << temp_dir.filePath(u"A"_s) << temp_dir.filePath(u"B"_s));
+  EXPECT_EQ(0, scan.deleted);
+  EXPECT_EQ(0, scan.unavailable);
+
+  const SongList moved_songs = backend_->GetAllSongs();
+  ASSERT_EQ(4, moved_songs.count());
+  QHash<QString, int> moved_song_ids;
+  for (const Song &song : moved_songs) {
+    EXPECT_FALSE(song.unavailable()) << song.title().toStdString();
+    EXPECT_EQ(temp_dir.filePath(u"B"_s), song.url().toLocalFile().section(u'/', 0, -2));
+    moved_song_ids.insert(song.title(), song.id());
+  }
+  EXPECT_EQ(song_ids, moved_song_ids);
+
+}
+
+// The renamed file is scanned first. Its new section starts at the same
+// offset as a section of the other release and must not take that song's ID.
+TEST_F(CollectionWatcherTest, IdenticalMediaFilesWithRenamedCueKeepSectionsTogether) {
+
+  QTemporaryDir dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(dir.isValid());
+  const QString a = dir.filePath(u"A"_s);
+  const QString b = dir.filePath(u"B"_s);
+  ASSERT_TRUE(QDir().mkpath(a));
+  ASSERT_TRUE(QDir().mkpath(b));
+  const auto write_cue = [](const QString &path, const QByteArray &filename, const QByteArray &second, const bool third = false) {
+    QByteArray cue = "PERFORMER \"Artist\"\nTITLE \"Album\"\nFILE \"" + filename +
+                     "\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+                     "  TRACK 02 AUDIO\n    INDEX 01 00:" + second + ":00\n";
+    if (third) cue += "  TRACK 03 AUDIO\n    INDEX 01 00:07:00\n";
+    WriteFile(path, cue);
+  };
+  ASSERT_NO_FATAL_FAILURE(WriteWavFile(a + u"/one.wav"_s, 1));
+  ASSERT_NO_FATAL_FAILURE(write_cue(a + u"/one.cue"_s, "one.wav", "05"));
+  ASSERT_TRUE(QFile::copy(a + u"/one.wav"_s, a + u"/two.wav"_s));
+  ASSERT_NO_FATAL_FAILURE(write_cue(a + u"/two.cue"_s, "two.wav", "07"));
+  backend_->AddDirectory(dir.path());
+  ScanDirectoryToCollection(dir.path(), true);
+  const SongList original = backend_->GetAllSongs();
+  ASSERT_EQ(4, original.size());
+  QHash<int, QString> new_names;
+  for (const Song &song : original) {
+    if (song.fingerprint().isEmpty() || song.fingerprint() == u"NONE"_s) GTEST_SKIP() << "No fingerprint for the test media file";
+    new_names.insert(song.id(), song.url().fileName() == u"one.wav"_s ? u"renamed.wav"_s : u"two.wav"_s);
+  }
+
+  ASSERT_TRUE(QFile::rename(a + u"/one.wav"_s, dir.filePath(u"renamed.wav"_s)));
+  ASSERT_TRUE(QFile::remove(a + u"/one.cue"_s));
+  ASSERT_NO_FATAL_FAILURE(write_cue(dir.filePath(u"renamed.cue"_s), "renamed.wav", "05", true));
+  ASSERT_TRUE(QFile::rename(a + u"/two.wav"_s, b + u"/two.wav"_s));
+  ASSERT_TRUE(QFile::rename(a + u"/two.cue"_s, b + u"/two.cue"_s));
+  const ScanResult scan = ScanDirectoryToCollection(dir.path(), true, {a, b});
+  EXPECT_EQ(0, scan.deleted);
+  EXPECT_EQ(0, scan.unavailable);
+  const SongList moved = backend_->GetAllSongs();
+  ASSERT_EQ(5, moved.size());
+  for (const Song &song : moved) {
+    EXPECT_FALSE(song.unavailable());
+    if (song.track() == 3) {
+      EXPECT_EQ(u"renamed.wav"_s, song.url().fileName());
+      EXPECT_FALSE(new_names.contains(song.id()));
+    }
+    else {
+      EXPECT_EQ(new_names.take(song.id()), song.url().fileName());
+    }
+  }
+  EXPECT_TRUE(new_names.isEmpty());
+
+}
+
 // When the file system watcher lost changes, the collection is scanned, so a new directory is found before the next full scan.
 TEST_F(CollectionWatcherTest, FileSystemWatcherOverflowFindsNewDirectory) {
 

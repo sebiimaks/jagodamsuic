@@ -442,6 +442,8 @@ CollectionWatcher::ScanTransaction::ScanTransaction(CollectionWatcher *watcher, 
 
 CollectionWatcher::ScanTransaction::~ScanTransaction() {
 
+  ResolveRenames();
+
   // If we're stopping then don't commit the transaction
   const bool stopped = watcher_->stop_or_abort_requested();
   if (!stopped) {
@@ -606,6 +608,36 @@ void CollectionWatcher::ScanTransaction::LogChanges() const {
   }
   for (const Song &song : readded_songs) {
     qLog(Debug) << "Song restored without rescanning:" << song_description(song);
+  }
+
+}
+
+bool CollectionWatcher::ScanTransaction::UpdateMovedFile(const PendingRename &move, const SongList &matches) {
+
+  if (move.cue_songs.isEmpty()) {
+    if (!watcher_->UpdateNonCueAssociatedSong(move.file, move.fingerprint, matches, move.art, move.lrc_file, true, this)) return false;
+  }
+  else {
+    watcher_->UpdateCueSongs(move.fingerprint, move.cue_songs, move.art, move.cue_file, matches, this);
+  }
+  if (!matches.isEmpty()) matched_files_.insert(matches.constFirst().url());
+  return true;
+
+}
+
+void CollectionWatcher::ScanTransaction::ResolveRenames() {
+
+  // All moves with an unchanged filename have now had priority. If there is
+  // no old file left for this fingerprint, add the copy as new songs.
+  for (const PendingRename &move : std::as_const(pending_renames_)) {
+    if (watcher_->stop_or_abort_requested()) return;
+    const SongList candidates = rename_candidates_.value(move.fingerprint);
+    SongList matches;
+    for (const Song &song : candidates) {
+      if (matched_files_.contains(song.url())) continue;
+      if (matches.isEmpty() || matches.constFirst().url() == song.url()) matches << song;
+    }
+    UpdateMovedFile(move, matches);
   }
 
 }
@@ -1420,51 +1452,21 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
         }
       }
 #endif
-      if (song_tracking_ && !fingerprint.isEmpty() && fingerprint != "NONE"_L1 && FindSongsByFingerprint(file, fingerprint, matching_songs)) {
+      if (song_tracking_ && !fingerprint.isEmpty() && fingerprint != "NONE"_L1 && FindSongsByFingerprint(file, fingerprint, *t, matching_songs)) {
 
-        // The song is in the database and still on disk.
-        // Check the mtime to see if it's been changed since it was added.
-        const QFileInfo fileinfo(file);
-        if (!fileinfo.exists()) {
-          // Partially fixes race condition - if file was removed between being added to the list and now.
+        if (!QFileInfo::exists(file)) continue;
+
+        // Read a shared CUE sheet while the folder's cache is available.
+        ScanTransaction::PendingRename move{file, fingerprint, ArtForSong(file, album_art), lrc_files.value(NoExtensionPart(file)), new_cue, {}};
+        if (!new_cue.isEmpty() && GetMtimeForPath(new_cue) != 0 &&
+            !LoadCueSongs(file, new_cue, path, &loaded_cue_sheets, &unreadable_cue_sheets, &t->directory_entries_, &move.cue_songs)) {
           continue;
         }
-
-        // The songs are updated with the new file path, they can also be in the deleted songs when the old file path is scanned in this transaction, that's resolved when the transaction is committed.
-        bool matching_songs_has_cue = false;
-        for (const Song &matching_song : std::as_const(matching_songs)) {
-          if (matching_song.has_cue()) {
-            matching_songs_has_cue = true;
-          }
+        if (matching_songs.isEmpty()) {
+          t->pending_renames_ << move;
         }
-
-        // CUE sheet's path from this file (if any).
-        qint64 new_cue_mtime = 0;
-        if (!new_cue.isEmpty()) {
-          new_cue_mtime = static_cast<qint64>(GetMtimeForPath(new_cue));
-        }
-
-        // Get new album art
-        const QUrl art_automatic = ArtForSong(file, album_art);
-
-        if (new_cue.isEmpty() || new_cue_mtime == 0) {  // If no CUE or it's about to lose it.
-          if (!UpdateNonCueAssociatedSong(file, fingerprint, matching_songs, art_automatic, lrc_files.value(NoExtensionPart(file)), matching_songs_has_cue && new_cue_mtime == 0, t)) {
-            file_valid = false;
-          }
-        }
-        else {  // If CUE associated.
-          SongList cue_songs;
-          // When the CUE sheet can't be read, the songs are kept.
-          if (LoadCueSongs(file, new_cue, path, &loaded_cue_sheets, &unreadable_cue_sheets, &t->directory_entries_, &cue_songs)) {
-            if (cue_songs.isEmpty()) {  // The CUE sheet has no valid songs for the media file.
-              if (!UpdateNonCueAssociatedSong(file, fingerprint, matching_songs, art_automatic, lrc_files.value(NoExtensionPart(file)), matching_songs_has_cue, t)) {
-                file_valid = false;
-              }
-            }
-            else {
-              UpdateCueSongs(fingerprint, cue_songs, art_automatic, new_cue, matching_songs, t);
-            }
-          }
+        else {
+          file_valid = t->UpdateMovedFile(move, matching_songs);
         }
 
       }
@@ -1939,19 +1941,19 @@ bool CollectionWatcher::UpdateNonCueAssociatedSong(const QString &file,
     }
   }
 
-  // If the CUE sheet was deleted, the CUE songs are marked unavailable or deleted.
-  if (cue_deleted) {
-    for (const Song &song : matching_songs) {
-      if (song.has_cue() && !song.unavailable()) {
-        t->deleted_songs << song;
-      }
-    }
-  }
-
   Song song_on_disk(source_);
   const TaggerResult result = tagger_client_->ReadFileBlocking(file, &song_on_disk);
   if (manual_scan_summary_ && (!result.success() || !song_on_disk.is_valid())) ++manual_scan_summary_->unreadable_files;
   if (result.success() && song_on_disk.is_valid()) {
+    // If the CUE sheet was deleted, the CUE songs are marked unavailable or deleted.
+    if (cue_deleted) {
+      for (const Song &song : matching_songs) {
+        if (song.has_cue() && !song.unavailable()) {
+          t->deleted_songs << song;
+        }
+      }
+    }
+
     song_on_disk.set_source(source_);
     song_on_disk.set_directory_id(t->dir_id());
     song_on_disk.set_id(matching_song.id());
@@ -2004,6 +2006,10 @@ SongList CollectionWatcher::ScanNewFile(const QString &file, const QString &fing
 }
 
 void CollectionWatcher::AddChangedSong(const Song &matching_song, const Song &new_song, ScanTransaction *t) {
+
+  if (!matching_song.fingerprint().isEmpty() && matching_song.fingerprint() != "NONE"_L1) {
+    t->matched_files_.insert(matching_song.url());
+  }
 
   bool notify_new = false;
   QStringList changes;
@@ -2287,20 +2293,39 @@ bool CollectionWatcher::FindSongsByPath(const QHash<QString, SongList> &songs_by
 
 }
 
-bool CollectionWatcher::FindSongsByFingerprint(const QString &file, const QString &fingerprint, SongList &songs_out) {
+bool CollectionWatcher::FindSongsByFingerprint(const QString &file, const QString &fingerprint, ScanTransaction &t, SongList &songs_out) const {
 
-  const SongList songs = backend_->GetSongsByFingerprint(fingerprint);
-  for (const Song &song : songs) {
-    QString filename = song.url().toLocalFile();
-    // Don't move the song ID and statistics from an offline share to another
-    // collection just because it has a file with the same fingerprint.
-    const QString root = watched_dirs_.value(song.directory_id()).path;
-    if (file == filename || (!root.isEmpty() && !QFileInfo::exists(filename) && ConfirmedMissing(filename, root))) {
-      songs_out << song;
+  const QString name = QFileInfo(file).fileName();
+  const auto it = t.rename_candidates_.constFind(fingerprint);
+  const bool cached = it != t.rename_candidates_.constEnd();
+  const SongList songs = cached ? it.value() : backend_->GetSongsByFingerprint(fingerprint);
+  QHash<QString, bool> missing;
+  // Only probe other paths on disk if the file may also have been renamed.
+  for (const bool same_name : {true, false}) {
+    for (const Song &song : songs) {
+      if (t.matched_files_.contains(song.url())) continue;
+      const QString filename = song.url().toLocalFile();
+      if ((QFileInfo(filename).fileName() == name) != same_name) continue;
+      if (same_name && !songs_out.isEmpty() && songs_out.constFirst().url() != song.url()) continue;
+      // Check each source path once, including files with many CUE sections.
+      // Never move the song ID and statistics from an offline share.
+      if (!cached && !missing.contains(filename)) {
+        const QString root = watched_dirs_.value(song.directory_id()).path;
+        missing.insert(filename, file == filename || (!root.isEmpty() && !QFileInfo::exists(filename) && ConfirmedMissing(filename, root)));
+      }
+      if (cached || missing.value(filename)) songs_out << song;
     }
+    if (songs_out.isEmpty()) continue;
+    if (!same_name) {
+      // A possible rename. Leave the destination unassigned until we have
+      // seen every same-name move in this transaction.
+      if (!cached) t.rename_candidates_.insert(fingerprint, songs_out);
+      songs_out.clear();
+    }
+    return true;
   }
 
-  return !songs_out.isEmpty();
+  return false;
 
 }
 

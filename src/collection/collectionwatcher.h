@@ -181,6 +181,22 @@ class CollectionWatcher : public QObject {
     // The entries of the directories, for resolving paths to the names on disk, shared by the whole scan so each directory is only listed once.
     QHash<QString, QStringList> directory_entries_;
 
+    // Match all sections of an old media file to one destination. A copy
+    // encountered first must not claim a later move with the original name.
+    struct PendingRename {
+      QString file;
+      QString fingerprint;
+      QUrl art;
+      QString lrc_file;
+      QString cue_file;
+      SongList cue_songs;
+    };
+    QSet<QUrl> matched_files_;
+    QHash<QString, SongList> rename_candidates_;
+    QList<PendingRename> pending_renames_;
+    bool UpdateMovedFile(const PendingRename &move, const SongList &matches);
+    void ResolveRenames();
+
    private:
     ScanTransaction &operator=(const ScanTransaction &transaction) { Q_UNUSED(transaction); return *this; }
 
@@ -261,7 +277,7 @@ class CollectionWatcher : public QObject {
   static QHash<QString, SongList> SongsByPath(const SongList &songs);
   // The songs with the exact path, otherwise the songs found by the path in NFC, but not songs of another file on disk whose name only differs in Unicode normalization form.
   static bool FindSongsByPath(const QHash<QString, SongList> &songs_by_path, const QString &path, const QSet<QString> &files_on_disk, SongList &songs_out);
-  bool FindSongsByFingerprint(const QString &file, const QString &fingerprint, SongList &songs_out);
+  bool FindSongsByFingerprint(const QString &file, const QString &fingerprint, ScanTransaction &t, SongList &songs_out) const;
   static bool FindSongsByFingerprint(const QString &file, const SongList &songs, const QString &fingerprint, SongList &songs_out);
   inline static QString NoExtensionPart(const QString &fileName);
   inline static QString ExtensionPart(const QString &fileName);
