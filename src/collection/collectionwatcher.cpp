@@ -1420,7 +1420,7 @@ void CollectionWatcher::ScanSubdirectory(const CollectionDirectory &dir, const Q
         }
       }
 #endif
-      if (song_tracking_ && !fingerprint.isEmpty() && fingerprint != "NONE"_L1 && FindSongsByFingerprint(file, fingerprint, matching_songs)) {
+      if (song_tracking_ && !fingerprint.isEmpty() && fingerprint != "NONE"_L1 && FindSongsByFingerprint(file, fingerprint, *t, matching_songs)) {
 
         // The song is in the database and still on disk.
         // Check the mtime to see if it's been changed since it was added.
@@ -2005,6 +2005,10 @@ SongList CollectionWatcher::ScanNewFile(const QString &file, const QString &fing
 
 void CollectionWatcher::AddChangedSong(const Song &matching_song, const Song &new_song, ScanTransaction *t) {
 
+  if (!matching_song.fingerprint().isEmpty() && matching_song.fingerprint() != "NONE"_L1) {
+    t->matched_song_ids_.insert(matching_song.id());
+  }
+
   bool notify_new = false;
   QStringList changes;
 
@@ -2287,20 +2291,28 @@ bool CollectionWatcher::FindSongsByPath(const QHash<QString, SongList> &songs_by
 
 }
 
-bool CollectionWatcher::FindSongsByFingerprint(const QString &file, const QString &fingerprint, SongList &songs_out) {
+bool CollectionWatcher::FindSongsByFingerprint(const QString &file, const QString &fingerprint, const ScanTransaction &t, SongList &songs_out) const {
 
+  const QString name = QFileInfo(file).fileName();
   const SongList songs = backend_->GetSongsByFingerprint(fingerprint);
-  for (const Song &song : songs) {
-    QString filename = song.url().toLocalFile();
-    // Don't move the song ID and statistics from an offline share to another
-    // collection just because it has a file with the same fingerprint.
-    const QString root = watched_dirs_.value(song.directory_id()).path;
-    if (file == filename || (!root.isEmpty() && !QFileInfo::exists(filename) && ConfirmedMissing(filename, root))) {
-      songs_out << song;
+  // Prefer all tracks of a file with the same name, including its CUE sections.
+  // Only probe other paths on disk if the file may also have been renamed.
+  for (const bool same_name : {true, false}) {
+    for (const Song &song : songs) {
+      if (t.matched_song_ids_.contains(song.id())) continue;
+      const QString filename = song.url().toLocalFile();
+      if ((QFileInfo(filename).fileName() == name) != same_name) continue;
+      // Don't move the song ID and statistics from an offline share to another
+      // collection just because it has a file with the same fingerprint.
+      const QString root = watched_dirs_.value(song.directory_id()).path;
+      if (file == filename || (!root.isEmpty() && !QFileInfo::exists(filename) && ConfirmedMissing(filename, root))) {
+        songs_out << song;
+      }
     }
+    if (!songs_out.isEmpty()) return true;
   }
 
-  return !songs_out.isEmpty();
+  return false;
 
 }
 

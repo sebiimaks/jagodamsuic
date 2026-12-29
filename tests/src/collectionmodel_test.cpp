@@ -254,7 +254,7 @@ class CollectionModelTest : public ::testing::Test {
     return ids;
   }
 
-  // Change the real model grouping before adding test songs; the reset loads an empty database asynchronously.
+  // Changing the real model grouping reloads the database asynchronously.
   bool SetAlbumGrouping(const CollectionModel::Grouping &grouping, const bool separate_by_grouping = false) {
     QSignalSpy resets(model_.get(), &CollectionModel::modelReset);
     model_->SetGroupBy(grouping, separate_by_grouping);
@@ -384,6 +384,72 @@ TEST_F(CollectionModelTest, AlbumSongsHonorDirectoryScopeIncludingTheSeed) {
   Drain();
   collection_filter_->SetFilterDirectoryIds(QSet<int>() << 2);
   EXPECT_EQ(QList<int>({2, 3}), SongIds(model_->AlbumSongs(model_->IndexOfSong(1).parent())));
+
+}
+
+TEST_F(CollectionModelTest, AlbumRowsKeepArtistAndAlbumSeparateAcrossDirectoriesAfterReload) {
+
+  UseDatabaseFile();
+  const QString first_dir = temp_dir_.filePath(u"First"_s);
+  const QString second_dir = temp_dir_.filePath(u"Second"_s);
+  backend_->AddDirectory(first_dir);
+  backend_->AddDirectory(second_dir);
+  Song first = MakeSongForDirectory(u"One"_s, u"A-B"_s, u"C"_s, u"1.flac"_s);
+  Song second = MakeSongForDirectory(u"Two"_s, u"A"_s, u"B-C"_s, u"2.flac"_s);
+  first.set_url(QUrl::fromLocalFile(first_dir + u"/1.flac"_s));
+  second.set_url(QUrl::fromLocalFile(second_dir + u"/2.flac"_s));
+  second.set_directory_id(2);
+  backend_->AddOrUpdateSongs({first, second});
+  const SongList saved = backend_->GetAllSongs();
+  ASSERT_EQ(2, saved.size());
+
+  // The album key used to be "A-B-C" for both releases, including when the
+  // artist and the album were separate levels of the tree.
+  using GroupBy = CollectionModel::GroupBy;
+  for (const bool nested : {true, false}) {
+    SCOPED_TRACE(nested);
+    ASSERT_TRUE(SetAlbumGrouping(nested ? CollectionModel::Grouping(GroupBy::AlbumArtist, GroupBy::Album) : CollectionModel::Grouping(GroupBy::Album)));
+    collection_filter_->ClearFilterDirectoryIds();
+    for (const Song &song : saved) {
+      const QModelIndex album = model_->IndexOfSong(song.id()).parent();
+      ASSERT_TRUE(album.isValid());
+      EXPECT_EQ(song.album(), album.data().toString());
+      if (nested) {
+        EXPECT_EQ(song.effective_albumartist(), album.parent().data().toString());
+      }
+      EXPECT_EQ(QList<int>{song.id()}, SongIds(model_->AlbumSongs(album)));
+      collection_filter_->SetFilterDirectoryIds({song.directory_id()});
+      EXPECT_TRUE(collection_filter_->mapFromSource(album).isValid());
+      EXPECT_EQ(QList<int>{song.id()}, SongIds(model_->AlbumSongs(album)));
+      collection_filter_->ClearFilterDirectoryIds();
+    }
+  }
+
+}
+
+TEST_F(CollectionModelTest, AlbumRowsDistinguishReleaseIdsAndGroupingDuringEdits) {
+
+  using GroupBy = CollectionModel::GroupBy;
+  ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(GroupBy::AlbumArtist, GroupBy::Album), true));
+  Song first = MakeSongWithId(1, u"Artist"_s, u"Album-Version"_s);
+  Song second = MakeSongWithId(2, u"Artist"_s, u"Album"_s);
+  second.set_album_id(u"Version"_s);
+  Song third = MakeSongWithId(3, u"Artist"_s, u"Album"_s);
+  third.set_grouping(u"Version"_s);
+  model_->AddReAddOrUpdate({first, second, third});
+  Drain();
+  for (const int id : {1, 2, 3}) {
+    EXPECT_EQ(QList<int>{id}, SongIds(model_->AlbumSongs(model_->IndexOfSong(id).parent())));
+  }
+
+  // Moving the suffix from the title to the release ID changes the row,
+  // even though joining those tags with a dash would give the same text.
+  first.set_album(u"Album"_s);
+  first.set_album_id(u"Version"_s);
+  model_->AddReAddOrUpdate({first});
+  Drain();
+  EXPECT_EQ(model_->IndexOfSong(2).parent(), model_->IndexOfSong(1).parent());
+  EXPECT_NE(model_->IndexOfSong(3).parent(), model_->IndexOfSong(1).parent());
 
 }
 

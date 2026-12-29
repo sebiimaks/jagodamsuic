@@ -235,6 +235,7 @@ class CollectionBackend : public CollectionBackendInterface {
   SongList ExecuteQuery(const QString &sql, const QVariantList &bound_values = QVariantList());
 
   void AddOrUpdateSongsAsync(const SongList &songs, const QSet<int> &replaced_cover_ids = {});
+  void UpdateEditedSongsAsync(const SongList &songs, const SongList &previous_songs, const QSet<int> &replaced_cover_ids = {});
   // Adds and updates the songs by song ID, and deletes the songs not in new_songs, unless delete_missing_songs is false, which is used when some of the songs could not be fetched.
   void UpdateSongsBySongIDAsync(const SongMap &new_songs, const bool delete_missing_songs = true);
 
@@ -267,6 +268,7 @@ class CollectionBackend : public CollectionBackendInterface {
   // The user set data changed in the collection since then, for example the play count while the song was played during the scan, is kept.
   // The root captured at scan start distinguishes directories which reused the same ID.
   void AddOrUpdateScannedSongs(const SongList &songs, const SongList &previous_songs, const QString &scan_root = QString());
+  void UpdateEditedSongs(const SongList &songs, const SongList &previous_songs, const QSet<int> &replaced_cover_ids = {});
   void UpdateSongsBySongID(const SongMap &new_songs, const bool delete_missing_songs = true);
   void UpdateMTimesOnly(const SongList &songs);
   void DeleteSongs(const SongList &songs);
@@ -347,8 +349,9 @@ class CollectionBackend : public CollectionBackendInterface {
   AlbumList GetAlbums(const QString &artist, const bool compilation_required);
   CollectionSubdirectoryList SubdirsInDirectory(const int id, QSqlDatabase &db);
 
-  // previous_songs are the songs which updated songs were made from, by song ID, the user set data changed in the database since then is kept.
-  void AddOrUpdateSongsInternal(const SongList &songs, const QHash<int, Song> &previous_songs, const QString &scan_root, const QSet<int> &replaced_cover_ids = {});
+  enum class SongUpdate { Direct, Scan, Edit };
+  void AddOrUpdateSongsInternal(const SongList &songs, SongUpdate origin, const SongList &previous_songs = {}, const QString &scan_root = {}, const QSet<int> &replaced_cover_ids = {});
+  static void KeepChangesWhileEdited(Song &edited_song, const Song &previous_song, const Song &current_song, bool cover_replaced);
 
   Song GetSongById(const int id, QSqlDatabase &db);
   SongList GetSongsById(const QStringList &ids, QSqlDatabase &db);

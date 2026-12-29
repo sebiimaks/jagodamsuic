@@ -85,6 +85,12 @@ const int CollectionModel::kPrettyCoverSize = 32;
 namespace {
 constexpr char kPixmapDiskCacheDir[] = "pixmapcache";
 constexpr char kVariousArtists[] = QT_TR_NOOP("Various artists");
+
+// Tags may contain any separator. Keep the boundaries of both the tree levels
+// and the fields within an album, including empty release IDs and groupings.
+void AppendContainerKeyPart(QString &key, const QString &part) {
+  key.append(QString::number(part.size())).append(u':').append(part);
+}
 }  // namespace
 
 CollectionModel::CollectionModel(const SharedPtr<CollectionBackend> backend, const SharedPtr<AlbumCoverLoader> albumcover_loader, QObject *parent)
@@ -713,8 +719,7 @@ void CollectionModel::AddSongsInternal(const SongList &songs, const bool from_da
         container_key = container->container_key;
       }
       else {
-        if (!container_key.isEmpty()) container_key.append(u'-');
-        container_key.append(ContainerKey(group_by, song, has_unique_album_identifier));
+        AppendContainerKeyPart(container_key, ContainerKey(group_by, song, has_unique_album_identifier));
         if (container_nodes_[i].contains(container_key)) {
           container = container_nodes_[i].value(container_key);
           // The first batch may have had only songs from another collection,
@@ -1750,45 +1755,32 @@ QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song, 
 
   switch (group_by) {
     case GroupBy::AlbumArtist:
-      key = TextOrUnknown(song.effective_albumartist());
+      key = song.effective_albumartist();
       has_unique_album_identifier = true;
       break;
     case GroupBy::Artist:
-      key = TextOrUnknown(song.artist());
+      key = song.artist();
       has_unique_album_identifier = true;
       break;
     case GroupBy::Album:
-      key = TextOrUnknown(song.album());
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
-      break;
     case GroupBy::AlbumDisc:
-      key = TextOrUnknown(song.album());
-      key.append(QLatin1Char('-') + SortTextForNumber(song.disc()));
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
-      break;
     case GroupBy::YearAlbum:
-      key = SortTextForYear(song.year()) + QLatin1Char('-') + TextOrUnknown(song.album());
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
-      break;
     case GroupBy::YearAlbumDisc:
-      key = SortTextForYear(song.year()) + QLatin1Char('-') + TextOrUnknown(song.album());
-      key.append(QLatin1Char('-') + SortTextForNumber(song.disc()));
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
-      break;
     case GroupBy::OriginalYearAlbum:
-      key = SortTextForYear(song.effective_originalyear()) + QLatin1Char('-') + TextOrUnknown(song.album());
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
-      break;
     case GroupBy::OriginalYearAlbumDisc:
-      key = SortTextForYear(song.effective_originalyear()) + QLatin1Char('-') + TextOrUnknown(song.album());
-      key.append(QLatin1Char('-') + SortTextForNumber(song.disc()));
-      if (!song.album_id().isEmpty()) key.append(QLatin1Char('-') + song.album_id());
-      if (options_active_.separate_albums_by_grouping && !song.grouping().isEmpty()) key.append(QLatin1Char('-') + song.grouping());
+      // Without an artist parent, distinguish releases by artist here.
+      // Compilation tracks can have different artists on the same release.
+      key.append(song.is_compilation() ? u'C' : u'A');
+      if (!has_unique_album_identifier && !song.is_compilation() && !song.effective_albumartist().isEmpty()) {
+        AppendContainerKeyPart(key, song.effective_albumartist());
+        has_unique_album_identifier = true;
+      }
+      AppendContainerKeyPart(key, song.album());
+      AppendContainerKeyPart(key, song.album_id());
+      if (options_active_.separate_albums_by_grouping) AppendContainerKeyPart(key, song.grouping());
+      if (group_by == GroupBy::YearAlbum || group_by == GroupBy::YearAlbumDisc) AppendContainerKeyPart(key, SortTextForYear(song.year()));
+      if (group_by == GroupBy::OriginalYearAlbum || group_by == GroupBy::OriginalYearAlbumDisc) AppendContainerKeyPart(key, SortTextForYear(song.effective_originalyear()));
+      if (group_by == GroupBy::AlbumDisc || group_by == GroupBy::YearAlbumDisc || group_by == GroupBy::OriginalYearAlbumDisc) AppendContainerKeyPart(key, SortTextForNumber(song.disc()));
       break;
     case GroupBy::Disc:
       key = PrettyDisc(song.disc());
@@ -1834,13 +1826,6 @@ QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song, 
     case GroupBy::GroupByCount:
       qLog(Error) << "GroupBy::GroupByCount";
       break;
-  }
-
-  // Make sure we distinguish albums by different artists if the parent group by is not including artist.
-  if (IsAlbumGroupBy(group_by) && !has_unique_album_identifier && !song.is_compilation() && !song.effective_albumartist().isEmpty()) {
-    key.prepend(u'-');
-    key.prepend(TextOrUnknown(song.effective_albumartist()));
-    has_unique_album_identifier = true;
   }
 
   return key;
