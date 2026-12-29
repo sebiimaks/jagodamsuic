@@ -54,6 +54,7 @@
 #include <QIODevice>
 #include <QSet>
 #include <QSignalSpy>
+#include <QSqlQuery>
 #include <QTest>
 #include <QStringList>
 #include <QPersistentModelIndex>
@@ -2422,6 +2423,61 @@ TEST_F(PlaylistTest, SavePendingWhileRestoringKeepsRestoredItems) {
   }
 
   database->Close();
+
+}
+
+TEST_F(PlaylistTest, FailedRestoreRetriesPendingEditsOnce) {
+
+  for (const bool still_unreadable : {false, true}) {
+    SCOPED_TRACE(still_unreadable);
+    QTemporaryDir temp_dir;
+    ASSERT_TRUE(temp_dir.isValid());
+    const auto database = std::make_shared<Database>(nullptr, nullptr, temp_dir.filePath(u"strawberry.db"_s));
+    const auto backend = std::make_shared<PlaylistBackend>(database, tagger_client_, nullptr);
+    const int id = backend->CreatePlaylist(u"Restored"_s, QString());
+    ASSERT_NE(-1, id);
+    backend->SavePlaylist(id, {MakeStreamItem(u"Saved"_s)->CreateSaveData()}, 0, nullptr);
+    ASSERT_TRUE(QSqlQuery(database->Connect()).exec(u"ALTER TABLE playlist_items RENAME TO hidden_playlist_items"_s));
+
+    {
+      Playlist playlist(nullptr, nullptr, backend, nullptr, tagger_client_, id);
+      playlist.set_sequence(&sequence_);
+      QSignalSpy done(&playlist, &Playlist::RestoreDone);
+      ASSERT_TRUE(playlist.is_restoring());
+      playlist.InsertItems({MakeStreamItem(u"Added"_s)});
+      playlist.set_current_row(0);
+      // The timer expires before the first restore completes.
+      playlist.SavePending();
+      ASSERT_FALSE(playlist.has_pending_save());
+      ASSERT_TRUE(WaitFor([&done]() { return done.count() == 1; }));
+      ASSERT_TRUE(playlist.has_unrestored_items());
+      ASSERT_TRUE(playlist.has_pending_save());
+
+      if (still_unreadable) {
+        playlist.SavePending();
+        ASSERT_TRUE(WaitFor([&done]() { return done.count() == 2; }));
+        ASSERT_TRUE(playlist.has_unrestored_items());
+        ASSERT_FALSE(playlist.has_pending_save());
+      }
+      ASSERT_TRUE(QSqlQuery(database->Connect()).exec(u"ALTER TABLE hidden_playlist_items RENAME TO playlist_items"_s));
+      ASSERT_EQ(1, backend->GetPlaylistItems(id).count());
+
+      // A transient failure recovers on the timer alone. A second failure waits for an explicit retry on close.
+      if (still_unreadable) playlist.RetryFailedRestore();
+      ASSERT_TRUE(QTest::qWaitFor([&playlist]() { return !playlist.has_unrestored_items(); }, 5000));
+      EXPECT_EQ(still_unreadable ? 3 : 2, done.count());
+      EXPECT_EQ(1, playlist.current_row());
+      playlist.SavePending();
+      QCoreApplication::processEvents();
+      const PlaylistItemPtrList saved = backend->GetPlaylistItems(id);
+      ASSERT_EQ(2, saved.count());
+      EXPECT_EQ(u"Saved"_s, saved.first()->OriginalMetadata().title());
+      EXPECT_EQ(u"Added"_s, saved.last()->OriginalMetadata().title());
+      EXPECT_EQ(1, backend->GetPlaylist(id).last_played);
+    }
+
+    database->Close();
+  }
 
 }
 

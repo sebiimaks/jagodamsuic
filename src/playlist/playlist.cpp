@@ -2217,7 +2217,7 @@ void Playlist::SavePending() {
 
 void Playlist::RetryFailedRestore() {
 
-  if (!restore_failed_ || !(save_all_ || save_last_played_ || !save_item_uuids_.isEmpty())) return;
+  if (restoring_ || !restore_failed_ || !has_unsaved_changes()) return;
 
   timer_save_->stop();
   StartRestore();
@@ -2298,7 +2298,6 @@ void Playlist::StartRestore() {
 
   restoring_ = true;
   cancel_restore_ = false;
-  restore_failed_ = false;
   auto future = QtConcurrent::run([backend = playlist_backend_, id = id_]() -> std::optional<PlaylistItemPtrList> {
     bool success = false;
     PlaylistItemPtrList items = backend->GetPlaylistItems(id, &success);
@@ -2342,11 +2341,15 @@ void Playlist::ItemsLoaded() {
   if (!success) {
     qLog(Error) << "Could not restore playlist" << id_;
     restoring_ = false;
+    // The save timer may have fired while this read was pending. Retry once
+    // for unsaved edits, then wait for another edit or an explicit retry on close.
+    if (!restore_failed_ && has_unsaved_changes()) timer_save_->start();
     restore_failed_ = true;
     Q_EMIT RestoreDone();
     return;
   }
 
+  restore_failed_ = false;
   PlaylistItemPtrList &items = *loaded_items;
   // Backend returns empty elements for collection items which it couldn't match (because they got deleted); we don't need those
   QMutableListIterator<PlaylistItemPtr> it(items);
@@ -2374,7 +2377,7 @@ void Playlist::ItemsLoaded() {
   restoring_ = false;
 
   // Changes made while restoring were not saved, save them with the restored items.
-  if (save_all_ || save_last_played_ || !save_item_uuids_.isEmpty()) {
+  if (has_unsaved_changes()) {
     timer_save_->start();
   }
 
