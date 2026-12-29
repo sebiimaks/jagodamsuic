@@ -612,8 +612,9 @@ TEST_F(CollectionWatcherTest, RescanSongsUsesOneScanForEachCollectionDirectory) 
   ASSERT_TRUE(temp_dir.isValid());
   const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
   const QStringList selected = {u"First/A"_s, u"Second/A"_s, u"First/B"_s, u"Second/B"_s};
-  const QStringList folders = selected + QStringList{u"First/Other"_s};
-  for (const QString &folder : folders) {
+  QStringList folders = selected;
+  folders.append(u"First/Other"_s);
+  for (const QString &folder : std::as_const(folders)) {
     ASSERT_TRUE(QDir(temp_dir.path()).mkpath(folder));
     const QString filename = temp_dir.filePath(folder + u"/01.flac"_s);
     ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
@@ -632,7 +633,7 @@ TEST_F(CollectionWatcherTest, RescanSongsUsesOneScanForEachCollectionDirectory) 
   // Interleave the two collections. Only selected folders should pick up
   // both the external tag edits (with unchanged timestamps) and new files.
   SongList songs;
-  for (const QString &folder : folders) {
+  for (const QString &folder : std::as_const(folders)) {
     const QString filename = temp_dir.filePath(folder + u"/01.flac"_s);
     const Song song = backend_->GetSongByUrl(QUrl::fromLocalFile(filename));
     ASSERT_TRUE(song.is_valid());
@@ -653,7 +654,7 @@ TEST_F(CollectionWatcherTest, RescanSongsUsesOneScanForEachCollectionDirectory) 
   ASSERT_EQ(1, finished.size());
   EXPECT_EQ(55U, finished.constFirst().at(0).toULongLong());
   EXPECT_TRUE(finished.constFirst().at(1).toString().contains(u"8 files checked"_s));
-  for (const QString &folder : folders) {
+  for (const QString &folder : std::as_const(folders)) {
     const Song original = backend_->GetSongByUrl(QUrl::fromLocalFile(temp_dir.filePath(folder + u"/01.flac"_s)));
     ASSERT_TRUE(original.is_valid());
     EXPECT_EQ(selected.contains(folder), original.title() == u"External title"_s);
