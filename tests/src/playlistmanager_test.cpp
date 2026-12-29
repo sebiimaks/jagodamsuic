@@ -18,6 +18,7 @@
  */
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 
 #include "gtest_include.h"
@@ -79,6 +80,7 @@
 #include "playlist/playlistcontainer.h"
 #include "playlist/playlistitem.h"
 #include "playlist/playlistmanager.h"
+#include "playlistparsers/playlistparser.h"
 #include "smartplaylists/playlistgenerator.h"
 #include "smartplaylists/playlistquerygenerator.h"
 #include "playlist/playlistsequence.h"
@@ -337,6 +339,8 @@ class PlaylistManagerTest : public ::testing::Test {
     ASSERT_NE(nullptr, playlist_manager_->playlist(id));
     ASSERT_EQ(0, playlist_manager_->playlist(id)->rowCount());
   }
+
+  void CheckRetryOnCloseOrExit(bool in_flight);
 
   QStringList SavedTitles(const int id) const {
     QStringList titles;
@@ -1619,6 +1623,38 @@ TEST_F(PlaylistManagerTest, QueueChangedIsOnlySentForOpenPlaylists) {
 
 }
 
+TEST_F(PlaylistManagerTest, NewPlaylistExportKeepsM3UEncodingAndNeverReplacesAnExistingFile) {
+
+  WaitForOpenPlaylistsRestored();
+  QTemporaryDir output;
+  ASSERT_TRUE(output.isValid());
+  const QString filename = output.filePath(u"First.m3u"_s);
+  QSignalSpy errors(&*playlist_manager_, &PlaylistManager::Error);
+  const auto save_new = [this, &filename](const QString &title) {
+    Song song(Song::Source::Stream);
+    song.Init(title, u"Artist"_s, u"Album"_s, 123);
+    song.set_url(QUrl(u"https://example.com/song"_s));
+    playlist_manager_->parser()->Save(u"First"_s, {song}, filename, PlaylistSettings::PathType::Absolute, PlaylistParser::SaveMode::CreateNew);
+  };
+
+  // Staging under a name without the extension would change Latin-1 to UTF-8.
+  save_new(u"Café"_s);
+  ASSERT_TRUE(errors.isEmpty());
+  QFile file(filename);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const QByteArray original = file.readAll();
+  EXPECT_TRUE(original.contains(u"Café"_s.toLatin1()));
+  file.close();
+
+  // Two exports can both have checked the path when it was still free.
+  save_new(u"Second writer"_s);
+  ASSERT_EQ(1, errors.count());
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  EXPECT_EQ(original, file.readAll());
+  EXPECT_EQ(QStringList{u"First.m3u"_s}, QDir(output.path()).entryList(QDir::Files | QDir::Hidden));
+
+}
+
 TEST_F(PlaylistManagerTest, SavingAllPlaylistsAsksBeforeReplacingFiles) {
 
   const auto remove_settings = qScopeGuard([]() { Settings().remove(QLatin1String(PlaylistSettings::kSettingsGroup)); });
@@ -1651,11 +1687,11 @@ TEST_F(PlaylistManagerTest, SavingAllPlaylistsAsksBeforeReplacingFiles) {
 
   // Accepts the dialog, and answers the question, if there is one.
   QMessageBox::StandardButton answer = QMessageBox::No;
-  bool change_during_confirmation = false;
+  std::function<void()> change_during_confirmation;
   QStringList questions;
   QStringList details;
   QTimer timer;
-  QObject::connect(&timer, &QTimer::timeout, &timer, [this, &answer, &questions, &details, &change_during_confirmation, &write_file, second_id]() {
+  QObject::connect(&timer, &QTimer::timeout, &timer, [&answer, &questions, &details, &change_during_confirmation]() {
     QWidget *widget = QApplication::activeModalWidget();
     if (SavePlaylistsDialog *dialog = qobject_cast<SavePlaylistsDialog*>(widget)) {
       static_cast<QDialog*>(dialog)->accept();
@@ -1663,10 +1699,7 @@ TEST_F(PlaylistManagerTest, SavingAllPlaylistsAsksBeforeReplacingFiles) {
     else if (QMessageBox *message_box = qobject_cast<QMessageBox*>(widget)) {
       questions << message_box->text();
       details << message_box->detailedText();
-      if (change_during_confirmation) {
-        EXPECT_TRUE(write_file(u"First.m3u"_s));
-        EXPECT_TRUE(playlist_manager_->Close(second_id));
-      }
+      if (change_during_confirmation) change_during_confirmation();
       if (message_box->button(answer)) {
         EXPECT_EQ(message_box->button(QMessageBox::No), message_box->defaultButton());
         message_box->button(answer)->click();
@@ -1712,7 +1745,10 @@ TEST_F(PlaylistManagerTest, SavingAllPlaylistsAsksBeforeReplacingFiles) {
   // Approval for Second must not overwrite a new First or export a closed tab.
   ASSERT_TRUE(QFile::remove(temp_dir_.filePath(u"First.m3u"_s)));
   ASSERT_TRUE(write_file(u"Second.m3u"_s));
-  change_during_confirmation = true;
+  change_during_confirmation = [this, &write_file, second_id]() {
+    EXPECT_TRUE(write_file(u"First.m3u"_s));
+    EXPECT_TRUE(playlist_manager_->Close(second_id));
+  };
   QSignalSpy errors(&*playlist_manager_, &PlaylistManager::Error);
   playlist_manager_->SaveAllPlaylists();
   ASSERT_EQ(1, questions.count());
@@ -1720,6 +1756,32 @@ TEST_F(PlaylistManagerTest, SavingAllPlaylistsAsksBeforeReplacingFiles) {
   EXPECT_TRUE(errors.constFirst().constFirst().toString().contains("First.m3u"_L1));
   EXPECT_EQ(u"old"_s, read_file(u"First.m3u"_s));
   EXPECT_EQ(u"old"_s, read_file(u"Second.m3u"_s));
+
+#ifdef Q_OS_UNIX
+  // A link that replaces a confirmed file must never redirect the export.
+  ASSERT_TRUE(write_file(u"unrelated.txt"_s));
+  errors.clear();
+  questions.clear();
+  change_during_confirmation = [this]() {
+    const QString filename = temp_dir_.filePath(u"First.m3u"_s);
+    EXPECT_TRUE(QFile::remove(filename));
+    EXPECT_TRUE(QFile::link(temp_dir_.filePath(u"unrelated.txt"_s), filename));
+  };
+  playlist_manager_->SaveAllPlaylists();
+  EXPECT_EQ(1, questions.count());
+  EXPECT_EQ(1, errors.count());
+  EXPECT_TRUE(QFileInfo(temp_dir_.filePath(u"First.m3u"_s)).isSymbolicLink());
+  EXPECT_EQ(u"old"_s, read_file(u"unrelated.txt"_s));
+
+  // On the next export the link is already present at preflight.
+  change_during_confirmation = {};
+  questions.clear();
+  errors.clear();
+  playlist_manager_->SaveAllPlaylists();
+  EXPECT_TRUE(questions.isEmpty());
+  EXPECT_EQ(1, errors.count());
+  EXPECT_EQ(u"old"_s, read_file(u"unrelated.txt"_s));
+#endif
 
 }
 
@@ -2174,7 +2236,7 @@ TEST_F(PlaylistManagerTest, FailedRestoreKeepsSavedItems) {
 
 }
 
-TEST_F(PlaylistManagerTest, ClosingOrExitingRetriesAnEarlierFailedSaveOnlyOnce) {
+void PlaylistManagerTest::CheckRetryOnCloseOrExit(const bool in_flight) {
 
   for (const bool exiting : {false, true}) {
     for (const bool readable : {false, true}) {
@@ -2188,7 +2250,15 @@ TEST_F(PlaylistManagerTest, ClosingOrExitingRetriesAnEarlierFailedSaveOnlyOnce) 
 
       // Flush the autosave while the database is still unreadable. No further edit restarts the timer.
       playlist->SavePending();
-      ASSERT_TRUE(QTest::qWaitFor([&restored]() { return restored.count() == 1; }, 5000));
+      if (in_flight) {
+        // The worker has failed to read the saved rows, but the result has not reached the playlist yet.
+        ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+        ASSERT_TRUE(playlist->is_restoring());
+        ASSERT_EQ(0, restored.count());
+      }
+      else {
+        ASSERT_TRUE(QTest::qWaitFor([&restored]() { return restored.count() == 1; }, 5000));
+      }
       ASSERT_TRUE(playlist->has_unrestored_items());
       ASSERT_FALSE(playlist->has_pending_save());
       if (readable) {
@@ -2212,9 +2282,18 @@ TEST_F(PlaylistManagerTest, ClosingOrExitingRetriesAnEarlierFailedSaveOnlyOnce) 
       }
       EXPECT_EQ(readable ? QStringList({u"Saved"_s, u"Added"_s}) : QStringList(u"Saved"_s), SavedTitles(id));
       RestartPlaylistManager();
+      WaitForOpenPlaylistsRestored();
     }
   }
 
+}
+
+TEST_F(PlaylistManagerTest, ClosingOrExitingRetriesAnEarlierFailedSaveOnlyOnce) {
+  CheckRetryOnCloseOrExit(false);
+}
+
+TEST_F(PlaylistManagerTest, ClosingOrExitingWhileAnAutosaveRetryIsStillInFlight) {
+  CheckRetryOnCloseOrExit(true);
 }
 
 TEST_F(PlaylistManagerTest, FailedHeaderReadDoesNotDuplicateSongsAfterRetry) {

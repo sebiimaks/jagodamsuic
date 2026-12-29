@@ -550,6 +550,8 @@ class Playlist : public QAbstractListModel {
   bool cancel_restore_;
   // Stays set throughout a retry until the saved rows are read successfully or explicitly cleared.
   bool restore_failed_;
+  // Close or quit requested a final attempt while a retry was still running.
+  bool retry_after_restore_;
   // Playback may advance or finish while the saved rows are still unavailable.
   bool last_played_changed_before_restored_;
   QHash<int, QList<CollectionSongChange>> songs_changed_while_restoring_;

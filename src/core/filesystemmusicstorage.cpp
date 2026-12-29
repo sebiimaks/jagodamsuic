@@ -32,7 +32,6 @@
 
 #ifdef Q_OS_UNIX
 #  include <sys/stat.h>
-#  include <fcntl.h>
 #  include <unistd.h>
 #endif
 
@@ -78,41 +77,7 @@ bool RenameFile(const QString &source, const QString &destination) {
     return QFile::rename(source, destination);
   }
 
-  // An existing destination is not replaced, also one created by another process at the same time, so the renames are atomic, and fail when the destination exists.
-#ifdef Q_OS_WIN
-  return ::MoveFileExW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(source).utf16()), reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(destination).utf16()), 0) != 0;
-#else
-  const QByteArray source_path = QFile::encodeName(source);
-  const QByteArray destination_path = QFile::encodeName(destination);
-#  if defined(Q_OS_LINUX) && defined(RENAME_NOREPLACE)
-  if (::renameat2(AT_FDCWD, source_path.constData(), AT_FDCWD, destination_path.constData(), RENAME_NOREPLACE) == 0) return true;
-  // EINVAL when the filesystem doesn't support it.
-  if (errno != EINVAL) return false;
-#  endif
-#  if defined(Q_OS_DARWIN) && defined(RENAME_EXCL)
-  if (::renameatx_np(AT_FDCWD, source_path.constData(), AT_FDCWD, destination_path.constData(), RENAME_EXCL) == 0) return true;
-  if (errno != ENOTSUP) return false;
-#  endif
-  // A link fails when the destination exists, and a symbolic link is linked, not the file it links to.
-  if (::linkat(AT_FDCWD, source_path.constData(), AT_FDCWD, destination_path.constData(), 0) == 0) {
-    if (::unlink(source_path.constData()) != 0) {
-      ::unlink(destination_path.constData());
-      return false;
-    }
-    return true;
-  }
-  // The filesystem doesn't support links, for example some network and FUSE filesystems, then the file is renamed instead of copying it.
-  // The destination is created as an empty file first, which fails when anything exists there, also a link, then it's replaced by the rename, so a file created by another process at the same time is never replaced.
-  if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOSYS) return false;
-  const int destination_fd = ::open(destination_path.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (destination_fd == -1) return false;
-  ::close(destination_fd);
-  if (::rename(source_path.constData(), destination_path.constData()) != 0) {
-    ::unlink(destination_path.constData());
-    return false;
-  }
-  return true;
-#endif
+  return Utilities::RenameFileNoReplace(source, destination);
 
 }
 

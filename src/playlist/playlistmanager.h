@@ -39,6 +39,7 @@
 #include "constants/playlistsettings.h"
 #include "playlistmanagerinterface.h"
 #include "playlist.h"
+#include "playlistparsers/playlistparser.h"
 #include "smartplaylists/playlistgenerator.h"
 
 class TaskManager;
@@ -48,7 +49,6 @@ class CollectionBackend;
 class CurrentAlbumCoverLoader;
 class PlaylistBackend;
 class PlaylistContainer;
-class PlaylistParser;
 class PlaylistSequence;
 
 class PlaylistManager : public PlaylistManagerInterface {
@@ -185,7 +185,7 @@ class PlaylistManager : public PlaylistManagerInterface {
   void DeleteClosedPlaylist(const int id);
   // Shows the file dialog for saving a playlist, and returns the file name, or an empty string if it was cancelled.
   QString GetSaveFileName(const QString &filename, const QString &filters, QString *selected_filter) const;
-  void ExportPlaylist(int id, const QString &playlist_name, const QString &filename, PlaylistSettings::PathType path_type, bool replace_existing);
+  void ExportPlaylist(int id, const QString &playlist_name, const QString &filename, PlaylistSettings::PathType path_type, PlaylistParser::SaveMode mode);
   void SaveBeforeExit(Playlist *playlist);
   void PendingPlaylistSaved(Playlist *playlist);
   void CheckPendingPlaylistsSaved();

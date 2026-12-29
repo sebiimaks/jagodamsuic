@@ -404,11 +404,11 @@ void PlaylistManager::Load(const QString &filename) {
 
 void PlaylistManager::Save(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type) {
 
-  ExportPlaylist(id, playlist_name, filename, path_type, true);
+  ExportPlaylist(id, playlist_name, filename, path_type, PlaylistParser::SaveMode::SingleFile);
 
 }
 
-void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type, const bool replace_existing) {
+void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name, const QString &filename, const PlaylistSettings::PathType path_type, const PlaylistParser::SaveMode mode) {
 
   if (IsAlbumPlaylist(id) || (id < 0 && !playlists_.contains(id))) return;
 
@@ -421,14 +421,8 @@ void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name,
   }
 
   const QString destination = QDir::cleanPath(QFileInfo(filename).absoluteFilePath());
-  const auto write_file = [this, playlist_name, filename, path_type, replace_existing](const SongList &songs) {
-    // A file can appear while the confirmation is open or the database read is pending.
-    const QFileInfo file(filename);
-    if (!replace_existing && (file.exists() || file.isSymLink())) {
-      Q_EMIT Error(tr("The file %1 appeared during export and was left unchanged.").arg(filename));
-      return;
-    }
-    parser_->Save(playlist_name, songs, filename, path_type);
+  const auto write_file = [this, playlist_name, filename, path_type, mode](const SongList &songs) {
+    parser_->Save(playlist_name, songs, filename, path_type, mode);
   };
   const SongList current_songs = playlist ? PlaylistBackend::SongsForExport(playlist->GetAllItems()) : SongList();
   if (playlist && !playlist->has_unrestored_items()) {
@@ -1128,7 +1122,11 @@ void PlaylistManager::SaveAllPlaylists() {
     filename_keys << filename_key(unique_filename);
 
     const QFileInfo file(QDir(path), unique_filename + QLatin1Char('.') + extension);
-    const bool existed = file.exists() || file.isSymLink();
+    if (file.isSymLink() || (file.exists() && !file.isFile())) {
+      Q_EMIT Error(tr("Cannot replace %1. Choose a folder without links or directories named like playlists.").arg(file.absoluteFilePath()));
+      return;
+    }
+    const bool existed = file.exists();
     if (existed) existing_filenames << file.fileName();
     playlist_files << PlaylistFile{data.p, data.name, file.absoluteFilePath(), existed};
   }
@@ -1147,7 +1145,8 @@ void PlaylistManager::SaveAllPlaylists() {
   for (const PlaylistFile &file : std::as_const(playlist_files)) {
     // A tab may have closed or been replaced while the question was open.
     if (!file.playlist || playlist(file.playlist->id()) != file.playlist) continue;
-    ExportPlaylist(file.playlist->id(), file.name, file.filepath, path_type, file.existed);
+    const auto mode = file.existed ? PlaylistParser::SaveMode::ReplaceExisting : PlaylistParser::SaveMode::CreateNew;
+    ExportPlaylist(file.playlist->id(), file.name, file.filepath, path_type, mode);
   }
 
 }
