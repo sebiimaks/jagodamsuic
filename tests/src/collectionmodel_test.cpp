@@ -427,6 +427,42 @@ TEST_F(CollectionModelTest, AlbumRowsKeepArtistAndAlbumSeparateAcrossDirectories
 
 }
 
+TEST_F(CollectionModelTest, AlbumRowsKeepDistinctAlbumArtistsUnderTheSameContributor) {
+
+  using GroupBy = CollectionModel::GroupBy;
+  for (const GroupBy parent : {GroupBy::Artist, GroupBy::Composer, GroupBy::Performer}) {
+    SCOPED_TRACE(static_cast<int>(parent));
+    ASSERT_TRUE(SetAlbumGrouping(CollectionModel::Grouping(parent, GroupBy::Album)));
+    SongList songs;
+    for (const int id : {1, 2}) {
+      Song song = MakeSongWithId(id, u"Guest"_s, u"Live"_s);
+      song.set_composer(u"Composer"_s);
+      song.set_performer(u"Performer"_s);
+      song.set_albumartist(id == 1 ? u"Band A"_s : u"Band B"_s);
+      song.set_track(id);
+      songs << song;
+    }
+    model_->AddReAddOrUpdate(songs);
+    Drain();
+
+    const auto album = [this](const int id) { return model_->IndexOfSong(id).parent(); };
+    ASSERT_TRUE(album(1).isValid());
+    ASSERT_TRUE(album(2).isValid());
+    EXPECT_EQ(album(1).parent(), album(2).parent());
+    EXPECT_NE(album(1), album(2));
+    EXPECT_EQ(QList<int>{1}, SongIds(model_->AlbumSongs(album(1))));
+    EXPECT_EQ(QList<int>{2}, SongIds(model_->AlbumSongs(album(2))));
+
+    // Changing just the album artist must move the track to the matching row.
+    songs[1].set_albumartist(u"Band A"_s);
+    model_->AddReAddOrUpdate({songs[1]});
+    Drain();
+    EXPECT_EQ(album(1), album(2));
+    EXPECT_EQ(QList<int>({1, 2}), SongIds(model_->AlbumSongs(album(1))));
+  }
+
+}
+
 TEST_F(CollectionModelTest, AlbumRowsDistinguishReleaseIdsAndGroupingDuringEdits) {
 
   using GroupBy = CollectionModel::GroupBy;

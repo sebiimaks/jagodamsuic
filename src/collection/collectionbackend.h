@@ -336,13 +336,11 @@ class CollectionBackend : public CollectionBackendInterface {
 
  private:
   struct CompilationInfo {
-    // Each URL once, CUE sheet songs share the URL of the file.
-    QList<QUrl> urls_compilation_detected;
-    QList<QUrl> urls_not_compilation_detected;
+    QList<int> ids_compilation_detected;
+    QList<int> ids_not_compilation_detected;
     QStringList artists;
   };
 
-  bool UpdateCompilations(const QSqlDatabase &db, SongList &changed_songs, const QUrl &url, const bool compilation_detected);
   static QString AlbumWhereClause(const QString &effective_albumartist);
   SongList GetAlbumSongsForArtUpdate(const QSqlDatabase &db, const QString &effective_albumartist, const QString &album);
   AlbumList GetAlbums(const QString &artist, const QString &album_artist, const bool compilation_required = false);

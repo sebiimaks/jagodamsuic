@@ -199,7 +199,7 @@ class CollectionModel : public SimpleTreeModel<CollectionItem> {
   static QString SortTextForAudioProperty(const int value);
   static QString SkipArticles(QString name);
   static bool IsSongTitleDataChanged(const Song &song1, const Song &song2);
-  QString ContainerKey(const GroupBy group_by, const Song &song, bool &has_unique_album_identifier) const;
+  QString ContainerKey(const GroupBy group_by, const Song &song) const;
 
   // Get information about the collection
   void GetChildSongs(CollectionItem *item, SongList &songs, QSet<int> &song_ids, QList<QUrl> &urls) const;

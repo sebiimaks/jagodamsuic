@@ -880,10 +880,23 @@ TEST_F(SongEditorTest, TagEditorKeepsCollectionChangesWhenSavingTags) {
   ASSERT_NE(song.id(), other.id());
   ASSERT_EQ(0U, song.playcount());
 
+  // Re-reading the file can import play statistics and a rating that weren't
+  // in the collection. Neither is an edit made by the user in this dialog.
+  Song tagged = song;
+  tagged.set_playcount(7);
+  tagged.set_rating(0.2F);
+  SaveTagsOptions options;
+  options.setFlag(SaveTagsOption::Playcount);
+  options.setFlag(SaveTagsOption::Rating);
+  ASSERT_TRUE(tagger_client_->WriteFileBlocking(song.url().toLocalFile(), tagged, options).success());
+
   SharedPtr<AlbumCoverLoader> albumcover_loader = make_shared<AlbumCoverLoader>(tagger_client_);
   TagEditor editor(make_shared<NetworkAccessManager>(), tagger_client_, collection_backend_, albumcover_loader, make_shared<CurrentAlbumCoverLoader>(albumcover_loader), make_shared<CoverProviders>(), lyrics_providers_, make_shared<StreamingServices>());
   ASSERT_TRUE(editor.SetSongs(SongList() << song));
   ASSERT_TRUE(WaitFor([&editor]() { return editor.songs().count() == 1; }));
+
+  EXPECT_EQ(7U, editor.songs().first().playcount());
+  EXPECT_FLOAT_EQ(0.2F, editor.songs().first().rating());
 
   // The song is played, rated and gets new lyrics while the editor is open.
   collection_backend_->IncrementPlayCount(song.id());

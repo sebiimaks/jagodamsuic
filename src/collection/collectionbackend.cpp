@@ -1047,14 +1047,14 @@ void CollectionBackend::KeepChangesWhileEdited(Song &edited_song, const Song &pr
   edited_song.set_compilation_on(current_song.compilation_on());
   edited_song.set_compilation_off(current_song.compilation_off());
 
-  if (edited_song.playcount() == previous_song.playcount()) {
+  // The editor resets these together. A zero skip count can still be part
+  // of a reset even if it was already zero when the dialog opened.
+  // Both 0 and -1 mean the song has never been played.
+  const bool reset_statistics = edited_song.playcount() == 0 && edited_song.skipcount() == 0 && edited_song.lastplayed() <= 0 &&
+                                (previous_song.playcount() > 0 || previous_song.skipcount() > 0 || previous_song.lastplayed() > 0);
+  if (!reset_statistics) {
     edited_song.set_playcount(current_song.playcount());
-  }
-  if (edited_song.skipcount() == previous_song.skipcount()) {
     edited_song.set_skipcount(current_song.skipcount());
-  }
-  // A song which was never played can have both 0 and -1.
-  if (std::max<qint64>(0, edited_song.lastplayed()) == std::max<qint64>(0, previous_song.lastplayed())) {
     edited_song.set_lastplayed(current_song.lastplayed());
   }
 
@@ -1802,7 +1802,7 @@ void CollectionBackend::CompilationsNeedUpdating() {
   // Look for albums that have songs by more than one 'effective album artist' in the same directory
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("SELECT effective_albumartist, album, url, compilation_detected FROM %1 WHERE unavailable = 0 ORDER BY album").arg(songs_table_));
+  q.prepare(QStringLiteral("SELECT effective_albumartist, album, url, compilation_detected, ROWID FROM %1 WHERE unavailable = 0 ORDER BY album").arg(songs_table_));
   if (!q.Exec()) {
     db_->ReportErrors(q);
     return;
@@ -1823,82 +1823,43 @@ void CollectionBackend::CompilationsNeedUpdating() {
     QString directory = url.toString(QUrl::PreferLocalFile | QUrl::RemoveFilename);
 
     CompilationInfo &info = compilation_info[std::make_pair(directory, album)];
-    QList<QUrl> &urls = compilation_detected ? info.urls_compilation_detected : info.urls_not_compilation_detected;
-    if (!urls.contains(url)) {
-      urls << url;
-    }
+    // CUE sections can belong to different albums on the same media file.
+    QList<int> &ids = compilation_detected ? info.ids_compilation_detected : info.ids_not_compilation_detected;
+    ids << q.value(4).toInt();
     if (!info.artists.contains(artist)) {
       info.artists << artist;
     }
   }
 
-  // Now mark the songs that we think are in compilations
-  SongList changed_songs;
+  if (q.lastError().isValid()) {
+    db_->ReportErrors(q);
+    return;
+  }
 
   ScopedTransaction transaction(&db);
   if (!transaction.started()) return;
 
-  QMap<std::pair<QString, QString>, CompilationInfo>::const_iterator it = compilation_info.constBegin();
-  for (; it != compilation_info.constEnd(); ++it) {
-    const CompilationInfo &info = it.value();
-
-    // If there were more than one 'effective album artist' for this album directory, then it's a compilation.
-    // Only update the URLs with songs that are not marked correctly already, the others don't change.
-    const bool compilation_detected = info.artists.count() > 1;
-    const QList<QUrl> &urls = compilation_detected ? info.urls_not_compilation_detected : info.urls_compilation_detected;
-    for (const QUrl &url : urls) {
-      if (!UpdateCompilations(db, changed_songs, url, compilation_detected) && !transaction.active()) return;
-    }
-  }
-
-  if (!transaction.Commit()) return;
-
-  if (!changed_songs.isEmpty()) {
-    Q_EMIT SongsChanged(changed_songs);
-  }
-
-}
-
-bool CollectionBackend::UpdateCompilations(const QSqlDatabase &db, SongList &changed_songs, const QUrl &url, const bool compilation_detected) {
-
-  SongList songs;
-  {  // Get song, so we can tell the model its updated
-    SqlQuery q(db);
-    q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE (url = :url1 OR url = :url2 OR url = :url3 OR url = :url4) AND unavailable = 0").arg(Song::kRowIdColumnSpec, songs_table_));
-    q.BindValue(u":url1"_s, url.toString());
-    q.BindValue(u":url2"_s, url.toString(QUrl::FullyEncoded));
-    q.BindValue(u":url3"_s, url.toEncoded(QUrl::FullyDecoded));
-    q.BindValue(u":url4"_s, url.toEncoded(QUrl::FullyEncoded));
-    if (q.Exec()) {
-      while (q.next()) {
-        Song song(source_);
-        song.InitFromQuery(q, true);
-        song.set_compilation_detected(compilation_detected);
-        songs << song;
+  SqlQuery update(db);
+  update.prepare(QStringLiteral("UPDATE %1 SET compilation_detected = :detected, compilation_effective = ((compilation OR :detected OR compilation_on) AND NOT compilation_off) + 0 WHERE ROWID = :id AND unavailable = 0").arg(songs_table_));
+  QStringList updated_ids;
+  for (const CompilationInfo &info : std::as_const(compilation_info)) {
+    const bool detected = info.artists.count() > 1;
+    const QList<int> &ids = detected ? info.ids_not_compilation_detected : info.ids_compilation_detected;
+    for (const int id : ids) {
+      update.BindValue(u":detected"_s, static_cast<int>(detected));
+      update.BindValue(u":id"_s, id);
+      if (!update.Exec()) {
+        db_->ReportErrors(update);
+        if (!transaction.active()) return;
+        continue;
       }
-    }
-    else {
-      db_->ReportErrors(q);
-      return false;
+      if (update.numRowsAffected() > 0) updated_ids << QString::number(id);
     }
   }
 
-  // Update the song
-  SqlQuery q(db);
-  q.prepare(QStringLiteral("UPDATE %1 SET compilation_detected = :compilation_detected, compilation_effective = ((compilation OR :compilation_detected OR compilation_on) AND NOT compilation_off) + 0 WHERE (url = :url1 OR url = :url2 OR url = :url3 OR url = :url4) AND unavailable = 0").arg(songs_table_));
-  q.BindValue(u":compilation_detected"_s, static_cast<int>(compilation_detected));
-  q.BindValue(u":url1"_s, url.toString());
-  q.BindValue(u":url2"_s, url.toString(QUrl::FullyEncoded));
-  q.BindValue(u":url3"_s, url.toEncoded(QUrl::FullyDecoded));
-  q.BindValue(u":url4"_s, url.toEncoded(QUrl::FullyEncoded));
-  if (!q.Exec()) {
-    db_->ReportErrors(q);
-    return false;
-  }
+  if (!transaction.Commit() || updated_ids.isEmpty()) return;
 
-  changed_songs << songs;
-
-  return true;
+  Q_EMIT SongsChanged(GetSongsById(updated_ids, db));
 
 }
 
@@ -1925,7 +1886,8 @@ CollectionBackend::AlbumList CollectionBackend::GetAlbums(const QString &artist,
   }
 
   // A separator can also be part of a tag, and different formats can share a display name.
-  using AlbumKey = std::tuple<QString, QString, Song::FileType, bool>;
+  // Compilations and uncredited albums both have an empty album artist.
+  using AlbumKey = std::tuple<QString, QString, Song::FileType, bool, bool>;
   QMap<AlbumKey, Album> albums;
   while (query.Next()) {
 
@@ -1964,7 +1926,7 @@ CollectionBackend::AlbumList CollectionBackend::GetAlbums(const QString &artist,
     album_info.art_unset = query.Value(9).toBool();
 
     // Songs from CUE sheets are listed as a separate album, the cover can't be embedded in them like for the songs in their own files, and the album only has the CUE sheet of its first song.
-    const AlbumKey key{album_info.album_artist, album_info.album, album_info.filetype, !album_info.cue_path.isEmpty()};
+    const AlbumKey key{album_info.album_artist, album_info.album, album_info.filetype, !album_info.cue_path.isEmpty(), is_compilation};
 
     if (albums.contains(key)) {
       albums[key].urls.append(url);

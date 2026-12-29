@@ -615,10 +615,6 @@ bool SongEditor::SetSongs(const SongList &s, const PlaylistItemPtrList &items) {
   playlist_items_ = items;
   song_list_->clear();
   collection_songs_.clear();
-  previous_collection_songs_.clear();
-  for (const Song &song : s) {
-    if (song.is_local_collection_song()) previous_collection_songs_.insert(song.id(), song);
-  }
   replaced_cover_ids_.clear();
   collection_lyrics_songs_.clear();
   collection_synced_lyrics_songs_.clear();
@@ -851,7 +847,13 @@ void SongEditor::SaveDataFinished() {
   saved_collection_songs.insert(collection_synced_lyrics_songs_);
 
   if (!collection_songs_.isEmpty()) {
-    collection_backend_->UpdateEditedSongsAsync(collection_songs_.values(), previous_collection_songs_.values(), replaced_cover_ids_);
+    // Compare against the values shown in the editor. Reloading tags can
+    // supply a rating or play count that wasn't in the collection.
+    SongList previous_songs;
+    for (const Data &data : std::as_const(data_)) {
+      if (data.original_.is_local_collection_song()) previous_songs << data.original_;
+    }
+    collection_backend_->UpdateEditedSongsAsync(collection_songs_.values(), previous_songs, replaced_cover_ids_);
     collection_songs_.clear();
     replaced_cover_ids_.clear();
   }

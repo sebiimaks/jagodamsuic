@@ -1484,6 +1484,7 @@ TEST_F(SingleSong, EditedSongKeepsChangesWhileEdited) {
 
   song = backend_->GetSongById(1);
   EXPECT_EQ(0U, song.playcount());
+  EXPECT_EQ(0U, song.skipcount());
   EXPECT_EQ(-1, song.lastplayed());
   EXPECT_FLOAT_EQ(0.2F, song.rating());
   EXPECT_EQ(QUrl(u"file:///edited.jpg"_s), song.art_manual());
@@ -2646,6 +2647,64 @@ TEST_F(CollectionBackendTest, CompilationsNeedUpdatingSeparatesDirectoryAndAlbum
   }
   compilation_titles.sort();
   EXPECT_EQ(QStringList() << u"/tmp/compilation/1.flac"_s << u"/tmp/compilation/2.flac"_s, compilation_titles);
+
+}
+
+TEST_F(CollectionBackendTest, CompilationAndUncreditedAlbumHaveSeparateCoverTargets) {
+
+  backend_->AddDirectory(u"/music"_s);
+  SongList songs;
+  for (int i = 0; i < 3; ++i) {
+    Song song = MakeDummySong(1);
+    song.set_url(QUrl::fromLocalFile(u"/music/%1.flac"_s.arg(i)));
+    song.set_album(u"Live"_s);
+    song.set_filetype(Song::FileType::FLAC);
+    if (i > 0) {
+      song.set_compilation(true);
+      song.set_artist(u"Artist %1"_s.arg(i));
+    }
+    songs << song;
+  }
+  backend_->AddOrUpdateSongs(songs);
+
+  const CollectionBackend::AlbumList albums = backend_->GetAllAlbums();
+  ASSERT_EQ(2, albums.size());
+  for (const auto &album : albums) {
+    if (album.urls.contains(songs.at(0).url())) {
+      EXPECT_EQ(QList<QUrl>{songs.at(0).url()}, album.urls);
+    }
+    else {
+      EXPECT_EQ((QList<QUrl>{songs.at(1).url(), songs.at(2).url()}), album.urls);
+    }
+  }
+
+}
+
+TEST_F(CollectionBackendTest, CompilationDetectionOnlyUpdatesMatchingAlbumOnSharedMedia) {
+
+  backend_->AddDirectory(u"/music"_s);
+  SongList songs;
+  for (int i = 0; i < 3; ++i) {
+    Song song = MakeDummySong(1);
+    song.set_url(QUrl::fromLocalFile(u"/music/image.flac"_s));
+    song.set_cue_path(u"/music/image.cue"_s);
+    song.set_beginning_nanosec(i * 60 * kNsecPerSec);
+    song.set_artist(u"Artist %1"_s.arg(i));
+    song.set_album(i == 2 ? u"Solo"_s : u"Compilation"_s);
+    songs << song;
+  }
+  backend_->AddOrUpdateSongs(songs);
+  ASSERT_EQ(3, backend_->GetAllSongs().size());
+  QSignalSpy changed(&*backend_, &CollectionBackend::SongsChanged);
+  backend_->CompilationsNeedUpdating();
+  ASSERT_EQ(1, changed.count());
+  EXPECT_EQ(2, changed.first().first().value<SongList>().size());
+  for (const Song &song : backend_->GetAllSongs()) {
+    EXPECT_EQ(song.album() == u"Compilation"_s, song.compilation_detected());
+  }
+  changed.clear();
+  backend_->CompilationsNeedUpdating();
+  EXPECT_TRUE(changed.isEmpty());
 
 }
 

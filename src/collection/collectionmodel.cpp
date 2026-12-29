@@ -636,20 +636,14 @@ void CollectionModel::AddReAddOrUpdateSongsInternal(const SongList &songs) {
     }
     const Song old_song = song_nodes_.value(new_song.id())->metadata;
     bool container_key_changed = false;
-    bool has_unique_album_identifier_1 = false;
-    bool has_unique_album_identifier_2 = false;
     for (int i = 0; i < 3; ++i) {
       const GroupBy group_by = options_active_.group_by[i];
       if (group_by == GroupBy::None) break;
       if (options_active_.show_various_artists && IsArtistGroupBy(group_by) && (new_song.is_compilation() || old_song.is_compilation())) {
-        has_unique_album_identifier_1 = true;
-        has_unique_album_identifier_2 = true;
-        if (new_song.is_compilation() != old_song.is_compilation()) {
-          container_key_changed = true;
-        }
+        container_key_changed = new_song.is_compilation() != old_song.is_compilation();
       }
-      else if (ContainerKey(group_by, new_song, has_unique_album_identifier_1) != ContainerKey(group_by, old_song, has_unique_album_identifier_2)) {
-        container_key_changed = true;
+      else {
+        container_key_changed = ContainerKey(group_by, new_song) != ContainerKey(group_by, old_song);
       }
       if (container_key_changed) {
         // An album can be renamed in the same edit that changes its parent's artist sort tag.
@@ -706,12 +700,10 @@ void CollectionModel::AddSongsInternal(const SongList &songs, const bool from_da
 
     CollectionItem *container = root_;
     QString container_key;
-    bool has_unique_album_identifier = false;
     for (int i = 0; i < 3; ++i) {
       const GroupBy group_by = options_active_.group_by[i];
       if (group_by == GroupBy::None) break;
       if (options_active_.show_various_artists && IsArtistGroupBy(group_by) && song.is_compilation()) {
-        has_unique_album_identifier = true;
         if (container->compilation_artist_node_ == nullptr) {
           CreateCompilationArtistNode(container);
         }
@@ -719,7 +711,7 @@ void CollectionModel::AddSongsInternal(const SongList &songs, const bool from_da
         container_key = container->container_key;
       }
       else {
-        AppendContainerKeyPart(container_key, ContainerKey(group_by, song, has_unique_album_identifier));
+        AppendContainerKeyPart(container_key, ContainerKey(group_by, song));
         if (container_nodes_[i].contains(container_key)) {
           container = container_nodes_[i].value(container_key);
           // The first batch may have had only songs from another collection,
@@ -1749,18 +1741,16 @@ bool CollectionModel::IsSongTitleDataChanged(const Song &song1, const Song &song
 
 }
 
-QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song, bool &has_unique_album_identifier) const {
+QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song) const {
 
   QString key;
 
   switch (group_by) {
     case GroupBy::AlbumArtist:
       key = song.effective_albumartist();
-      has_unique_album_identifier = true;
       break;
     case GroupBy::Artist:
       key = song.artist();
-      has_unique_album_identifier = true;
       break;
     case GroupBy::Album:
     case GroupBy::AlbumDisc:
@@ -1768,13 +1758,10 @@ QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song, 
     case GroupBy::YearAlbumDisc:
     case GroupBy::OriginalYearAlbum:
     case GroupBy::OriginalYearAlbumDisc:
-      // Without an artist parent, distinguish releases by artist here.
-      // Compilation tracks can have different artists on the same release.
+      // Match AlbumSongs even under a shared track artist, composer or performer.
+      // Compilation tracks can have different album artists on the same release.
       key.append(song.is_compilation() ? u'C' : u'A');
-      if (!has_unique_album_identifier && !song.is_compilation() && !song.effective_albumartist().isEmpty()) {
-        AppendContainerKeyPart(key, song.effective_albumartist());
-        has_unique_album_identifier = true;
-      }
+      if (!song.is_compilation()) AppendContainerKeyPart(key, song.effective_albumartist());
       AppendContainerKeyPart(key, song.album());
       AppendContainerKeyPart(key, song.album_id());
       if (options_active_.separate_albums_by_grouping) AppendContainerKeyPart(key, song.grouping());
@@ -1796,11 +1783,9 @@ QString CollectionModel::ContainerKey(const GroupBy group_by, const Song &song, 
       break;
     case GroupBy::Composer:
       key = TextOrUnknown(song.composer());
-      has_unique_album_identifier = true;
       break;
     case GroupBy::Performer:
       key = TextOrUnknown(song.performer());
-      has_unique_album_identifier = true;
       break;
     case GroupBy::Grouping:
       key = TextOrUnknown(song.grouping());
