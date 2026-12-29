@@ -32,6 +32,8 @@
 #include "includes/shared_ptr.h"
 #include "core/database.h"
 #include "core/taskmanager.h"
+#include "collection/collectionbackend.h"
+#include "collection/collectionlist.h"
 #include "collection/collectionplaylistitem.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
@@ -50,6 +52,7 @@
 #include <QUrl>
 #include <QByteArray>
 #include <QDataStream>
+#include <QDir>
 #include <QFile>
 #include <QIODevice>
 #include <QSet>
@@ -62,6 +65,8 @@
 #include <QTemporaryFile>
 #include <QUndoStack>
 #include <QThread>
+#include <QThreadPool>
+#include <QScopeGuard>
 #include <QEventLoop>
 #include <QTimer>
 #include <QEvent>
@@ -215,6 +220,9 @@ class PlaylistTest : public ::testing::Test {
   }
 
   static void InvalidateDeletedSongs(Playlist &playlist) { playlist.InvalidateDeletedSongs(); }
+  static QThreadPool *FileCheckThreadPool() { return Playlist::FileCheckThreadPool(); }
+  static bool FileChecksDone(const Playlist &playlist) { return playlist.file_checks_.isEmpty(); }
+  static auto PendingFileCheck(const Playlist &playlist) { return playlist.file_checks_.constFirst()->future(); }
 
   // Forwards to the private Playlist::SaveItemComplete(), to let tests exercise the write-failure path directly instead of via a real asynchronous tag write. On failure this now triggers a real (asynchronous) ReloadItem(), so callers must pump the event loop (see WaitForEditingFinished()) for the result to apply.
   void CallSaveItemComplete(TaggerReplyPtr reply, const QPersistentModelIndex &idx, const PlaylistItemPtr &item, const quint64 save_generation, const Song &pre_edit_metadata) {
@@ -3424,6 +3432,209 @@ TEST_F(PlaylistTest, MetadataChangeUpdatesCellsOfDerivedValues) {
 
 }
 
+Song LocalTrack(const QString &title, const QString &filename) {
+  Song song(Song::Source::LocalFile);
+  song.Init(title, u"Artist"_s, u"Album"_s, 123);
+  song.set_url(QUrl::fromLocalFile(filename));
+  return song;
+}
+
+TEST_F(PlaylistTest, RemoveUnavailableSongsChecksFilesInAnotherThread) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString missing = dir.filePath(u"missing.flac"_s);
+  QTemporaryFile existing(dir.filePath(u"track-XXXXXX.flac"_s));
+  ASSERT_TRUE(existing.open());
+  Song stream;
+  stream.Init(u"Stream"_s, u"Artist"_s, u"Album"_s, 123);
+  stream.set_url(QUrl(u"https://example.com/stream"_s));
+  playlist_.InsertSongs({LocalTrack(u"Moved"_s, missing), LocalTrack(u"Section 1"_s, missing), stream,
+                         LocalTrack(u"Section 2"_s, missing), LocalTrack(u"Existing"_s, existing.fileName())});
+  playlist_.RemoveUnavailableSongs();
+  ASSERT_EQ(5, playlist_.rowCount());
+
+  // Move an entry to another path and add a new one at the old path before
+  // the queued result arrives. Only the original two missing sections go.
+  playlist_.item_at(0)->SetOriginalMetadata(LocalTrack(u"Moved"_s, existing.fileName()));
+  playlist_.InsertSongs({LocalTrack(u"New"_s, missing)}, 0);
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  ASSERT_EQ(4, playlist_.rowCount());
+  EXPECT_EQ(u"New"_s, TitleAt(playlist_, 0));
+  EXPECT_EQ(u"Moved"_s, TitleAt(playlist_, 1));
+  EXPECT_EQ(u"Stream"_s, TitleAt(playlist_, 2));
+  EXPECT_EQ(u"Existing"_s, TitleAt(playlist_, 3));
+  playlist_.undo_stack()->undo();
+  EXPECT_EQ(6, playlist_.rowCount());
+
+}
+
+TEST_F(PlaylistTest, FileChecksKeepOfflineRootsAndRemoveMissingAlbums) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto saved = CollectionList::Load();
+  const QScopeGuard restore([saved]() { CollectionList::Save(saved); });
+  const QString offline = dir.filePath(u"offline"_s);
+  CollectionList::Save({{1, u"Online"_s, {dir.path()}}, {2, u"Offline"_s, {offline}}});
+  // Both parent folders are gone. Never walk above the more specific root
+  // to confirm a missing album on a disconnected volume.
+  playlist_.InsertSongs({LocalTrack(u"Offline"_s, offline + u"/album/track.flac"_s),
+                         LocalTrack(u"Deleted"_s, dir.filePath(u"deleted/album/track.flac"_s))});
+  InvalidateDeletedSongs(playlist_);
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  EXPECT_FALSE(playlist_.data(playlist_.index(0, 0), Qt::ForegroundRole).isValid());
+  EXPECT_TRUE(playlist_.data(playlist_.index(1, 0), Qt::ForegroundRole).isValid());
+
+  playlist_.RemoveDeletedSongs();
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  ASSERT_EQ(1, playlist_.rowCount());
+  EXPECT_EQ(u"Offline"_s, TitleAt(playlist_, 0));
+
+  // When the root comes back, its missing album can be checked again.
+  ASSERT_TRUE(QDir(dir.path()).mkdir(u"offline"_s));
+  playlist_.RemoveUnavailableSongs();
+  EXPECT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 0; }));
+
+}
+
+TEST_F(PlaylistTest, FileCheckKeepsSongsOnAnUnmountedShare) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto backend = std::make_shared<CollectionBackend>();
+  // A formerly mounted share now appears to be an empty local directory.
+  backend->SetNetworkRoot(dir.path(), true);
+  Playlist playlist(nullptr, nullptr, nullptr, backend, tagger_client_, 2);
+  playlist.InsertSongs({LocalTrack(u"Offline"_s, dir.filePath(u"track.flac"_s))});
+  InvalidateDeletedSongs(playlist);
+  playlist.RemoveUnavailableSongs();
+  ASSERT_TRUE(WaitFor([&playlist]() { return FileChecksDone(playlist); }));
+  ASSERT_EQ(1, playlist.rowCount());
+  EXPECT_FALSE(playlist.data(playlist.index(0, 0), Qt::ForegroundRole).isValid());
+
+  backend->SetNetworkRoot(dir.path(), false);
+  playlist.RemoveUnavailableSongs();
+  EXPECT_TRUE(WaitFor([&playlist]() { return playlist.rowCount() == 0; }));
+
+}
+
+TEST_F(PlaylistTest, InvalidateDeletedSongsPaintsChangedRowsAgain) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString filename = dir.filePath(u"missing.flac"_s);
+  const Song song = LocalTrack(u"Missing"_s, filename);
+  playlist_.InsertSongs({song, song});
+  const auto grey = [this](const int row) { return playlist_.data(playlist_.index(row, 0), Qt::ForegroundRole).isValid(); };
+  InvalidateDeletedSongs(playlist_);
+  EXPECT_FALSE(grey(0));
+  playlist_.InsertSongs({song}, 0);
+  QSignalSpy changed(&playlist_, &Playlist::dataChanged);
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  EXPECT_FALSE(grey(0));
+  EXPECT_TRUE(grey(1));
+  EXPECT_TRUE(grey(2));
+  ASSERT_EQ(1, changed.size());
+  EXPECT_EQ(playlist_.index(1, 0), changed.first().at(0).toModelIndex());
+  EXPECT_EQ(playlist_.index(2, Playlist::ColumnCount - 1), changed.first().at(1).toModelIndex());
+  EXPECT_TRUE(changed.first().at(2).value<QList<int>>().contains(Qt::ForegroundRole));
+
+}
+
+TEST_F(PlaylistTest, FilesAreCheckedWhileGlobalThreadPoolIsBusy) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  playlist_.InsertSongs({LocalTrack(u"Missing"_s, dir.filePath(u"missing.flac"_s))});
+  QThreadPool *pool = QThreadPool::globalInstance();
+  const int count = pool->maxThreadCount();
+  const auto semaphore = std::make_shared<QSemaphore>();
+  const QScopeGuard release([semaphore, count]() { semaphore->release(count); });
+  for (int i = 0; i < count; ++i) pool->start([semaphore]() { semaphore->acquire(); });
+
+  InvalidateDeletedSongs(playlist_);
+  ASSERT_TRUE(WaitFor([this]() { return playlist_.data(playlist_.index(0, 0), Qt::ForegroundRole).isValid(); }));
+  playlist_.RemoveUnavailableSongs();
+  EXPECT_TRUE(WaitFor([this]() { return playlist_.rowCount() == 0; }));
+
+}
+
+TEST_F(PlaylistTest, FileCheckOfClosedOrDeletedPlaylistIsCancelled) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const Song song = LocalTrack(u"Missing"_s, dir.filePath(u"missing.flac"_s));
+  // Keep the worker busy until the playlist is closed.
+  QThreadPool *pool = FileCheckThreadPool();
+  const auto semaphore = std::make_shared<QSemaphore>();
+  const auto started = std::make_shared<QSemaphore>();
+  pool->start([semaphore, started]() {
+    started->release();
+    semaphore->acquire();
+  });
+  QScopeGuard release([semaphore]() { semaphore->release(); });
+  ASSERT_TRUE(started->tryAcquire(1, 5000));
+
+  auto other = std::make_unique<Playlist>(nullptr, nullptr, nullptr, nullptr, nullptr, 2);
+  other->InsertSongs({song});
+  InvalidateDeletedSongs(*other);
+  ASSERT_FALSE(FileChecksDone(*other));
+  const auto deleted_check = PendingFileCheck(*other);
+  other.reset();
+  EXPECT_TRUE(deleted_check.isCanceled());
+
+  // Closing a favorite can keep the object alive until the save finishes.
+  playlist_.InsertSongs({song});
+  playlist_.RemoveDeletedSongs();
+  ASSERT_FALSE(FileChecksDone(playlist_));
+  const auto closed_check = PendingFileCheck(playlist_);
+  playlist_.set_closed(true);
+  EXPECT_TRUE(closed_check.isCanceled());
+  playlist_.set_closed(false);
+  InvalidateDeletedSongs(playlist_);
+  release.dismiss();
+  semaphore->release();
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  ASSERT_EQ(1, playlist_.rowCount());
+  EXPECT_TRUE(playlist_.data(playlist_.index(0, 0), Qt::ForegroundRole).isValid());
+
+}
+
+TEST_F(PlaylistTest, PlaybackAttemptDoesNotRestoreAMissingFile) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const Song song = LocalTrack(u"Missing"_s, dir.filePath(u"missing.flac"_s));
+  playlist_.InsertSongs({song});
+  playlist_.set_current_row(0);
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), false));
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), true));
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  EXPECT_TRUE(playlist_.item_at(0)->HasCurrentForegroundColor());
+
+}
+
+TEST_F(PlaylistTest, FileCheckKeepsANewerPlaybackError) {
+
+  QTemporaryFile file;
+  ASSERT_TRUE(file.open());
+  const Song song = LocalTrack(u"Undecodable"_s, file.fileName());
+  playlist_.InsertSongs({song});
+  playlist_.set_current_row(0);
+  InvalidateDeletedSongs(playlist_);
+  ASSERT_FALSE(FileChecksDone(playlist_));
+  QSignalSpy changed(&playlist_, &Playlist::dataChanged);
+  // The file exists, but playback failed after the check was requested.
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), false));
+  ASSERT_EQ(1, changed.size());
+  EXPECT_TRUE(changed.first().at(2).value<QList<int>>().contains(Qt::ForegroundRole));
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  EXPECT_TRUE(playlist_.item_at(0)->HasCurrentForegroundColor());
+  EXPECT_EQ(1, changed.size());
+
+}
+
 TEST_F(PlaylistTest, ReloadKeepsCueTracks) {
 
   const auto tasks = std::make_shared<TaskManager>();
@@ -3478,12 +3689,15 @@ TEST_F(PlaylistTest, ReloadKeepsCueTracks) {
   const QString moved_filename = resource.fileName() + u".moved"_s;
   ASSERT_TRUE(QFile::rename(resource.fileName(), moved_filename));
   InvalidateDeletedSongs(playlist);
+  const auto greyed_out = [&playlist]() { return playlist.data(playlist.index(2, 0), Qt::ForegroundRole).isValid(); };
+  ASSERT_TRUE(WaitFor(greyed_out));
   ASSERT_TRUE(QFile::rename(moved_filename, resource.fileName()));
   Song new_file_song = file_song;
   new_file_song.set_title(u"New file title"_s);
   ASSERT_TRUE(WriteAndReadFile(tagger_client_, resource.fileName(), new_file_song).is_valid());
   InvalidateDeletedSongs(playlist);
   ASSERT_TRUE(WaitFor([&playlist]() { return TitleAt(playlist, 2) == u"New file title"_s; }));
+  EXPECT_FALSE(greyed_out());
   expect_cue_tracks_kept();
 
 }

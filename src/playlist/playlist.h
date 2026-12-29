@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <functional>
+
 #include <QtGlobal>
 #include <QObject>
 #include <QAbstractItemModel>
@@ -31,6 +33,7 @@
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QFuture>
+#include <QFutureWatcher>
 #include <QHash>
 #include <QList>
 #include <QMap>
@@ -59,6 +62,7 @@ class QMimeData;
 class QUndoCommand;
 class QUndoStack;
 class QTimer;
+class QThreadPool;
 
 class TaskManager;
 class UrlHandlers;
@@ -196,7 +200,10 @@ class Playlist : public QAbstractListModel {
   bool is_favorite() const { return favorite_; }
   // A closed favorite playlist is kept until it's saved, it's not used while it's closed, also not as the source of a drag.
   bool is_closed() const { return closed_; }
-  void set_closed(const bool closed) { closed_ = closed; }
+  void set_closed(const bool closed) {
+    closed_ = closed;
+    if (closed) CancelFileChecks();
+  }
   bool has_pending_save() const;
   bool has_pending_inserts() const { return pending_inserts_ > 0; }
   // Incremented every time saving is queued to the playlist backend.
@@ -284,9 +291,8 @@ class Playlist : public QAbstractListModel {
 
   // If this playlist contains the current item, this method will apply the "valid" flag on it.
   // If the "valid" flag is false, the song will be greyed out. Otherwise, the grey color will be undone.
-  // If the song is a local file, and it's valid but non-existent or invalid but exists, the
-  // song will be reloaded to even out the situation because obviously something has changed.
-  // This returns true if this playlist had current item when the method was invoked.
+  // A local file which comes back is reloaded after the file check finishes.
+  // Returns true if the playback result applies to this playlist.
   bool ApplyValidityOnCurrentSong(const QUrl &url, bool valid);
 
   // Removes from the playlist all local files that don't exist anymore.
@@ -453,8 +459,15 @@ class Playlist : public QAbstractListModel {
   void AddPendingInsert(QObject *inserter);
   void InsertDynamicItems(const int count);
 
-  // Grays out and reloads all deleted songs in all playlists. Also, "ungreys" those songs which were once deleted but now got restored somehow.
+  // Gray out missing songs and reload only songs whose files are back.
   void InvalidateDeletedSongs();
+  enum class MissingFileAction { Mark, Remove };
+  void CheckPlaylistFiles(const MissingFileAction action);
+  // Only confirmed results are returned. An unreachable share leaves its entries unchanged.
+  using FileStatus = QHash<QString, bool>;
+  static QThreadPool *FileCheckThreadPool();
+  void CheckLocalFiles(const QSet<QString> &filenames, const std::function<void(const FileStatus &)> &finished);
+  void CancelFileChecks();
 
   void ClearCollectionItems();
 
@@ -492,6 +505,8 @@ class Playlist : public QAbstractListModel {
   const SharedPtr<CollectionBackend> collection_backend_;
   const SharedPtr<TaggerClient> tagger_client_;
   QList<SharedPtr<RescanBatch>> rescan_batches_;
+  QList<QFutureWatcher<FileStatus>*> file_checks_;
+  quint64 validity_generation_ = 0;
 
   int id_;
   QString ui_path_;

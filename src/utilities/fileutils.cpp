@@ -20,7 +20,9 @@
 
 #include <QtGlobal>
 
+#include <filesystem>
 #include <memory>
+#include <system_error>
 #include <vector>
 #include <utility>
 #include <cstdio>
@@ -57,6 +59,44 @@
 namespace Utilities {
 
 using std::unique_ptr;
+
+// A failed stat is not evidence of deletion. For an isolated change notification or a
+// child visited before its parent, confirm the first missing component in its parent.
+// Never look above a configured root, even when the entire mount has disappeared.
+bool ConfirmedMissing(const QString &path, const QString &root, QHash<QString, QSet<QString>> *entries, const std::function<bool()> &cancelled) {
+  namespace fs = std::filesystem;
+  if (root.isEmpty()) return false;
+  const QString prefix = root.endsWith(u'/') ? root : root + u'/';
+  QString child = QDir::cleanPath(path);
+  while (child != root && child.startsWith(prefix)) {
+    if (cancelled && cancelled()) return false;
+    const QFileInfo info(child);
+    std::error_code error;
+    static_cast<void>(fs::symlink_status(info.filesystemFilePath(), error));
+    if (error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+    const QString parent = info.path();
+    if (parent == child) return false;
+    if (entries) {
+      const auto cached = entries->constFind(parent);
+      if (cached != entries->constEnd()) return !cached.value().contains(info.fileName());
+    }
+    fs::directory_iterator it(QFileInfo(parent).filesystemFilePath(), error);
+    if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) {
+      child = parent;
+      continue;
+    }
+    QSet<QString> names;
+    for (; !error && it != fs::directory_iterator(); it.increment(error)) {
+      if (cancelled && cancelled()) return false;
+      const QString name = QFileInfo(it->path()).fileName();
+      if (name == info.fileName()) return false;
+      if (entries) names.insert(name);
+    }
+    if (entries && !error) entries->insert(parent, names);
+    return !error;
+  }
+  return false;
+}
 
 QByteArray ReadDataFromFile(const QString &filename) {
 

@@ -301,6 +301,21 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
 
 }
 
+void CollectionBackend::SetNetworkRoot(const QString &path, const bool network) {
+
+  QMutexLocker lock(&network_roots_mutex_);
+  if (network) network_roots_.insert(path);
+  else network_roots_.remove(path);
+
+}
+
+QSet<QString> CollectionBackend::NetworkRoots() const {
+
+  QMutexLocker lock(&network_roots_mutex_);
+  return network_roots_;
+
+}
+
 CollectionDirectoryList CollectionBackend::GetAllDirectories() {
 
   QMutexLocker l(db_->Mutex());
@@ -588,7 +603,8 @@ SongList CollectionBackend::SongsWithMissingLoudnessCharacteristics(const int id
   QSqlDatabase db(db_->Connect());
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE directory_id = :directory_id AND unavailable = 0 AND (ebur128_integrated_loudness_lufs IS NULL OR ebur128_loudness_range_lu IS NULL)").arg(Song::kRowIdColumnSpec, songs_table_));
+  // Match Song::needs_ebur128_analysis(). A negative range records a failed attempt.
+  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE directory_id = :directory_id AND unavailable = 0 AND (ebur128_loudness_range_lu IS NULL OR (ebur128_integrated_loudness_lufs IS NULL AND ebur128_loudness_range_lu >= 0))").arg(Song::kRowIdColumnSpec, songs_table_));
   q.BindValue(u":directory_id"_s, id);
   if (!q.Exec()) {
     db_->ReportErrors(q);
@@ -1043,6 +1059,7 @@ void CollectionBackend::KeepChangesWhileEdited(Song &edited_song, const Song &pr
   edited_song.set_fingerprint(current_song.fingerprint());
   edited_song.set_ebur128_integrated_loudness_lufs(current_song.ebur128_integrated_loudness_lufs());
   edited_song.set_ebur128_loudness_range_lu(current_song.ebur128_loudness_range_lu());
+  edited_song.set_ebur128_analysis_failed(current_song.ebur128_analysis_failed());
   edited_song.set_compilation_detected(current_song.compilation_detected());
   edited_song.set_compilation_on(current_song.compilation_on());
   edited_song.set_compilation_off(current_song.compilation_off());

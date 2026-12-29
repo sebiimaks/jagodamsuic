@@ -139,6 +139,7 @@ void CollectionManager::Init() {
 
   QObject::connect(&*task_manager_, &TaskManager::PauseCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
   QObject::connect(&*task_manager_, &TaskManager::ResumeCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
+  QObject::connect(&*backend_, &CollectionBackend::ResumeCollectionScans, watcher_, [watcher = watcher_]() { watcher->SetRescanPaused(false); }, Qt::QueuedConnection);
 
   QObject::connect(&*backend_, &CollectionBackend::Error, this, &CollectionManager::Error);
   QObject::connect(&*backend_, &CollectionBackend::DirectoryAdded, watcher_, &CollectionWatcher::AddDirectory);
@@ -291,7 +292,8 @@ void CollectionManager::ManualScanStarted(const quint64 request_id) {
   if (!pending_scans_.contains(request_id)) return;
 
   // The request isn't waiting anymore, the scan shows its progress, so the message only says how many requests are waiting after it.
-  const qsizetype waiting = pending_scans_.count() - 1;
+  running_scans_.insert(request_id);
+  const qsizetype waiting = pending_scans_.count() - running_scans_.count();
   Q_EMIT ScanStatusChanged(waiting > 0 ? tr("%n more collection scan request(s) queued.", nullptr, static_cast<int>(waiting)) : QString(), 0);
 
 }
@@ -299,6 +301,7 @@ void CollectionManager::ManualScanStarted(const quint64 request_id) {
 void CollectionManager::ManualScanFinished(const quint64 request_id, const QString &message) {
 
   if (!pending_scans_.remove(request_id)) return;
+  running_scans_.remove(request_id);
   QString status = message;
   if (!pending_scans_.isEmpty()) {
     status += QLatin1Char(' ') + tr("%n scan request(s) still pending.", nullptr, static_cast<int>(pending_scans_.count()));
@@ -361,7 +364,15 @@ void CollectionManager::SelectCollectionOfDirectory(const int directory_id) {
 void CollectionManager::UpdateWatcherPaused() {
 
   // The pause and resume signals from the task manager can be received in another order than they were emitted from different threads, so the current state is used, not the signal, otherwise the collection watcher could be resumed while another delete or organize is still running.
-  watcher_->SetRescanPausedAsync(task_manager_->BlocksCollectionScans());
+  if (exiting_) return;
+  if (task_manager_->BlocksCollectionScans()) {
+    watcher_->SetRescanPausedAsync(true);
+  }
+  else {
+    // The organizer queued the new paths on the database thread. Resume
+    // through that queue so a deferred rescan sees the updated rows.
+    QMetaObject::invokeMethod(&*backend_, &CollectionBackend::ResumeCollectionScans, Qt::QueuedConnection);
+  }
 
 }
 

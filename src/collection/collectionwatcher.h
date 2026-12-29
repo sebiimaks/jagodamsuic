@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <atomic>
+#include <optional>
 #include <system_error>
 
 #include <QtGlobal>
@@ -73,7 +75,7 @@ class CollectionWatcher : public QObject {
   void IncrementalScanAsync(const quint64 request_id = 0);
   void FullScanAsync(const quint64 request_id = 0);
   void SetRescanPausedAsync(const bool pause);
-  bool rescan_paused() const { return rescan_paused_; }
+  bool rescan_paused() const;
   void ReloadSettingsAsync();
 
   void Stop();
@@ -118,6 +120,8 @@ class CollectionWatcher : public QObject {
   void SetRescanPaused(bool pause);
 
  private:
+  friend class CollectionWatcherTestAccess;
+
   // This class encapsulates a full or partial scan of a directory.
   // Each directory has one or more subdirectories, and any number of subdirectories can be scanned during one transaction.
   // ScanSubdirectory() adds its results to the members of this transaction class,
@@ -174,7 +178,8 @@ class CollectionWatcher : public QObject {
     CollectionSubdirectoryList new_subdirs;
     CollectionSubdirectoryList touched_subdirs;
     CollectionSubdirectoryList deleted_subdirs;
-    bool reconciles_failures = false;
+    enum class Scope { SelectedFolders, FailedFolders, WholeRoot };
+    Scope scope = Scope::SelectedFolders;
     QMap<QString, QString> failures;
     QSet<QString> removed_directories;
 
@@ -277,7 +282,7 @@ class CollectionWatcher : public QObject {
   static QHash<QString, SongList> SongsByPath(const SongList &songs);
   // The songs with the exact path, otherwise the songs found by the path in NFC, but not songs of another file on disk whose name only differs in Unicode normalization form.
   static bool FindSongsByPath(const QHash<QString, SongList> &songs_by_path, const QString &path, const QSet<QString> &files_on_disk, SongList &songs_out);
-  bool FindSongsByFingerprint(const QString &file, const QString &fingerprint, ScanTransaction &t, SongList &songs_out) const;
+  bool FindSongsByFingerprint(const QString &file, const QString &fingerprint, ScanTransaction &t, SongList &songs_out);
   static bool FindSongsByFingerprint(const QString &file, const SongList &songs, const QString &fingerprint, SongList &songs_out);
   inline static QString NoExtensionPart(const QString &fileName);
   inline static QString ExtensionPart(const QString &fileName);
@@ -292,10 +297,12 @@ class CollectionWatcher : public QObject {
   static quint64 GetMtimeForPath(const QString &path);
   static QString ReadSyncedLyricsFromLrc(const QString &lrc_file);
   static void SetLyricsFromStorage(Song *song, const Song &matching_song, const QString &lrc_file);
-  void PerformScan(const char *reason, const bool incremental, const bool ignore_mtimes, const bool force_directories = false, const quint64 request_id = 0);
+  enum class ScanType { Daily, Update, Full, Overflow };
+  void PerformScan(ScanType type, const QList<quint64> &request_ids = {});
   void ScanFolders(const CollectionDirectory &dir, ScanTransaction *transaction, bool force_directories, bool retry_only = false);
   void UpdateScanAccess();
   void SetNetworkDirectory(const CollectionDirectory &dir, bool network);
+  bool CheckNetworkDirectory(const CollectionDirectory &dir);
   struct ManualScanSummary {
     quint64 folders = 0;
     quint64 files = 0;
@@ -393,15 +400,19 @@ class CollectionWatcher : public QObject {
   QMap<int, QMap<QString, QString>> failed_folders_;
   QString access_message_;
   QMap<int, QStringList> rescan_queue_;  // dir id -> list of subdirs to be scanned
-  bool rescan_paused_;
+  std::atomic_bool rescan_paused_;
   // Set when the file system watcher lost changes, all directories are scanned after rescanning the changed paths.
   bool overflow_scan_pending_;
+  QMap<int, QPair<CollectionDirectory, CollectionSubdirectoryList>> pending_directory_scans_;
+  std::optional<ScanType> pending_scan_;
+  QList<quint64> pending_scan_ids_;
+  QList<QPair<SongList, quint64>> pending_song_scans_;
 
   int total_watches_;
 
   CueParser *cue_parser_;
 
-  qint64 last_scan_time_;
+  QHash<int, qint64> last_scan_times_;
   ManualScanSummary *manual_scan_summary_ = nullptr;
 
   // The file system types by device, cleared when a scan starts, so a device which is mounted again is looked up again.

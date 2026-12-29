@@ -40,6 +40,7 @@
 #include <QMap>
 #include <QList>
 #include <QPair>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QHash>
 #include <QImage>
@@ -52,11 +53,13 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QThread>
+#include <QTimer>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 
 #include "includes/shared_ptr.h"
 #include "core/song.h"
+#include "core/database.h"
 #include "core/memorydatabase.h"
 #include "core/taskmanager.h"
 #include "tagger/taggerclient.h"
@@ -66,12 +69,23 @@
 #include "collection/collectionwatcher.h"
 #include "core/filesystemwatcherinterface.h"
 #include "constants/collectionsettings.h"
+#include "constants/timeconstants.h"
 #include "core/settings.h"
 
 using namespace Qt::Literals::StringLiterals;
 using std::make_shared;
 
 // clazy:excludeall=non-pod-global-static,returning-void-expression
+
+class CollectionWatcherTestAccess {
+ public:
+  static void MarkAsNetworkRoot(CollectionWatcher &watcher, const CollectionDirectory &dir) { watcher.SetNetworkDirectory(dir, true); }
+  static void IncrementalScanCheck(CollectionWatcher &watcher) { watcher.IncrementalScanCheck(); }
+  static void FullScan(CollectionWatcher &watcher) { watcher.FullScanNow(); }
+  static qint64 LastScanTime(const CollectionWatcher &watcher, const int id = 1) { return watcher.last_scan_times_.value(id); }
+  static void SetLastScanTime(CollectionWatcher &watcher, const qint64 time, const int id = 1) { watcher.last_scan_times_[id] = time; }
+  static qint64 PeriodicScanInterval(const CollectionWatcher &watcher) { return watcher.periodic_scan_timer_->interval(); }
+};
 
 namespace {
 
@@ -591,6 +605,104 @@ TEST_F(CollectionWatcherTest, ScanProgressCountsTheKnownFolders) {
   EXPECT_EQ(4U, last_progress);
   EXPECT_EQ(u"folder 4 of 4"_s, last_progress_text);
   EXPECT_TRUE(finished.first().at(1).toString().contains(u"3 files checked"_s));
+}
+
+TEST_F(CollectionWatcherTest, RescanSongsUsesOneScanForEachCollectionDirectory) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  const QStringList selected = {u"First/A"_s, u"Second/A"_s, u"First/B"_s, u"Second/B"_s};
+  const QStringList folders = selected + QStringList{u"First/Other"_s};
+  for (const QString &folder : folders) {
+    ASSERT_TRUE(QDir(temp_dir.path()).mkpath(folder));
+    const QString filename = temp_dir.filePath(folder + u"/01.flac"_s);
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+    MakeReadable(filename);
+  }
+
+  backend_->AddDirectory(temp_dir.filePath(u"First"_s));
+  backend_->AddDirectory(temp_dir.filePath(u"Second"_s));
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  const CollectionDirectoryList dirs = backend_->GetAllDirectories();
+  ASSERT_EQ(2, dirs.size());
+  for (const CollectionDirectory &dir : dirs) watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  ASSERT_EQ(folders.size(), backend_->GetAllSongs().size());
+
+  // Interleave the two collections. Only selected folders should pick up
+  // both the external tag edits (with unchanged timestamps) and new files.
+  SongList songs;
+  for (const QString &folder : folders) {
+    const QString filename = temp_dir.filePath(folder + u"/01.flac"_s);
+    const Song song = backend_->GetSongByUrl(QUrl::fromLocalFile(filename));
+    ASSERT_TRUE(song.is_valid());
+    if (selected.contains(folder)) songs << song;
+    ASSERT_NO_FATAL_FAILURE(EditFlacTags(song));
+    ASSERT_NO_FATAL_FAILURE(SetModificationTime(filename, QDateTime::fromSecsSinceEpoch(song.mtime())));
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, temp_dir.filePath(folder + u"/02.flac"_s)));
+  }
+  songs << songs.constFirst();
+  QSignalSpy started(&watcher, &CollectionWatcher::ScanStarted);
+  QSignalSpy manual_started(&watcher, &CollectionWatcher::ManualScanStarted);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync(songs, 55);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_EQ(2, started.size());
+  ASSERT_EQ(1, manual_started.size());
+  EXPECT_EQ(55U, manual_started.constFirst().at(0).toULongLong());
+  ASSERT_EQ(1, finished.size());
+  EXPECT_EQ(55U, finished.constFirst().at(0).toULongLong());
+  EXPECT_TRUE(finished.constFirst().at(1).toString().contains(u"8 files checked"_s));
+  for (const QString &folder : folders) {
+    const Song original = backend_->GetSongByUrl(QUrl::fromLocalFile(temp_dir.filePath(folder + u"/01.flac"_s)));
+    ASSERT_TRUE(original.is_valid());
+    EXPECT_EQ(selected.contains(folder), original.title() == u"External title"_s);
+    const Song added = backend_->GetSongByUrl(QUrl::fromLocalFile(temp_dir.filePath(folder + u"/02.flac"_s)));
+    EXPECT_EQ(selected.contains(folder), added.is_valid());
+  }
+}
+
+TEST_F(CollectionWatcherTest, PausedSelectedRescanFollowsMoveToExistingSiblingFolder) {
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  for (const QString &folder : {u"Old"_s, u"New"_s, u"Other"_s, u"Unindexed"_s}) {
+    ASSERT_TRUE(QDir(temp_dir.path()).mkdir(folder));
+  }
+  const QString original = temp_dir.filePath(u"Old/01.flac"_s);
+  const QString destination = temp_dir.filePath(u"New/01.flac"_s);
+  const QString other_file = temp_dir.filePath(u"Other/01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, original));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, other_file));
+  MakeReadable(original);
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  watcher.AddDirectory(backend_->GetAllDirectories().constFirst(), {});
+  const Song song = backend_->GetSongByUrl(QUrl::fromLocalFile(original));
+  ASSERT_TRUE(song.is_valid());
+  Song wrong_source = backend_->GetSongByUrl(QUrl::fromLocalFile(other_file));
+  ASSERT_TRUE(wrong_source.is_valid());
+  wrong_source.set_source(Song::Source::LocalFile);
+  Song unindexed = song;
+  unindexed.set_id(-1);
+  unindexed.set_url(QUrl::fromLocalFile(temp_dir.filePath(u"Unindexed/02.flac"_s)));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, unindexed.url().toLocalFile()));
+
+  watcher.SetRescanPaused(true);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync({song, wrong_source, unindexed}, 56);
+  QCoreApplication::processEvents();
+  ASSERT_TRUE(finished.isEmpty());
+  ASSERT_TRUE(QFile::rename(original, destination));
+  backend_->SongPathChanged(song, QFileInfo(destination), song.directory_id());
+  ASSERT_NO_FATAL_FAILURE(EditFlacTags(backend_->GetSongById(song.id())));
+  watcher.SetRescanPaused(false);
+  ASSERT_EQ(1, finished.size());
+  EXPECT_EQ(56U, finished.constFirst().at(0).toULongLong());
+  EXPECT_TRUE(finished.constFirst().at(1).toString().contains(u"2 files checked"_s));
+  EXPECT_EQ(u"External title"_s, backend_->GetSongById(song.id()).title());
+  EXPECT_TRUE(backend_->GetSongByUrl(unindexed.url()).is_valid());
 }
 
 TEST_F(CollectionWatcherTest, SelectedRescanRecreatesMissingSubdirectoryAndDeduplicatesParents) {
@@ -2106,6 +2218,102 @@ TEST_F(CollectionWatcherTest, DirectoryWithParentInOtherNormalizationFormKeepsSo
 
 }
 
+TEST_F(CollectionWatcherTest, FailedLoudnessAnalysisSurvivesTagEdits) {
+
+  QTemporaryDir dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(dir.isValid());
+  ASSERT_NO_FATAL_FAILURE(WriteWavFile(dir.filePath(u"track.wav"_s), 1, 5));
+  backend_->AddDirectory(dir.path());
+  ScanDirectoryToCollection(dir.path());
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  const Song original = songs.first();
+  ASSERT_TRUE(original.needs_ebur128_analysis());
+  ASSERT_EQ(1, backend_->SongsWithMissingLoudnessCharacteristics(1).size());
+
+  // A tag may already supply the integrated loudness even if decoding fails.
+  Song analyzed = original;
+  analyzed.set_ebur128_integrated_loudness_lufs(-14.0);
+  analyzed.set_ebur128_analysis_failed(true);
+  backend_->AddOrUpdateSongs({analyzed});
+  Song edited = original;
+  edited.set_title(u"Updated title"_s);
+  backend_->UpdateEditedSongs({edited}, {original});
+  const Song saved = backend_->GetSongById(original.id());
+  EXPECT_EQ(edited.title(), saved.title());
+  EXPECT_TRUE(saved.ebur128_analysis_failed());
+  EXPECT_FALSE(saved.needs_ebur128_analysis());
+  EXPECT_FALSE(saved.ebur128_loudness_range_lu().has_value());
+  EXPECT_EQ(analyzed.ebur128_integrated_loudness_lufs(), saved.ebur128_integrated_loudness_lufs());
+  EXPECT_TRUE(backend_->SongsWithMissingLoudnessCharacteristics(1).isEmpty());
+
+}
+
+#ifdef HAVE_EBUR128
+// Tags can be read from a file whose audio can't be decoded. Retry when the file changes.
+TEST_F(CollectionWatcherTest, FailedLoudnessAnalysisIsNotRepeated) {
+
+  QTemporaryDir dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(dir.isValid());
+  const QString filename = dir.filePath(u"track.wav"_s);
+  ASSERT_NO_FATAL_FAILURE(WriteWavFile(filename, 1, 5));
+  QFile file(filename);
+  ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+  const QByteArray valid_data = file.readAll();
+  file.close();
+  QByteArray invalid_data = valid_data;
+  invalid_data[20] = '\x34';
+  invalid_data[21] = '\x12';
+  ASSERT_NO_FATAL_FAILURE(WriteFile(filename, invalid_data));
+  ASSERT_NO_FATAL_FAILURE(SetModificationTime(filename, QDateTime::currentDateTime().addSecs(-60)));
+
+  // Analysis runs off the main thread. A file-backed database shares the collection across threads.
+  QTemporaryDir database_dir(QDir::current().filePath(u"collectionwatcher_db-XXXXXX"_s));
+  ASSERT_TRUE(database_dir.isValid());
+  database_ = make_shared<Database>(nullptr, nullptr, database_dir.filePath(u"collection.db"_s));
+  backend_ = make_shared<CollectionBackend>();
+  backend_->Init(database_, task_manager_, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
+  const auto close_database = qScopeGuard([this]() { backend_->Close(); });
+  const ScopedCollectionSetting loudness_analysis(CollectionSettings::kSongENUR128LoudnessAnalysis, true);
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  backend_->AddDirectory(dir.path());
+  const auto scan = [this, &dir]() {
+    ScanResult result;
+    const std::unique_ptr<QThread> thread(QThread::create([this, &dir, &result]() {
+      result = ScanDirectoryToCollection(dir.path());
+      backend_->Close();
+    }));
+    thread->start();
+    thread->wait();
+    QCoreApplication::processEvents();  // Deliver the queued backend updates.
+    return result;
+  };
+
+  scan();
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  EXPECT_TRUE(songs.first().ebur128_analysis_failed());
+  EXPECT_FALSE(songs.first().ebur128_integrated_loudness_lufs().has_value());
+  EXPECT_FALSE(songs.first().ebur128_loudness_range_lu().has_value());
+  EXPECT_TRUE(backend_->SongsWithMissingLoudnessCharacteristics(1).isEmpty());
+
+  const ScanResult unchanged = scan();
+  EXPECT_EQ(0, unchanged.new_or_updated);
+  EXPECT_EQ(0, unchanged.touched);
+
+  ASSERT_NO_FATAL_FAILURE(WriteFile(filename, valid_data));
+  scan();
+  const SongList changed = backend_->GetAllSongs();
+  ASSERT_EQ(1, changed.size());
+  EXPECT_EQ(songs.first().id(), changed.first().id());
+  EXPECT_FALSE(changed.first().ebur128_analysis_failed());
+  EXPECT_TRUE(changed.first().ebur128_integrated_loudness_lufs().has_value());
+  EXPECT_TRUE(changed.first().ebur128_loudness_range_lu().has_value());
+  EXPECT_TRUE(backend_->SongsWithMissingLoudnessCharacteristics(1).isEmpty());
+
+}
+#endif  // HAVE_EBUR128
+
 // A media file moved to another directory in the collection is found by fingerprint, and keeps its song, also when the old directory is scanned in the same transaction.
 TEST_F(CollectionWatcherTest, MediaFileMovedToAnotherDirectoryIsFoundByFingerprint) {
 
@@ -3030,6 +3238,337 @@ TEST_F(CollectionWatcherTest, ChangedPathsWaitForPausedRescan) {
   // The changed path is scanned when the rescan is resumed.
   watcher.SetRescanPaused(false);
   EXPECT_EQ(2, backend_->GetAllSongs().count());
+
+}
+
+// Regression test: only the changed paths waited while the rescan was paused, like while files are organized, the other scans deleted the song of a file which was moved, before the collection had its new path, and its play count was lost.
+TEST_F(CollectionWatcherTest, ScansWaitForPausedRescan) {
+
+  enum class Scan { Incremental, Periodic, Full, RescanSongs };
+
+  // Unavailable songs are deleted.
+  const ScopedCollectionSetting mark_songs_unavailable(CollectionSettings::kMarkSongsUnavailable, false);
+  // Only the requested scans find the moved file, not the file system watcher.
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+
+  for (const Scan scan : {Scan::Incremental, Scan::Periodic, Scan::Full, Scan::RescanSongs}) {
+
+    SCOPED_TRACE(static_cast<int>(scan));
+
+    // Not in the temporary directory, which is often a tmpfs, which the collection watcher ignores.
+    QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+    ASSERT_TRUE(temp_dir.isValid());
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+    MakeReadable(temp_dir.filePath(u"01.mp3"_s));
+
+    backend_->AddDirectory(temp_dir.path());
+    const CollectionDirectory dir = backend_->GetAllDirectories().constLast();
+    CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+    ConnectWatcherToBackend(&watcher);
+    watcher.AddDirectory(dir, CollectionSubdirectoryList());
+    ASSERT_EQ(1, backend_->FindSongsInDirectory(dir.id).count());
+    const Song song = backend_->FindSongsInDirectory(dir.id).constFirst();
+    backend_->IncrementPlayCount(song.id());
+
+    // The modification times are in seconds, the collection directory needs a new one to be scanned again.
+    QThread::sleep(1);
+    watcher.SetRescanPaused(true);
+    ASSERT_TRUE(QDir(temp_dir.path()).mkdir(u"New"_s));
+    ASSERT_TRUE(QFile::rename(temp_dir.filePath(u"01.mp3"_s), temp_dir.filePath(u"New/01.mp3"_s)));
+
+    QSignalSpy spy_scan_started(&watcher, &CollectionWatcher::ScanStarted);
+    switch (scan) {
+      case Scan::Incremental:
+        watcher.IncrementalScanAsync();
+        break;
+      case Scan::Periodic:
+        CollectionWatcherTestAccess::SetLastScanTime(watcher, 0, dir.id);
+        CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+        break;
+      case Scan::Full:
+        watcher.FullScanAsync();
+        break;
+      case Scan::RescanSongs:
+        watcher.RescanSongsAsync(SongList() << song);
+        break;
+    }
+    QCoreApplication::processEvents();
+    EXPECT_EQ(0, spy_scan_started.count());
+
+    // The collection gets the new path after the scan was requested.
+    backend_->SongPathChanged(song, QFileInfo(temp_dir.filePath(u"New/01.mp3"_s)), dir.id);
+
+    // The scan is done once when the rescan is resumed.
+    watcher.SetRescanPaused(false);
+    EXPECT_EQ(1, spy_scan_started.count());
+    watcher.SetRescanPaused(false);
+    EXPECT_EQ(1, spy_scan_started.count());
+
+    const SongList songs = backend_->FindSongsInDirectory(dir.id);
+    ASSERT_EQ(1, songs.count());
+    EXPECT_EQ(song.id(), songs.constFirst().id());
+    EXPECT_EQ(QUrl::fromLocalFile(temp_dir.filePath(u"New/01.mp3"_s)), songs.constFirst().url());
+    EXPECT_EQ(1, songs.constFirst().playcount());
+
+  }
+
+}
+
+// Regression test: a directory added while the rescan was paused, like while files are organized, was scanned right away.
+TEST_F(CollectionWatcherTest, AddedDirectoriesWaitForPausedRescan) {
+
+  // Not in the temporary directory, which is often a tmpfs, which the collection watcher ignores.
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QStringList names = QStringList() << u"First"_s << u"Removed"_s;
+  for (const QString &name : names) {
+    ASSERT_TRUE(QDir(temp_dir.path()).mkdir(name));
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(name + u"/01.mp3"_s)));
+    MakeReadable(temp_dir.filePath(name + u"/01.mp3"_s));
+    backend_->AddDirectory(temp_dir.filePath(name));
+  }
+  const CollectionDirectoryList dirs = backend_->GetAllDirectories();
+  ASSERT_EQ(2, dirs.count());
+
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  QSignalSpy spy_scan_started(&watcher, &CollectionWatcher::ScanStarted);
+
+  watcher.SetRescanPaused(true);
+  for (const CollectionDirectory &dir : dirs) {
+    watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  }
+  EXPECT_EQ(0, spy_scan_started.count());
+  EXPECT_EQ(0, backend_->GetAllSongs().count());
+
+  // A directory which is removed again before the rescan is resumed is not scanned.
+  watcher.RemoveDirectory(dirs.at(1));
+
+  watcher.SetRescanPaused(false);
+  EXPECT_EQ(1, spy_scan_started.count());
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.count());
+  EXPECT_EQ(dirs.at(0).id, songs.constFirst().directory_id());
+
+}
+
+// The periodic scan runs less than an hour after a day has passed since the last scan, not only at the next check a day later.
+TEST_F(CollectionWatcherTest, PeriodicScanRunsADayAfterTheLastScan) {
+
+  // Not in the temporary directory, which is often a tmpfs, which the collection watcher ignores.
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+  QSignalSpy spy_scan_started(&watcher, &CollectionWatcher::ScanStarted);
+
+  // The last scan finished a minute after a check of the timer, the checks after it are simulated by moving the time of the last scan back.
+  const qint64 interval_secs = CollectionWatcherTestAccess::PeriodicScanInterval(watcher) / kMsecPerSec;
+  ASSERT_GT(interval_secs, 60);
+  qint64 secs_since_last_scan = 0;
+  for (qint64 check = 1; check <= 2 * kSecsPerDay / interval_secs && spy_scan_started.isEmpty(); ++check) {
+    secs_since_last_scan = (check * interval_secs) - 60;
+    CollectionWatcherTestAccess::SetLastScanTime(watcher, QDateTime::currentSecsSinceEpoch() - secs_since_last_scan);
+    CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+  }
+  ASSERT_EQ(1, spy_scan_started.count());
+  EXPECT_GE(secs_since_last_scan, kSecsPerDay);
+  EXPECT_LT(secs_since_last_scan, kSecsPerDay + 3600);
+
+}
+
+// A stopped scan didn't scan all directories, so it doesn't postpone the periodic scan.
+TEST_F(CollectionWatcherTest, StoppedScanDoesNotPostponePeriodicScan) {
+
+  // Not in the temporary directory, which is often a tmpfs, which the collection watcher ignores.
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.mp3"_s, temp_dir.filePath(u"01.mp3"_s)));
+
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  CollectionDirectory dir;
+  dir.id = 1;
+  dir.path = temp_dir.path();
+  watcher.AddDirectory(dir, CollectionSubdirectoryList());
+
+  const qint64 last_scan_time = QDateTime::currentSecsSinceEpoch() - kSecsPerDay - 60;
+  CollectionWatcherTestAccess::SetLastScanTime(watcher, last_scan_time);
+
+  // The scan is stopped when it starts, like with the stop button of the task.
+  const QMetaObject::Connection connection = QObject::connect(&watcher, &CollectionWatcher::ScanStarted, &watcher, [&watcher]() { watcher.Stop(); }, Qt::DirectConnection);
+  CollectionWatcherTestAccess::FullScan(watcher);
+  QObject::disconnect(connection);
+  EXPECT_EQ(last_scan_time, CollectionWatcherTestAccess::LastScanTime(watcher));
+
+  // So the next check of the timer scans.
+  QSignalSpy spy_scan_started(&watcher, &CollectionWatcher::ScanStarted);
+  const qint64 scan_time = QDateTime::currentSecsSinceEpoch();
+  CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+  EXPECT_EQ(1, spy_scan_started.count());
+  EXPECT_GE(CollectionWatcherTestAccess::LastScanTime(watcher), scan_time);
+
+}
+
+TEST_F(CollectionWatcherTest, SelectedRescanKeepsSongsWhenNetworkMountBecomesAnEmptyLocalFolder) {
+
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  const ScopedCollectionSetting delete_removed(CollectionSettings::kMarkSongsUnavailable, false);
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString root = temp_dir.filePath(u"Remote"_s);
+  ASSERT_TRUE(QDir().mkdir(root));
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, root + u"/01.flac"_s));
+  backend_->AddDirectory(root);
+  const CollectionDirectory dir = backend_->GetAllDirectories().first();
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  watcher.AddDirectory(dir, {});
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  CollectionWatcherTestAccess::MarkAsNetworkRoot(watcher, dir);
+  ASSERT_TRUE(backend_->NetworkRoots().contains(root));
+  ASSERT_TRUE(QDir(temp_dir.path()).rename(u"Remote"_s, u"Disconnected"_s));
+  ASSERT_TRUE(QDir().mkdir(root));
+
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  watcher.RescanSongsAsync(songs, 104);
+  ASSERT_TRUE(finished.wait(10000));
+  EXPECT_TRUE(finished.first().at(1).toString().contains(u"Cannot read folder"_s));
+  ASSERT_EQ(1, AvailableSongs().size());
+  EXPECT_EQ(songs.first().id(), backend_->GetAllSongs().first().id());
+  watcher.RemoveDirectory(dir);
+  EXPECT_TRUE(backend_->NetworkRoots().isEmpty());
+
+}
+
+TEST_F(CollectionWatcherTest, DailyScanKeepsHealthyRootOnScheduleWhileOtherRootIsOffline) {
+
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  for (const QString &name : {u"Local"_s, u"Remote"_s}) {
+    const QString root = temp_dir.filePath(name);
+    ASSERT_TRUE(QDir().mkdir(root));
+    ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, root + u"/01.flac"_s));
+    backend_->AddDirectory(root);
+    watcher.AddDirectory(backend_->GetAllDirectories().constLast(), {});
+  }
+  ASSERT_EQ(2, AvailableSongs().size());
+  ASSERT_TRUE(QDir(temp_dir.path()).rename(u"Remote"_s, u"Disconnected"_s));
+  CollectionWatcherTestAccess::SetLastScanTime(watcher, 0, 1);
+  CollectionWatcherTestAccess::SetLastScanTime(watcher, 0, 2);
+  QSignalSpy scans(&watcher, &CollectionWatcher::ScanStarted);
+  QSignalSpy seen(&watcher, &CollectionWatcher::UpdateLastSeen);
+  CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+  ASSERT_EQ(2, scans.size());
+  ASSERT_EQ(1, seen.size());
+  EXPECT_EQ(1, seen.first().first().toInt());
+  EXPECT_GT(CollectionWatcherTestAccess::LastScanTime(watcher, 1), 0);
+  EXPECT_EQ(0, CollectionWatcherTestAccess::LastScanTime(watcher, 2));
+  EXPECT_EQ(2, AvailableSongs().size());
+
+  // Only the failed root is still due. A full recovery by the retry timer
+  // counts as a successful scan for that root.
+  CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+  EXPECT_EQ(3, scans.size());
+  EXPECT_EQ(1, seen.size());
+  ASSERT_TRUE(QDir(temp_dir.path()).rename(u"Disconnected"_s, u"Remote"_s));
+  ASSERT_TRUE(QMetaObject::invokeMethod(&watcher, "RetryFailedScans"));
+  EXPECT_GT(CollectionWatcherTestAccess::LastScanTime(watcher, 2), 0);
+  EXPECT_EQ(4, scans.size());
+  CollectionWatcherTestAccess::IncrementalScanCheck(watcher);
+  EXPECT_EQ(4, scans.size());
+  EXPECT_EQ(2, AvailableSongs().size());
+
+}
+
+TEST_F(CollectionWatcherTest, PauseDuringScanDiscardsIncompleteChangesAndResumes) {
+
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  const ScopedCollectionSetting delete_removed(CollectionSettings::kMarkSongsUnavailable, false);
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString filename = temp_dir.filePath(u"01.flac"_s);
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, filename));
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  watcher.AddDirectory(backend_->GetAllDirectories().first(), {});
+  ASSERT_EQ(1, AvailableSongs().size());
+  const Song original = backend_->GetAllSongs().first();
+  backend_->IncrementPlayCount(original.id());
+  CollectionWatcherTestAccess::SetLastScanTime(watcher, 0);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+  const QString moved = temp_dir.filePath(u"02.flac"_s);
+  QObject::connect(&watcher, &CollectionWatcher::ScanStarted, &watcher, [&]() {
+    watcher.SetRescanPausedAsync(true);
+    ASSERT_TRUE(QFile::rename(filename, moved));
+  }, Qt::SingleShotConnection);
+  watcher.FullScanAsync(105);
+  QCoreApplication::processEvents();
+  QCoreApplication::processEvents();
+  ASSERT_TRUE(watcher.rescan_paused());
+  EXPECT_TRUE(finished.isEmpty());
+  EXPECT_EQ(0, CollectionWatcherTestAccess::LastScanTime(watcher));
+  ASSERT_EQ(1, AvailableSongs().size());
+  backend_->SongPathChanged(original, QFileInfo(moved), original.directory_id());
+  watcher.SetRescanPaused(false);
+  ASSERT_EQ(1, finished.size());
+  EXPECT_EQ(105, finished.first().first().toInt());
+  ASSERT_EQ(1, AvailableSongs().size());
+  const Song saved = backend_->GetAllSongs().first();
+  EXPECT_EQ(original.id(), saved.id());
+  EXPECT_EQ(1U, saved.playcount());
+  EXPECT_EQ(moved, saved.url().toLocalFile());
+
+}
+
+TEST_F(CollectionWatcherTest, PausedRequestsKeepTheirProgressAndFinishOnce) {
+
+  const ScopedCollectionSetting monitor_disabled(CollectionSettings::kMonitor, false);
+  QTemporaryDir temp_dir(QDir::current().filePath(u"collectionwatcher_test-XXXXXX"_s));
+  ASSERT_TRUE(temp_dir.isValid());
+  ASSERT_TRUE(QFile::copy(u":/audio/strawberry.flac"_s, temp_dir.filePath(u"01.flac"_s)));
+  backend_->AddDirectory(temp_dir.path());
+  CollectionWatcher watcher(Song::Source::Collection, task_manager_, tagger_client_, backend_);
+  ConnectWatcherToBackend(&watcher);
+  watcher.AddDirectory(backend_->GetAllDirectories().first(), {});
+  const SongList songs = backend_->GetAllSongs();
+  ASSERT_EQ(1, songs.size());
+  QSignalSpy scans(&watcher, &CollectionWatcher::ScanStarted);
+  QSignalSpy started(&watcher, &CollectionWatcher::ManualScanStarted);
+  QSignalSpy finished(&watcher, &CollectionWatcher::ManualScanFinished);
+
+  // The blocking task has started but the watcher hasn't received its
+  // queued pause signal yet. A second operation can keep it paused.
+  const int task = task_manager_->StartTask(u"Organizing"_s);
+  task_manager_->SetTaskBlocksCollectionScans(task);
+  watcher.IncrementalScanAsync(101);
+  watcher.FullScanAsync(102);
+  watcher.RescanSongsAsync(songs, 103);
+  QCoreApplication::processEvents();
+  watcher.SetRescanPaused(false);
+  EXPECT_TRUE(scans.isEmpty());
+  EXPECT_TRUE(started.isEmpty());
+  EXPECT_TRUE(finished.isEmpty());
+  task_manager_->SetTaskFinished(task);
+  watcher.SetRescanPaused(false);
+  watcher.SetRescanPaused(false);
+  EXPECT_EQ(2, scans.size());  // The full rescan covers the update.
+  ASSERT_EQ(3, started.size());
+  ASSERT_EQ(3, finished.size());
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(101 + i, started.at(i).first().toInt());
+    EXPECT_EQ(101 + i, finished.at(i).first().toInt());
+    EXPECT_TRUE(finished.at(i).at(1).toString().contains(u"1 files checked"_s));
+  }
 
 }
 

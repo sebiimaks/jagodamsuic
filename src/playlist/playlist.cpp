@@ -36,10 +36,14 @@
 #include <QtConcurrentRun>
 #include <QFuture>
 #include <QFutureWatcher>
+#include <QPromise>
+#include <QThreadPool>
 #include <QIODevice>
 #include <QDataStream>
 #include <QBuffer>
 #include <QFile>
+#include <QFileInfo>
+#include <QStorageInfo>
 #include <QList>
 #include <QMap>
 #include <QHash>
@@ -69,6 +73,9 @@
 #include "constants/timeconstants.h"
 #include "constants/playlistsettings.h"
 #include "tagger/taggerclient.h"
+#include "utilities/fileutils.h"
+#include "collection/collectionlist.h"
+#include "collection/collectionwatcher.h"
 #include "collection/collectionmanager.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionplaylistitem.h"
@@ -2902,6 +2909,8 @@ void Playlist::FinishRescanBatch(const SharedPtr<RescanBatch> &batch) {
 
 void Playlist::CancelRescanItems() {
 
+  // Also called before closing the tab or saving pending edits on shutdown.
+  CancelFileChecks();
   const QList<SharedPtr<RescanBatch>> batches = rescan_batches_;
   for (const SharedPtr<RescanBatch> &batch : batches) {
     batch->cancelled += batch->total - batch->completed;
@@ -3465,50 +3474,143 @@ void Playlist::InformOfCurrentSongChange(const bool minor) {
 
 }
 
-void Playlist::InvalidateDeletedSongs() {
+QThreadPool *Playlist::FileCheckThreadPool() {
 
-  QList<int> invalidated_rows;
-
-  for (int row = 0; row < items_.count(); ++row) {
-    PlaylistItemPtr item = items_.value(row);
-    const Song song = item->EffectiveMetadata();
-
-    if (song.url().isValid() && song.url().isLocalFile()) {
-      const bool exists = QFile::exists(song.url().toLocalFile());
-
-      if (!exists && !item->HasForegroundColor(kInvalidSongPriority)) {
-        // Gray out the song if it's not there
-        item->SetForegroundColor(kInvalidSongPriority, kInvalidSongColor);
-        invalidated_rows.append(row);  // clazy:exclude=reserve-candidates
-      }
-      else if (exists && item->HasForegroundColor(kInvalidSongPriority)) {
-        item->RemoveForegroundColor(kInvalidSongPriority);
-        invalidated_rows.append(row);  // clazy:exclude=reserve-candidates
-      }
-    }
+  // A slow share must not occupy the global workers used to load and restore playlists.
+  static QPointer<QThreadPool> pool;
+  if (!pool) {
+    pool = new QThreadPool(QCoreApplication::instance());
+    pool->setObjectName(u"PlaylistFileCheck"_s);
+    pool->setMaxThreadCount(1);
   }
-
-  if (!invalidated_rows.isEmpty()) {
-    ReloadItems(invalidated_rows);
-  }
+  return pool;
 
 }
 
-void Playlist::RemoveDeletedSongs() {
+void Playlist::CancelFileChecks() {
 
-  QList<int> rows_to_remove;
+  // A closed favorite may live until its last save finishes and can be reopened
+  // before then. Drop even a completed check whose callback is still queued.
+  for (auto *watcher : std::as_const(file_checks_)) {
+    watcher->cancel();
+    delete watcher;
+  }
+  file_checks_.clear();
 
-  for (int row = 0; row < items_.count(); ++row) {
-    const PlaylistItemPtr item = items_.value(row);
-    const Song song = item->EffectiveMetadata();
+}
 
-    if (song.url().isLocalFile() && !QFile::exists(song.url().toLocalFile())) {
-      rows_to_remove.append(row);  // clazy:exclude=reserve-candidates
+void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::function<void(const FileStatus &)> &finished) {
+
+  if (closed_ || filenames.isEmpty()) return;
+  auto *watcher = new QFutureWatcher<FileStatus>(this);
+  file_checks_ << watcher;
+  QObject::connect(watcher, &QFutureWatcher<FileStatus>::finished, this, [this, watcher, finished]() {
+    file_checks_.removeOne(watcher);
+    watcher->deleteLater();
+    if (!closed_ && !watcher->isCanceled() && watcher->future().resultCount() > 0) finished(watcher->result());
+  });
+  const QSet<QString> network_roots = collection_backend_ ? collection_backend_->NetworkRoots() : QSet<QString>();
+  watcher->setFuture(QtConcurrent::run(FileCheckThreadPool(), [filenames, network_roots](QPromise<FileStatus> &promise) {
+    FileStatus checked;
+    QHash<QString, QSet<QString>> entries;
+    QHash<QString, bool> accessible_roots;
+    QStringList roots = network_roots.values();
+    for (const CollectionList::Item &collection : CollectionList::Load()) roots << collection.paths;
+    const auto cancelled = [&promise]() { return promise.isCanceled(); };
+    for (const QString &filename : filenames) {
+      if (cancelled()) return;
+      // Confirm a removed file or album inside its collection. Outside a
+      // collection never infer deletion from an inaccessible parent folder.
+      QString root;
+      for (const QString &path : std::as_const(roots)) {
+        if (path.size() > root.size() && CollectionList::IsPathInFolder(filename, path)) root = path;
+      }
+      if (root.isEmpty()) root = QFileInfo(filename).path();
+      // An unmounted share can leave an accessible, empty local directory.
+      if (network_roots.contains(root) && !accessible_roots.contains(root)) {
+        const QStorageInfo storage(root);
+        accessible_roots.insert(root, storage.isValid() && storage.isReady() && CollectionWatcher::IsNetworkFileSystem(storage.fileSystemType()) && QFileInfo(root).isDir());
+      }
+      if (!accessible_roots.value(root, true)) continue;
+      if (QFile::exists(filename)) {
+        checked.insert(filename, true);
+        continue;
+      }
+      if (cancelled()) return;
+      if (!accessible_roots.contains(root)) accessible_roots.insert(root, QFileInfo(root).isDir());
+      if (accessible_roots.value(root) && Utilities::ConfirmedMissing(filename, root, &entries, cancelled)) checked.insert(filename, false);
     }
+    promise.addResult(checked);
+  }));
+
+}
+
+void Playlist::CheckPlaylistFiles(const MissingFileAction action) {
+
+  if (closed_) return;
+  struct Entry {
+    QString filename;
+    bool invalid;
+  };
+  QHash<QUuid, Entry> original_entries;
+  QSet<QString> filenames;
+  for (const PlaylistItemPtr &item : std::as_const(items_)) {
+    const QUrl url = item->EffectiveMetadata().url();
+    if (!url.isLocalFile() || url.path().isEmpty()) continue;
+    const QString filename = url.toLocalFile();
+    original_entries.insert(item->uuid(), Entry{filename, item->HasForegroundColor(kInvalidSongPriority)});
+    filenames.insert(filename);  // CUE sections share one file.
   }
 
-  removeRows(rows_to_remove);
+  CheckLocalFiles(filenames, [this, original_entries, action](const FileStatus &checked) {
+    QList<int> changed_rows;
+    QList<int> restored_rows;
+    for (int row = 0; row < items_.count(); ++row) {
+      // A row can move, change paths or be replaced by a new entry at the same URL.
+      const PlaylistItemPtr &item = items_.at(row);
+      const auto entry = original_entries.constFind(item->uuid());
+      if (entry == original_entries.cend() || item->EffectiveMetadata().url().toLocalFile() != entry->filename) continue;
+      const auto status = checked.constFind(entry->filename);
+      if (status == checked.cend()) continue;
+      if (action == MissingFileAction::Remove) {
+        if (!status.value()) changed_rows << row;
+        continue;
+      }
+      // A newer playback error takes precedence, even if the file exists.
+      if (entry->invalid != item->HasForegroundColor(kInvalidSongPriority)) continue;
+      if (!status.value() && !entry->invalid) {
+        item->SetForegroundColor(kInvalidSongPriority, kInvalidSongColor);
+        changed_rows << row;
+      }
+      else if (status.value() && entry->invalid) {
+        item->RemoveForegroundColor(kInvalidSongPriority);
+        changed_rows << row;
+        restored_rows << row;
+      }
+    }
 
+    if (action == MissingFileAction::Remove) {
+      removeRows(changed_rows);
+      return;
+    }
+
+    // The view already displayed these rows while the check was running.
+    for (qsizetype i = 0; i < changed_rows.size(); ++i) {
+      const int first = changed_rows.at(i);
+      while (i + 1 < changed_rows.size() && changed_rows.at(i + 1) == changed_rows.at(i) + 1) ++i;
+      Q_EMIT dataChanged(index(first, 0), index(changed_rows.at(i), ColumnCount - 1), {Qt::ForegroundRole});
+    }
+    if (!restored_rows.isEmpty()) ReloadItems(restored_rows);
+  });
+
+}
+
+void Playlist::InvalidateDeletedSongs() {
+  CheckPlaylistFiles(MissingFileAction::Mark);
+}
+
+void Playlist::RemoveDeletedSongs() {
+  RemoveUnavailableSongs();
 }
 
 namespace {
@@ -3563,46 +3665,41 @@ void Playlist::RemoveDuplicateSongs() {
 }
 
 void Playlist::RemoveUnavailableSongs() {
-
-  QList<int> rows_to_remove;
-  for (int row = 0; row < items_.count(); ++row) {
-    const PlaylistItemPtr item = items_.value(row);
-    const Song &song = item->EffectiveMetadata();
-
-    // Check only local files
-    if (song.url().isLocalFile() && !QFile::exists(song.url().toLocalFile())) {
-      rows_to_remove.append(row);  // clazy:exclude=reserve-candidates
-    }
-  }
-
-  removeRows(rows_to_remove);
-
+  CheckPlaylistFiles(MissingFileAction::Remove);
 }
 
 bool Playlist::ApplyValidityOnCurrentSong(const QUrl &url, const bool valid) {
 
   const PlaylistItemPtr current = current_item();
+  if (!current) return false;
+  const Song song = current->EffectiveMetadata();
+  const bool local = (song.source() == Song::Source::LocalFile || song.source() == Song::Source::Collection) && song.url().isLocalFile();
+  if (local && song.url() != url) return false;
 
-  if (current) {
-    const Song current_song = current->EffectiveMetadata();
-
-    // If validity has changed, reload the item
-    if (current_song.source() == Song::Source::LocalFile || current_song.source() == Song::Source::Collection) {
-      if (current_song.url() == url && current_song.url().isLocalFile() && current_song.is_valid() != QFile::exists(current_song.url().toLocalFile())) {
-        ReloadItems(QList<int>() << current_row());
-      }
-    }
-
-    // Gray out the song if it's now broken; otherwise undo the gray color
-    if (valid) {
-      current->RemoveForegroundColor(kInvalidSongPriority);
-    }
-    else {
-      current->SetForegroundColor(kInvalidSongPriority, kInvalidSongColor);
-    }
+  const auto set_invalid = [this, current](const bool invalid) {
+    if (current->HasForegroundColor(kInvalidSongPriority) == invalid) return;
+    if (invalid) current->SetForegroundColor(kInvalidSongPriority, kInvalidSongColor);
+    else current->RemoveForegroundColor(kInvalidSongPriority);
+    Q_EMIT dataChanged(index(current_row(), 0), index(current_row(), ColumnCount - 1), {Qt::ForegroundRole});
+  };
+  const quint64 generation = ++validity_generation_;
+  if (!valid) {
+    set_invalid(true);
+  }
+  else if (local && (!song.is_valid() || current->HasForegroundColor(kInvalidSongPriority))) {
+    // The engine can still be opening the file. Confirm a restored song
+    // asynchronously and ignore a newer playback error or track change.
+    CheckLocalFiles({url.toLocalFile()}, [this, current, url, generation, set_invalid](const FileStatus &checked) {
+      if (generation != validity_generation_ || current != current_item() || current->EffectiveMetadata().url() != url || !checked.value(url.toLocalFile())) return;
+      set_invalid(false);
+      if (current == current_item()) ReloadItems({current_row()});
+    });
+  }
+  else {
+    set_invalid(false);
   }
 
-  return static_cast<bool>(current);
+  return true;
 
 }
 

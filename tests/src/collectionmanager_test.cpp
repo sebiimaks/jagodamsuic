@@ -226,6 +226,30 @@ TEST_F(CollectionManagerTest, ManualScansAcknowledgeQueuedAndEmptyCollectionResu
 
 }
 
+TEST_F(CollectionManagerTest, DeferredFullScanAcknowledgesBothRequestsAfterPendingDatabaseWork) {
+
+  const int task = task_manager_->StartTask(u"Moving files"_s);
+  task_manager_->SetTaskBlocksCollectionScans(task);
+  ASSERT_TRUE(WatcherRescanPaused());
+  QSignalSpy status(collection_manager_, &CollectionManager::ScanStatusChanged);
+  collection_manager_->IncrementalScan();
+  collection_manager_->FullScan();
+  ASSERT_TRUE(WatcherRescanPaused());  // Wait for both queued requests.
+  ASSERT_EQ(2, status.count());
+
+  // Simulate the last file move waiting in the backend's event queue.
+  bool stored = false;
+  QMetaObject::invokeMethod(&*collection_manager_->backend(), [&stored]() { stored = true; }, Qt::QueuedConnection);
+  task_manager_->SetTaskFinished(task);
+  EXPECT_TRUE(WatcherRescanPaused());
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 6; }, 5000));
+  EXPECT_TRUE(stored);
+  EXPECT_TRUE(status.at(3).first().toString().isEmpty());
+  EXPECT_GT(status.last().at(1).toInt(), 0);
+  EXPECT_FALSE(WatcherRescanPaused());
+
+}
+
 TEST_F(CollectionManagerTest, RetainsStartupAccessWarningUntilTheFolderReturns) {
 
   QTemporaryDir scan_dir(QDir::currentPath() + u"/collection-manager-access-XXXXXX"_s);
@@ -828,7 +852,7 @@ TEST_F(CollectionManagerTest, WatcherPausedWhileBlockingTaskRuns) {
   EXPECT_TRUE(WatcherRescanPaused());
 
   task_manager_->SetTaskFinished(organize_task_id);
-  EXPECT_FALSE(WatcherRescanPaused());
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return !WatcherRescanPaused(); }, 5000));
 
   // A pause signal received after the task finished doesn't pause the collection watcher again.
   Q_EMIT task_manager_->PauseCollectionWatchers();

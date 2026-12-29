@@ -153,6 +153,7 @@ class CollectionManager : public QObject {
 
   quint64 next_scan_request_id_ = 1;
   QSet<quint64> pending_scans_;
+  QSet<quint64> running_scans_;
   QString scan_access_message_;
 
   // DB schema versions which should trigger a full collection rescan (each of those with a short reason why).

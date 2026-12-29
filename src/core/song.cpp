@@ -40,6 +40,7 @@
 #include <QDir>
 #include <QSharedData>
 #include <QByteArray>
+#include <QVariant>
 #include <QVariantMap>
 #include <QString>
 #include <QStringList>
@@ -274,6 +275,10 @@ const QStringList Song::kRejectedExtensions = QStringList() << u"tmp"_s
 
 namespace {
 
+// A measured range cannot be negative. Reserve this value in the database
+// for a failed analysis, keeping NULL for files that still need analysis.
+constexpr double kEbur128AnalysisFailedLoudnessRange = -1.0;
+
 // Unknown values are treated as no lyrics stored.
 Song::StorageType StorageTypeFromInt(const int value) {
 
@@ -388,6 +393,7 @@ struct Song::Private : public QSharedData {
 
   std::optional<double> ebur128_integrated_loudness_lufs_;
   std::optional<double> ebur128_loudness_range_lu_;
+  bool ebur128_analysis_failed_;
 
   int id3v2_version_;  // ID3v2 tag version (3 or 4), 0 if not applicable or unknown
 
@@ -446,6 +452,8 @@ Song::Private::Private(const Source source)
       lyrics_storage_type_(StorageType::None),
       synced_lyrics_storage_type_(StorageType::None),
       lrc_mtime_(0),
+
+      ebur128_analysis_failed_(false),
 
       id3v2_version_(0),
 
@@ -564,6 +572,8 @@ const QString &Song::musicbrainz_work_id() const { return d->musicbrainz_work_id
 
 std::optional<double> Song::ebur128_integrated_loudness_lufs() const { return d->ebur128_integrated_loudness_lufs_; }
 std::optional<double> Song::ebur128_loudness_range_lu() const { return d->ebur128_loudness_range_lu_; }
+bool Song::ebur128_analysis_failed() const { return d->ebur128_analysis_failed_; }
+bool Song::needs_ebur128_analysis() const { return !d->ebur128_analysis_failed_ && (!d->ebur128_integrated_loudness_lufs_ || !d->ebur128_loudness_range_lu_); }
 
 int Song::id3v2_version() const { return d->id3v2_version_; }
 
@@ -697,7 +707,14 @@ void Song::set_musicbrainz_release_group_id(const QString &v) { d->musicbrainz_r
 void Song::set_musicbrainz_work_id(const QString &v) { d->musicbrainz_work_id_ = v; }
 
 void Song::set_ebur128_integrated_loudness_lufs(const std::optional<double> v) { d->ebur128_integrated_loudness_lufs_ = v; }
-void Song::set_ebur128_loudness_range_lu(const std::optional<double> v) { d->ebur128_loudness_range_lu_ = v; }
+void Song::set_ebur128_loudness_range_lu(const std::optional<double> v) {
+  d->ebur128_loudness_range_lu_ = v;
+  if (v) d->ebur128_analysis_failed_ = false;
+}
+void Song::set_ebur128_analysis_failed(const bool v) {
+  d->ebur128_analysis_failed_ = v;
+  if (v) d->ebur128_loudness_range_lu_.reset();
+}
 
 void Song::set_id3v2_version(const int v) { d->id3v2_version_ = v; }
 
@@ -1148,7 +1165,8 @@ bool Song::IsMusicBrainzEqual(const Song &other) const {
 bool Song::IsEBUR128Equal(const Song &other) const {
 
   return d->ebur128_integrated_loudness_lufs_ == other.d->ebur128_integrated_loudness_lufs_ &&
-         d->ebur128_loudness_range_lu_ == other.d->ebur128_loudness_range_lu_;
+         d->ebur128_loudness_range_lu_ == other.d->ebur128_loudness_range_lu_ &&
+         d->ebur128_analysis_failed_ == other.d->ebur128_analysis_failed_;
 
 }
 
@@ -1725,12 +1743,11 @@ void Song::InitFromQuery(const QSqlRecord &r, const bool reliable_metadata, cons
   d->bitrate_ = SqlHelper::ValueToInt(r, ColumnIndex(u"bitrate"_s) + col);
   d->samplerate_ = SqlHelper::ValueToInt(r, ColumnIndex(u"samplerate"_s) + col);
   d->bitdepth_ = SqlHelper::ValueToInt(r, ColumnIndex(u"bitdepth"_s) + col);
-  if (!r.value(ColumnIndex(u"ebur128_integrated_loudness_lufs"_s) + col).isNull()) {
-    d->ebur128_integrated_loudness_lufs_ = r.value(ColumnIndex(u"ebur128_integrated_loudness_lufs"_s) + col).toDouble();
-  }
-  if (!r.value(ColumnIndex(u"ebur128_loudness_range_lu"_s) + col).isNull()) {
-    d->ebur128_loudness_range_lu_ = r.value(ColumnIndex(u"ebur128_loudness_range_lu"_s) + col).toDouble();
-  }
+  const QVariant loudness = r.value(ColumnIndex(u"ebur128_integrated_loudness_lufs"_s) + col);
+  const QVariant range = r.value(ColumnIndex(u"ebur128_loudness_range_lu"_s) + col);
+  d->ebur128_integrated_loudness_lufs_ = loudness.isNull() ? std::nullopt : std::optional<double>(loudness.toDouble());
+  d->ebur128_analysis_failed_ = !range.isNull() && range.toDouble() < 0.0;
+  d->ebur128_loudness_range_lu_ = range.isNull() || d->ebur128_analysis_failed_ ? std::nullopt : std::optional<double>(range.toDouble());
   d->source_ = static_cast<Source>(r.value(ColumnIndex(u"source"_s) + col).isNull() ? 0 : r.value(ColumnIndex(u"source"_s) + col).toInt());
   d->directory_id_ = SqlHelper::ValueToInt(r, ColumnIndex(u"directory_id"_s) + col);
   set_url(QUrl::fromEncoded(SqlHelper::ValueToString(r, ColumnIndex(u"url"_s) + col).toUtf8()));
@@ -2134,7 +2151,7 @@ void Song::BindToQuery(SqlQuery *query) const {
   query->BindStringValue(u":musicbrainz_work_id"_s, d->musicbrainz_work_id_);
 
   query->BindDoubleOrNullValue(u":ebur128_integrated_loudness_lufs"_s, d->ebur128_integrated_loudness_lufs_);
-  query->BindDoubleOrNullValue(u":ebur128_loudness_range_lu"_s, d->ebur128_loudness_range_lu_);
+  query->BindDoubleOrNullValue(u":ebur128_loudness_range_lu"_s, d->ebur128_analysis_failed_ ? std::optional<double>(kEbur128AnalysisFailedLoudnessRange) : d->ebur128_loudness_range_lu_);
 
 }
 
