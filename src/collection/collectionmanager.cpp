@@ -137,9 +137,14 @@ void CollectionManager::Init() {
 
   watcher_thread_->start(QThread::IdlePriority);
 
+  // A worker can start and finish before the main thread handles either
+  // notification. Interrupt the scanner before that worker starts moving files.
+  QObject::connect(&*task_manager_, &TaskManager::PauseCollectionWatchers, watcher_, [tasks = task_manager_.get(), watcher = watcher_]() {
+    if (tasks->BlocksCollectionScans()) watcher->SetRescanPausedAsync(true);
+  }, Qt::DirectConnection);
   QObject::connect(&*task_manager_, &TaskManager::PauseCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
   QObject::connect(&*task_manager_, &TaskManager::ResumeCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
-  QObject::connect(&*backend_, &CollectionBackend::ResumeCollectionScans, watcher_, [watcher = watcher_]() { watcher->SetRescanPaused(false); }, Qt::QueuedConnection);
+  QObject::connect(&*backend_, &CollectionBackend::ResumeCollectionScans, watcher_, &CollectionWatcher::ResumeRescan, Qt::QueuedConnection);
 
   QObject::connect(&*backend_, &CollectionBackend::Error, this, &CollectionManager::Error);
   QObject::connect(&*backend_, &CollectionBackend::DirectoryAdded, watcher_, &CollectionWatcher::AddDirectory);
@@ -363,16 +368,17 @@ void CollectionManager::SelectCollectionOfDirectory(const int directory_id) {
 
 void CollectionManager::UpdateWatcherPaused() {
 
-  // The pause and resume signals from the task manager can be received in another order than they were emitted from different threads, so the current state is used, not the signal, otherwise the collection watcher could be resumed while another delete or organize is still running.
   if (exiting_) return;
-  if (task_manager_->BlocksCollectionScans()) {
-    watcher_->SetRescanPausedAsync(true);
-  }
-  else {
-    // The organizer queued the new paths on the database thread. Resume
-    // through that queue so a deferred rescan sees the updated rows.
-    QMetaObject::invokeMethod(&*backend_, &CollectionBackend::ResumeCollectionScans, Qt::QueuedConnection);
-  }
+  // Signals from different workers may arrive out of order. Snapshot the
+  // pause before checking tasks so a new operation always invalidates this
+  // resume, even if it finishes before the database processes the request.
+  const quint64 pause_id = watcher_->rescan_pause_id();
+  if (task_manager_->BlocksCollectionScans()) return;
+
+  // Resume after the organizer's path changes on the database thread.
+  QMetaObject::invokeMethod(&*backend_, [backend = backend_.get(), pause_id]() {
+    Q_EMIT backend->ResumeCollectionScans(pause_id);
+  }, Qt::QueuedConnection);
 
 }
 

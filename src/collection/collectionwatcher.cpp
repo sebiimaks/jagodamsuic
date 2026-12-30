@@ -207,7 +207,7 @@ CollectionWatcher::CollectionWatcher(const Song::Source source,
       rescan_timer_(new QTimer(this)),
       periodic_scan_timer_(new QTimer(this)),
       retry_timer_(new QTimer(this)),
-      rescan_paused_(false),
+      rescan_paused_(0),
       overflow_scan_pending_(false),
       total_watches_(0),
       cue_parser_(new CueParser(tagger_client, backend, this)) {
@@ -422,9 +422,19 @@ CollectionWatcher::ScanTransaction::~ScanTransaction() {
 
   ResolveRenames();
 
+  // An unmount during enumeration can look like a successful listing of an
+  // empty folder. Validate the share once before committing any removals.
+  const bool lost_mount = !watcher_->stop_or_abort_requested() && (!deleted_songs.isEmpty() || !deleted_subdirs.isEmpty()) &&
+                          watcher_->unwatched_dir_ids_.contains(dir_id_) && !watcher_->CheckNetworkDirectory(watcher_->watched_dirs_.value(dir_id_));
   // If we're stopping then don't commit the transaction
   const bool stopped = watcher_->stop_or_abort_requested();
   if (!stopped) {
+    if (lost_mount) {
+      // Discard all observations from this scan except the retry marker.
+      failures.clear();
+      touched_subdirs.clear();
+      FolderFailed(path_, std::make_error_code(std::errc::no_such_device));
+    }
     if (scope != Scope::SelectedFolders) watcher_->failed_folders_.remove(dir_id_);
     if (!failures.isEmpty()) {
       watcher_->failed_folders_[dir_id_].insert(failures);
@@ -432,7 +442,8 @@ CollectionWatcher::ScanTransaction::~ScanTransaction() {
         watcher_->manual_scan_summary_->access_error = failures.first();
       }
     }
-    CommitNewOrUpdatedSongs();
+    if (lost_mount) Q_EMIT watcher_->SubdirsMTimeUpdated(touched_subdirs);
+    else CommitNewOrUpdatedSongs();
     if (scope == Scope::WholeRoot && failures.isEmpty()) {
       watcher_->last_scan_times_.insert(dir_id_, QDateTime::currentSecsSinceEpoch());
     }
@@ -856,6 +867,12 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
 
   watched_dirs_[dir.id] = dir;
 
+  // An empty local mount point is not evidence a network collection became
+  // local. Keep its identity through startup and deferred scans until removal.
+  if (IsNetworkFileSystem(filesystem_type) || (backend_ && backend_->NetworkRoots().contains(dir.path))) {
+    SetNetworkDirectory(dir, true);
+  }
+
   // Probe the root before registering thousands of watches. A missing mount has
   // no known filesystem type yet and must not be mistaken for a local disk.
   if (!subdirs.isEmpty() && (monitor_ || scan_on_startup_)) {
@@ -869,7 +886,6 @@ void CollectionWatcher::AddDirectory(const CollectionDirectory &dir, const Colle
       return;
     }
   }
-  SetNetworkDirectory(dir, IsNetworkFileSystem(filesystem_type));
   if (monitor_ && !unwatched_dir_ids_.contains(dir.id)) {
     for (const CollectionSubdirectory &subdir : subdirs) {
       AddWatch(dir, subdir.path);
@@ -944,7 +960,9 @@ void CollectionWatcher::RetryFailedScans() {
         failed_folders_[id][dir.path] = FolderMessage(dir.path, error);
         continue;
       }
-      ScanTransaction transaction(this, id, false, false, "retry after access failure");
+      // Force every failed folder even if its timestamp is unchanged. Use
+      // normal collection update bookkeeping only for a recovered whole root.
+      ScanTransaction transaction(this, id, true, false, "retry after access failure");
       ScanFolders(dir, &transaction, true, true);
       scanned = true;
     }
@@ -2540,8 +2558,15 @@ void CollectionWatcher::SetRescanPausedAsync(bool pause) {
 
   // Interrupt a scan already running on the watcher thread. Its transaction
   // must not commit a half-finished move before the queued pause is handled.
-  if (pause) rescan_paused_ = true;
-  QMetaObject::invokeMethod(this, "SetRescanPaused", Qt::QueuedConnection, Q_ARG(bool, pause));
+  if (pause) {
+    rescan_paused_ = next_pause_id_++;
+    QMetaObject::invokeMethod(this, [this]() {
+      if (rescan_paused_) rescan_timer_->stop();
+    }, Qt::QueuedConnection);
+  }
+  else {
+    QMetaObject::invokeMethod(this, [this, pause_id = rescan_pause_id()]() { ResumeRescan(pause_id); }, Qt::QueuedConnection);
+  }
 
 }
 
@@ -2554,7 +2579,19 @@ bool CollectionWatcher::rescan_paused() const {
 
 void CollectionWatcher::SetRescanPaused(bool pause) {
 
-  rescan_paused_ = pause;
+  if (pause) {
+    rescan_paused_ = next_pause_id_++;
+    rescan_timer_->stop();
+    return;
+  }
+  ResumeRescan(rescan_pause_id());
+
+}
+
+void CollectionWatcher::ResumeRescan(quint64 pause_id) {
+
+  // A delayed database reply may only release the pause it was sent for.
+  if (!rescan_paused_.compare_exchange_strong(pause_id, 0)) return;
   if (rescan_paused()) {
     rescan_timer_->stop();
     return;
@@ -2581,7 +2618,6 @@ void CollectionWatcher::SetRescanPaused(bool pause) {
     QList<int> ids;
     SongList songs;
     for (const Song &song : selection.first) {
-      if (song.source() != source_ || !song.url().isLocalFile() || !watched_dirs_.contains(song.directory_id())) continue;
       if (song.is_local_collection_song() && song.id() > 0) ids << song.id();
       else songs << song;
     }
@@ -2653,6 +2689,9 @@ void CollectionWatcher::PerformScan(const ScanType type, const QList<quint64> &r
   if (rescan_paused_ && !stop_requested() && !abort_requested() && type != ScanType::Overflow) {
     pending_scan_ = type;
     pending_scan_ids_.append(request_ids);
+    for (const quint64 id : request_ids) {
+      if (id) changes_before_pause_[id] += summary.changes;
+    }
     return;
   }
   if (scanned || type != ScanType::Daily) Q_EMIT CompilationsNeedUpdating();
@@ -2663,6 +2702,7 @@ void CollectionWatcher::PerformScan(const ScanType type, const QList<quint64> &r
 void CollectionWatcher::FinishManualScan(const quint64 request_id, const ManualScanSummary &summary) {
 
   if (!request_id) return;
+  const quint64 changes = changes_before_pause_.take(request_id) + summary.changes;
   QString message;
   if (stop_or_abort_requested()) {
     message = tr("Collection scan cancelled.");
@@ -2677,7 +2717,7 @@ void CollectionWatcher::FinishManualScan(const quint64 request_id, const ManualS
     message = tr("No matching local collection folders were available to scan.");
   }
   else {
-    message = tr("Scan finished: %1 files checked; tag changes found for %2 tracks.").arg(summary.files).arg(summary.changes);
+    message = tr("Scan finished: %1 files checked; tag changes found for %2 tracks.").arg(summary.files).arg(changes);
     if (summary.unreadable_files) message += u' ' + tr("%1 files could not be read.").arg(summary.unreadable_files);
     if (!summary.files) message += u' ' + tr("No music files were found.");
   }
@@ -2717,8 +2757,28 @@ void CollectionWatcher::RescanSongsAsync(const SongList &songs, const quint64 re
 
 void CollectionWatcher::RescanSongs(const SongList &songs, const quint64 request_id) {
 
+  const auto defer_scan = [this, &songs, request_id]() {
+    // Check the original root now. An organizer may move the song to another
+    // root and the user may remove the old one before the scan resumes.
+    SongList pending;
+    for (const Song &song : songs) {
+      if (song.source() != source_ || !song.url().isLocalFile()) continue;
+      const QString filename = song.url().toLocalFile();
+      if (!QDir::isAbsolutePath(filename)) continue;
+      const int id = song.directory_id();
+      const QString root = watched_dirs_.contains(id) ? watched_dirs_.value(id).path : pending_directory_scans_.value(id).first.path;
+      if (root.isEmpty()) continue;
+      pending << song;
+      // A path outside the root could be an alias. Defer its normal path
+      // checks without accessing the share or trusting its ID in the meantime.
+      const QString prefix = root.endsWith(u'/') ? root : root + u'/';
+      if (!QDir::cleanPath(filename).startsWith(prefix)) pending.last().set_id(-1);
+    }
+    pending_song_scans_.append(qMakePair(pending, request_id));
+  };
+
   if (rescan_paused() && !abort_requested()) {
-    pending_song_scans_.append(qMakePair(songs, request_id));
+    defer_scan();
     return;
   }
 
@@ -2763,8 +2823,6 @@ void CollectionWatcher::RescanSongs(const SongList &songs, const quint64 request
       transaction.FolderFailed(dir.path, std::make_error_code(std::errc::no_such_device));
       continue;
     }
-    transaction.AddToProgressMax(static_cast<quint64>(dir_it.value().size()));
-
     // Index the stored folders once. Only compare directories on disk for
     // possible differences in case or Unicode normalization on the share.
     const CollectionSubdirectoryList subdirs = transaction.GetAllSubdirs();
@@ -2776,33 +2834,40 @@ void CollectionWatcher::RescanSongs(const SongList &songs, const quint64 request
     }
     QMultiHash<QString, CollectionSubdirectory> by_spelling;
     const auto spelling = [](const QString &path) { return path.normalized(QString::NormalizationForm_C).toCaseFolded(); };
-    for (auto path_it = dir_it.value().constBegin(); path_it != dir_it.value().constEnd(); ++path_it) {
-      if (stop_or_abort_requested() || transaction.failures.contains(dir.path)) break;
-      const QString &song_path = path_it.key();
-      const QString &song_path_in_collection = path_it.value();
+    QMap<QString, CollectionSubdirectory> selected;
+    for (const QString &song_path : dir_it.value()) {
+      if (stop_or_abort_requested()) break;
       CollectionSubdirectory selected_subdir = by_path.value(song_path);
-      if (selected_subdir.directory_id == -1) selected_subdir = by_path.value(song_path_in_collection);
       if (selected_subdir.directory_id == -1) {
         if (by_spelling.isEmpty()) {
           for (auto it = by_path.constBegin(); it != by_path.constEnd(); ++it) {
             by_spelling.insert(spelling(it.key()), it.value());
           }
         }
-        for (const CollectionSubdirectory &candidate : by_spelling.values(spelling(song_path_in_collection))) {
+        for (const CollectionSubdirectory &candidate : by_spelling.values(spelling(song_path))) {
           if (Utilities::IsSameDirectory(candidate.path, song_path)) {
             selected_subdir = candidate;
             break;
           }
         }
       }
+      // The song cache uses the registered spelling. Scanning through an
+      // alias would miss the existing songs and insert them a second time.
+      const QString path = selected_subdir.directory_id == -1 ? song_path : QDir::cleanPath(selected_subdir.path);
+      selected.insert(path, selected_subdir);
+    }
+    transaction.AddToProgressMax(static_cast<quint64>(selected.size()));
+    for (auto it = selected.constBegin(); it != selected.constEnd(); ++it) {
+      if (stop_or_abort_requested() || transaction.failures.contains(dir.path)) break;
       // Scanning a missing subdirectory row restores the row along with the tags.
-      qLog(Debug) << "Rescan for directory ID" << dir.id << "directory" << song_path;
-      ScanSubdirectory(dir, song_path, selected_subdir, &transaction);
+      qLog(Debug) << "Rescan for directory ID" << dir.id << "directory" << it.key();
+      ScanSubdirectory(dir, it.key(), it.value(), &transaction);
     }
   }
 
   if (rescan_paused_ && !stop_requested() && !abort_requested()) {
-    pending_song_scans_.append(qMakePair(songs, request_id));
+    if (request_id) changes_before_pause_[request_id] += summary.changes;
+    defer_scan();
     return;
   }
   Q_EMIT CompilationsNeedUpdating();

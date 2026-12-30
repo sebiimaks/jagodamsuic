@@ -133,6 +133,22 @@ constexpr qint64 kMaxScrobblePointNsecs = 240LL * kNsecPerSec;
 
 constexpr int kMaxPlayedIndexes = 100;
 
+bool NetworkRootMounted(const QString &root) {
+
+  const QStorageInfo storage(root);
+  return storage.isValid() && storage.isReady() && CollectionWatcher::IsNetworkFileSystem(storage.fileSystemType()) && QFileInfo(root).isDir();
+
+}
+
+void DiscardFileChecksUnderRoots(QHash<QString, bool> &checked, const QSet<QString> &roots) {
+
+  if (roots.isEmpty()) return;
+  checked.removeIf([&roots](QHash<QString, bool>::iterator it) {
+    return std::any_of(roots.cbegin(), roots.cend(), [&it](const QString &root) { return CollectionList::IsPathInFolder(it.key(), root); });
+  });
+
+}
+
 // Maps each item to its first row, like PlaylistItemPtrList::indexOf(), for looking up the rows of many items without scanning the list for each item.
 QHash<const PlaylistItem*, int> FirstRowsOfItems(const PlaylistItemPtrList &items) {
 
@@ -3501,19 +3517,29 @@ void Playlist::CancelFileChecks() {
 
 void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::function<void(const FileStatus &)> &finished) {
 
-  if (closed_ || filenames.isEmpty()) return;
+  if (closed_ || file_checks_stopped_ || filenames.isEmpty()) return;
   auto *watcher = new QFutureWatcher<FileStatus>(this);
   file_checks_ << watcher;
-  QObject::connect(watcher, &QFutureWatcher<FileStatus>::finished, this, [this, watcher, finished]() {
+  const QSet<QString> network_roots = collection_backend_ ? collection_backend_->NetworkRoots() : QSet<QString>();
+  QObject::connect(watcher, &QFutureWatcher<FileStatus>::finished, this, [this, watcher, finished, network_roots]() {
     file_checks_.removeOne(watcher);
     watcher->deleteLater();
-    if (!closed_ && !watcher->isCanceled() && watcher->future().resultCount() > 0) finished(watcher->result());
+    if (closed_ || watcher->isCanceled() || watcher->future().resultCount() == 0) return;
+    // Playlist restoration and share detection run concurrently at startup.
+    // Ignore results for shares the worker treated as ordinary local folders.
+    FileStatus checked = watcher->result();
+    if (collection_backend_) {
+      QSet<QString> new_roots = collection_backend_->NetworkRoots();
+      new_roots.subtract(network_roots);
+      DiscardFileChecksUnderRoots(checked, new_roots);
+    }
+    finished(checked);
   });
-  const QSet<QString> network_roots = collection_backend_ ? collection_backend_->NetworkRoots() : QSet<QString>();
   watcher->setFuture(QtConcurrent::run(FileCheckThreadPool(), [filenames, network_roots](QPromise<FileStatus> &promise) {
     FileStatus checked;
     QHash<QString, QSet<QString>> entries;
     QHash<QString, bool> accessible_roots;
+    QSet<QString> shares_with_missing_files;
     QStringList roots = network_roots.values();
     for (const CollectionList::Item &collection : CollectionList::Load()) roots << collection.paths;
     const auto cancelled = [&promise]() { return promise.isCanceled(); };
@@ -3528,8 +3554,7 @@ void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::functi
       if (root.isEmpty()) root = QFileInfo(filename).path();
       // An unmounted share can leave an accessible, empty local directory.
       if (network_roots.contains(root) && !accessible_roots.contains(root)) {
-        const QStorageInfo storage(root);
-        accessible_roots.insert(root, storage.isValid() && storage.isReady() && CollectionWatcher::IsNetworkFileSystem(storage.fileSystemType()) && QFileInfo(root).isDir());
+        accessible_roots.insert(root, NetworkRootMounted(root));
       }
       if (!accessible_roots.value(root, true)) continue;
       if (QFile::exists(filename)) {
@@ -3538,8 +3563,19 @@ void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::functi
       }
       if (cancelled()) return;
       if (!accessible_roots.contains(root)) accessible_roots.insert(root, QFileInfo(root).isDir());
-      if (accessible_roots.value(root) && Utilities::ConfirmedMissing(filename, root, &entries, cancelled)) checked.insert(filename, false);
+      if (accessible_roots.value(root) && Utilities::ConfirmedMissing(filename, root, &entries, cancelled)) {
+        checked.insert(filename, false);
+        if (network_roots.contains(root)) shares_with_missing_files.insert(root);
+      }
     }
+    // A share can detach during a long check. Recheck once per affected
+    // share on the worker before reporting any removals.
+    QSet<QString> disconnected;
+    for (const QString &root : std::as_const(shares_with_missing_files)) {
+      if (cancelled()) return;
+      if (!NetworkRootMounted(root)) disconnected.insert(root);
+    }
+    DiscardFileChecksUnderRoots(checked, disconnected);
     promise.addResult(checked);
   }));
 
@@ -3547,9 +3583,11 @@ void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::functi
 
 void Playlist::CheckPlaylistFiles(const MissingFileAction action) {
 
-  if (closed_) return;
+  if (closed_ || file_checks_stopped_) return;
   struct Entry {
+    std::weak_ptr<PlaylistItem> item;
     QString filename;
+    quint64 validity_generation;
     bool invalid;
   };
   QHash<QUuid, Entry> original_entries;
@@ -3558,7 +3596,7 @@ void Playlist::CheckPlaylistFiles(const MissingFileAction action) {
     const QUrl url = item->EffectiveMetadata().url();
     if (!url.isLocalFile() || url.path().isEmpty()) continue;
     const QString filename = url.toLocalFile();
-    original_entries.insert(item->uuid(), Entry{filename, item->HasForegroundColor(kInvalidSongPriority)});
+    original_entries.insert(item->uuid(), Entry{item, filename, item->validity_generation(), item->HasForegroundColor(kInvalidSongPriority)});
     filenames.insert(filename);  // CUE sections share one file.
   }
 
@@ -3566,17 +3604,17 @@ void Playlist::CheckPlaylistFiles(const MissingFileAction action) {
     QList<int> changed_rows;
     QList<int> restored_rows;
     for (int row = 0; row < items_.count(); ++row) {
-      // A row can move, change paths or be replaced by a new entry at the same URL.
+      // UpdateItems can replace an item while retaining its UUID and URL.
       const PlaylistItemPtr &item = items_.at(row);
       const auto entry = original_entries.constFind(item->uuid());
-      if (entry == original_entries.cend() || item->EffectiveMetadata().url().toLocalFile() != entry->filename) continue;
+      if (entry == original_entries.cend() || entry->item.lock() != item || entry->validity_generation != item->validity_generation()) continue;
+      if (item->EffectiveMetadata().url().toLocalFile() != entry->filename) continue;
       const auto status = checked.constFind(entry->filename);
       if (status == checked.cend()) continue;
       if (action == MissingFileAction::Remove) {
         if (!status.value()) changed_rows << row;
         continue;
       }
-      // A newer playback error takes precedence, even if the file exists.
       if (entry->invalid != item->HasForegroundColor(kInvalidSongPriority)) continue;
       if (!status.value() && !entry->invalid) {
         item->SetForegroundColor(kInvalidSongPriority, kInvalidSongColor);
@@ -3683,6 +3721,7 @@ bool Playlist::ApplyValidityOnCurrentSong(const QUrl &url, const bool valid) {
     Q_EMIT dataChanged(index(current_row(), 0), index(current_row(), ColumnCount - 1), {Qt::ForegroundRole});
   };
   const quint64 generation = ++validity_generation_;
+  current->set_validity_generation(generation);
   if (!valid) {
     set_invalid(true);
   }

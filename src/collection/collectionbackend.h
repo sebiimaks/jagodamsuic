@@ -335,7 +335,7 @@ class CollectionBackend : public CollectionBackendInterface {
 
   void PendingChangesProcessed();
   // Delivered after the organizer's queued path changes.
-  void ResumeCollectionScans();
+  void ResumeCollectionScans(quint64 pause_id);
   void ExitFinished();
 
   void Error(const QString &error);

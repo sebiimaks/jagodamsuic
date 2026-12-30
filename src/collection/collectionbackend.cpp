@@ -49,8 +49,10 @@
 #include <QSqlError>
 
 #include "includes/shared_ptr.h"
+#include "constants/collectionsettings.h"
 #include "core/logging.h"
 #include "core/database.h"
+#include "core/settings.h"
 #include "core/scopedtransaction.h"
 #include "core/song.h"
 
@@ -110,6 +112,15 @@ void CollectionBackend::Init(SharedPtr<Database> db, SharedPtr<TaskManager> task
   subdirs_table_ = subdirs_table;
   reserved_song_id_ = 0;
   checked_playlist_ids_ = false;
+  if (source_ == Song::Source::Collection) {
+    // Restore before playlist checks and startup scans race to access a
+    // share that may have been unmounted while the application was closed.
+    Settings settings;
+    settings.beginGroup(CollectionSettings::kSettingsGroup);
+    const QStringList roots = settings.value(CollectionSettings::kNetworkRoots).toStringList();
+    network_roots_ = QSet<QString>(roots.cbegin(), roots.cend());
+    settings.endGroup();
+  }
 
 }
 
@@ -304,8 +315,15 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
 void CollectionBackend::SetNetworkRoot(const QString &path, const bool network) {
 
   QMutexLocker lock(&network_roots_mutex_);
+  if (network_roots_.contains(path) == network) return;
   if (network) network_roots_.insert(path);
   else network_roots_.remove(path);
+  if (source_ == Song::Source::Collection) {
+    Settings settings;
+    settings.beginGroup(CollectionSettings::kSettingsGroup);
+    settings.setValue(CollectionSettings::kNetworkRoots, network_roots_.values());
+    settings.endGroup();
+  }
 
 }
 
@@ -520,6 +538,7 @@ void CollectionBackend::RemoveDirectory(const CollectionDirectory &dir) {
   }
   if (q.numRowsAffected() != 1 || !transaction.Commit()) return;
 
+  SetNetworkRoot(dir.path, false);
   if (!songs.isEmpty()) {
     for (const Song &song : songs) reserved_song_id_ = std::max(reserved_song_id_, song.id());
     Q_EMIT SongsDeleted(songs);

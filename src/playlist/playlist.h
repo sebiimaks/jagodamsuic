@@ -303,6 +303,11 @@ class Playlist : public QAbstractListModel {
   // Manual rescans report progress and completion; automatic metadata reloads stay silent.
   void RescanItems(const QList<int> &rows);
   void CancelRescanItems();
+  // A pending or retried restore can finish after the first cancellation.
+  void CancelRescansForExit() {
+    file_checks_stopped_ = true;
+    CancelRescanItems();
+  }
   void InformOfCurrentSongChange(const bool minor);
 
   // Just emits the dataChanged() signal so the mood column is repainted.
@@ -506,6 +511,7 @@ class Playlist : public QAbstractListModel {
   const SharedPtr<TaggerClient> tagger_client_;
   QList<SharedPtr<RescanBatch>> rescan_batches_;
   QList<QFutureWatcher<FileStatus>*> file_checks_;
+  bool file_checks_stopped_ = false;
   quint64 validity_generation_ = 0;
 
   int id_;

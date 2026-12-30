@@ -3519,6 +3519,25 @@ TEST_F(PlaylistTest, FileCheckKeepsSongsOnAnUnmountedShare) {
 
 }
 
+TEST_F(PlaylistTest, FileCheckProtectsShareIdentifiedBeforeResultsArrive) {
+
+  QTemporaryDir remote;
+  QTemporaryDir local;
+  ASSERT_TRUE(remote.isValid() && local.isValid());
+  const auto backend = std::make_shared<CollectionBackend>();
+  Playlist playlist(nullptr, nullptr, nullptr, backend, tagger_client_, 2);
+  playlist.InsertSongs({LocalTrack(u"Remote"_s, remote.filePath(u"track.flac"_s)),
+                        LocalTrack(u"Local"_s, local.filePath(u"track.flac"_s))});
+  playlist.RemoveUnavailableSongs();
+  // At startup, the watcher can discover the mount while a file check is
+  // already running. Its empty local mount point is not proof of deletion.
+  backend->SetNetworkRoot(remote.path(), true);
+  ASSERT_TRUE(WaitFor([&playlist]() { return FileChecksDone(playlist); }));
+  ASSERT_EQ(1, playlist.rowCount());
+  EXPECT_EQ(u"Remote"_s, TitleAt(playlist, 0));
+
+}
+
 TEST_F(PlaylistTest, InvalidateDeletedSongsPaintsChangedRowsAgain) {
 
   QTemporaryDir dir;
@@ -3598,6 +3617,83 @@ TEST_F(PlaylistTest, FileCheckOfClosedOrDeletedPlaylistIsCancelled) {
   ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
   ASSERT_EQ(1, playlist_.rowCount());
   EXPECT_TRUE(playlist_.data(playlist_.index(0, 0), Qt::ForegroundRole).isValid());
+
+}
+
+TEST_F(PlaylistTest, FileChecksStayCancelledDuringExit) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const Song song = LocalTrack(u"Missing"_s, dir.filePath(u"missing.flac"_s));
+  playlist_.InsertSongs({song});
+  playlist_.RemoveUnavailableSongs();
+  ASSERT_FALSE(FileChecksDone(playlist_));
+  playlist_.CancelRescansForExit();
+  ASSERT_TRUE(FileChecksDone(playlist_));
+
+  // ItemsLoaded can still request startup greying after exit begins.
+  InvalidateDeletedSongs(playlist_);
+  EXPECT_TRUE(FileChecksDone(playlist_));
+  // A late playback result must not start another worker either.
+  playlist_.set_current_row(0);
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), false));
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), true));
+  EXPECT_TRUE(FileChecksDone(playlist_));
+
+}
+
+TEST_F(PlaylistTest, RemoveUnavailableSongsKeepsANewerPlaybackSuccess) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  QFile restored(dir.filePath(u"restored.flac"_s));
+  const Song song = LocalTrack(u"Restored"_s, restored.fileName());
+  playlist_.InsertSongs({song, LocalTrack(u"Missing"_s, dir.filePath(u"missing.flac"_s))});
+  playlist_.set_current_row(0);
+  playlist_.RemoveUnavailableSongs();
+  ASSERT_FALSE(FileChecksDone(playlist_));
+  // Both files were missing when checked. Playback succeeds before the queued
+  // result is delivered, without changing the first song's foreground colour.
+  PendingFileCheck(playlist_).waitForFinished();
+  ASSERT_TRUE(restored.open(QIODevice::WriteOnly));
+  restored.close();
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), true));
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  ASSERT_EQ(1, playlist_.rowCount());
+  EXPECT_EQ(u"Restored"_s, TitleAt(playlist_, 0));
+  EXPECT_EQ(0, playlist_.current_row());
+
+}
+
+TEST_F(PlaylistTest, FileCheckKeepsAReplacementWithTheSameUuidAndUrl) {
+
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const QString filename = dir.filePath(u"track.flac"_s);
+  playlist_.InsertSongs({LocalTrack(u"Loading"_s, filename)});
+  const QUuid uuid = playlist_.item_at(0)->uuid();
+  playlist_.RemoveUnavailableSongs();
+  playlist_.UpdateItems({LocalTrack(u"Loaded"_s, filename)});
+  ASSERT_EQ(uuid, playlist_.item_at(0)->uuid());
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  ASSERT_EQ(1, playlist_.rowCount());
+  EXPECT_EQ(u"Loaded"_s, TitleAt(playlist_, 0));
+
+}
+
+TEST_F(PlaylistTest, FileCheckKeepsARepeatedPlaybackError) {
+
+  QTemporaryFile file;
+  ASSERT_TRUE(file.open());
+  const Song song = LocalTrack(u"Undecodable"_s, file.fileName());
+  playlist_.InsertSongs({song});
+  playlist_.set_current_row(0);
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), false));
+  InvalidateDeletedSongs(playlist_);
+  // The file exists, but playback failed again while it was already grey.
+  ASSERT_TRUE(playlist_.ApplyValidityOnCurrentSong(song.url(), false));
+  ASSERT_TRUE(WaitFor([this]() { return FileChecksDone(playlist_); }));
+  EXPECT_TRUE(playlist_.item_at(0)->HasCurrentForegroundColor());
 
 }
 

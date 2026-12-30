@@ -105,6 +105,10 @@ class PlaylistItem {
   quint64 save_generation() const { return save_generation_; }
   quint64 BumpSaveGeneration() { return ++save_generation_; }
 
+  // Every playback result supersedes older file checks, even if the colour stays the same.
+  quint64 validity_generation() const { return validity_generation_; }
+  void set_validity_generation(const quint64 generation) { validity_generation_ = generation; }
+
   // Background colors.
   void SetBackgroundColor(const short priority, const QColor &color);
   bool HasBackgroundColor(const short priority) const;
@@ -132,6 +136,7 @@ class PlaylistItem {
   bool signal_;
   bool should_skip_;
   quint64 save_generation_;
+  quint64 validity_generation_ = 0;
 
   enum class DatabaseColumn {
     CollectionId

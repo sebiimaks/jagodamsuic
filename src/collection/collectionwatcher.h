@@ -75,6 +75,8 @@ class CollectionWatcher : public QObject {
   void IncrementalScanAsync(const quint64 request_id = 0);
   void FullScanAsync(const quint64 request_id = 0);
   void SetRescanPausedAsync(const bool pause);
+  quint64 rescan_pause_id() const { return rescan_paused_; }
+  void ResumeRescan(quint64 pause_id);
   bool rescan_paused() const;
   void ReloadSettingsAsync();
 
@@ -400,7 +402,9 @@ class CollectionWatcher : public QObject {
   QMap<int, QMap<QString, QString>> failed_folders_;
   QString access_message_;
   QMap<int, QStringList> rescan_queue_;  // dir id -> list of subdirs to be scanned
-  std::atomic_bool rescan_paused_;
+  // Zero when running, otherwise the unique ID of the most recent pause.
+  std::atomic<quint64> rescan_paused_;
+  std::atomic<quint64> next_pause_id_{1};
   // Set when the file system watcher lost changes, all directories are scanned after rescanning the changed paths.
   bool overflow_scan_pending_;
   QMap<int, QPair<CollectionDirectory, CollectionSubdirectoryList>> pending_directory_scans_;
@@ -414,6 +418,8 @@ class CollectionWatcher : public QObject {
 
   QHash<int, qint64> last_scan_times_;
   ManualScanSummary *manual_scan_summary_ = nullptr;
+  // Roots commit independently. A restarted scan sees earlier edits as unchanged.
+  QHash<quint64, quint64> changes_before_pause_;
 
   // The file system types by device, cleared when a scan starts, so a device which is mounted again is looked up again.
   QHash<quint64, QByteArray> filesystem_types_;

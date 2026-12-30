@@ -32,6 +32,7 @@ enum class CacheSizeUnit {
 };
 
 constexpr char kStartupScan[] = "startup_scan";
+constexpr char kNetworkRoots[] = "network_roots";
 constexpr char kMonitor[] = "monitor";
 constexpr char kSongTracking[] = "song_tracking";
 constexpr char kMarkSongsUnavailable[] = "mark_songs_unavailable";
