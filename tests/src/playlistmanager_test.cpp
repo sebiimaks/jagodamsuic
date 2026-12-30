@@ -516,7 +516,9 @@ TEST_P(PlaylistExportPathTest, ExitSkipsSupersededCueExport) {
   ASSERT_TRUE(QFile::exists(latest));
   // On a case-sensitive filesystem both exports are independent.
   const bool same_destination = output.exists();
-  if (GetParam() != ExportPath::DifferentCase) ASSERT_EQ(GetParam() != ExportPath::SeparateDirectory, same_destination);
+  if (GetParam() != ExportPath::DifferentCase) {
+    ASSERT_EQ(GetParam() != ExportPath::SeparateDirectory, same_destination);
+  }
   QSignalSpy saved(&*playlist_manager_, &PlaylistManager::PendingPlaylistsSaved);
   playlist_manager_->SavePendingPlaylistsAsync();
   if (!same_destination) reads.Release();
@@ -527,7 +529,9 @@ TEST_P(PlaylistExportPathTest, ExitSkipsSupersededCueExport) {
   QFile result(latest);
   ASSERT_TRUE(result.open(QIODevice::ReadOnly));
   EXPECT_TRUE(result.readAll().contains("http://example.com/Latest"));
-  if (!same_destination) EXPECT_TRUE(output.exists());
+  if (!same_destination) {
+    EXPECT_TRUE(output.exists());
+  }
 
 }
 
