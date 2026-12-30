@@ -1584,6 +1584,10 @@ void MainWindow::Exit() {
     DoExit();
   }
   else {
+    // The cover manager can still receive dialog replies while playback fades.
+    // Invalidate its pending actions before returning to the event loop.
+    if (cover_manager_) cover_manager_->Exit();
+
     if (app_->player()->engine()->is_fadeout_enabled()) {
       // To shut down the application when fadeout will be finished
       QObject::connect(&*app_->player()->engine(), &EngineBase::Finished, this, &MainWindow::DoExit);
@@ -1612,9 +1616,6 @@ void MainWindow::DoExit() {
 
   if (exit_started_) return;
   exit_started_ = true;
-
-  // Stop cover requests before closing windows can ask about pending fetches.
-  if (cover_manager_) cover_manager_->Exit();
 
   QObject::connect(app_, &Application::ExitFinished, this, &MainWindow::ExitFinished);
   app_->Exit();

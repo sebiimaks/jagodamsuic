@@ -2345,7 +2345,7 @@ void Playlist::StartRestore() {
     }
     if (exiting_ && !has_unsaved_changes()) {
       // Leave the saved rows untouched. A late edit can still retry the read.
-      ItemsLoaded(std::nullopt);
+      ItemsLoaded(std::nullopt, true);
       return;
     }
 
@@ -2356,7 +2356,8 @@ void Playlist::StartRestore() {
       auto *cue = std::exchange(cue_restore_, nullptr);
       QObject::disconnect(cue, nullptr, this, nullptr);
       cue->deleteLater();
-      if (cue->isCanceled() || cue->future().resultCount() == 0) ItemsLoaded(std::nullopt);
+      if (cue->isCanceled()) ItemsLoaded(std::nullopt, exiting_);
+      else if (cue->future().resultCount() == 0) ItemsLoaded(std::nullopt);
       else ItemsLoaded(cue->result());
     };
     QObject::connect(cue_restore_, &QFutureWatcher<PlaylistItemPtrList>::canceled, this, done);
@@ -2379,7 +2380,7 @@ void Playlist::ClearCollectionItems() {
 
 }
 
-void Playlist::ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items) {
+void Playlist::ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items, const bool cue_skipped) {
 
   const auto changed_songs = std::exchange(songs_changed_while_restoring_, {});
   const bool retry_requested = std::exchange(retry_after_restore_, false);
@@ -2396,11 +2397,14 @@ void Playlist::ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items) {
   PlaylistBackend::Playlist playlist;
   if (success) playlist = playlist_backend_->GetPlaylist(id_, &success);
   if (!success) {
-    if (!exiting_ || has_unsaved_changes()) qLog(Error) << "Could not restore playlist" << id_;
+    if (!cue_skipped && (!exiting_ || has_unsaved_changes())) qLog(Error) << "Could not restore playlist" << id_;
     restoring_ = false;
     // The save timer may have fired while this read was pending. Retry once
     // for unsaved edits, then wait for another edit or an explicit retry on close.
     if ((!restore_failed_ || retry_requested) && has_unsaved_changes()) timer_save_->start();
+    // Skipping CUE work leaves the saved rows pending without spending the
+    // single retry for the first real read after a late edit.
+    retry_after_restore_ = cue_skipped && !restore_failed_;
     restore_failed_ = true;
     Q_EMIT RestoreDone();
     return;

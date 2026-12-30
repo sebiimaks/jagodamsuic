@@ -475,13 +475,35 @@ TEST_F(PlaylistManagerTest, ExitWaitsForCueExportWithoutBlockingDatabase) {
 
 }
 
-TEST_F(PlaylistManagerTest, ExitSkipsSupersededCueExport) {
+enum class ExportPath { Same, LinkedDirectory, DifferentCase, SeparateDirectory };
+
+class PlaylistExportPathTest : public PlaylistManagerTest, public ::testing::WithParamInterface<ExportPath> {};
+
+TEST_P(PlaylistExportPathTest, ExitSkipsSupersededCueExport) {
 
   WaitForOpenPlaylistsRestored();
   int id = -1;
   ASSERT_NO_FATAL_FAILURE(CreateCuePlaylist(id));
-  BlockedCueReads reads;
   QFile output(temp_dir_.filePath(u"saved.m3u"_s));
+  QString latest = output.fileName();
+  QTemporaryDir aliases;
+  ASSERT_TRUE(aliases.isValid());
+  if (GetParam() == ExportPath::LinkedDirectory) {
+#ifdef Q_OS_UNIX
+    const QString link = aliases.filePath(u"linked"_s);
+    ASSERT_TRUE(QFile::link(temp_dir_.path(), link));
+    latest = QDir(link).filePath(u"saved.m3u"_s);
+#else
+    GTEST_SKIP() << "QFile::link does not create directory symlinks here";
+#endif
+  }
+  else if (GetParam() == ExportPath::DifferentCase) {
+    latest = temp_dir_.filePath(u"SAVED.m3u"_s);
+  }
+  else if (GetParam() == ExportPath::SeparateDirectory) {
+    latest = aliases.filePath(u"saved.m3u"_s);
+  }
+  BlockedCueReads reads;
   playlist_manager_->Save(id, u"Original"_s, output.fileName(), PlaylistSettings::PathType::Absolute);
   QSignalSpy database_ready(&*playlist_backend_, &PlaylistBackend::PlaylistSaved);
   playlist_backend_->NotifyPlaylistSavedAsync(id, 1);
@@ -490,17 +512,26 @@ TEST_F(PlaylistManagerTest, ExitSkipsSupersededCueExport) {
 
   Playlist *current = playlist_manager_->current();
   current->InsertItems({MakeStreamItem(u"Latest"_s)});
-  playlist_manager_->Save(current->id(), u"New"_s, output.fileName(), PlaylistSettings::PathType::Absolute);
+  playlist_manager_->Save(current->id(), u"New"_s, latest, PlaylistSettings::PathType::Absolute);
+  ASSERT_TRUE(QFile::exists(latest));
+  // On a case-sensitive filesystem both exports are independent.
+  const bool same_destination = output.exists();
+  if (GetParam() != ExportPath::DifferentCase) ASSERT_EQ(GetParam() != ExportPath::SeparateDirectory, same_destination);
   QSignalSpy saved(&*playlist_manager_, &PlaylistManager::PendingPlaylistsSaved);
   playlist_manager_->SavePendingPlaylistsAsync();
+  if (!same_destination) reads.Release();
   EXPECT_TRUE(QTest::qWaitFor([&saved]() { return !saved.isEmpty(); }, 5000));
   reads.Release();
   QCoreApplication::processEvents();
   EXPECT_EQ(1, saved.size());
-  ASSERT_TRUE(output.open(QIODevice::ReadOnly));
-  EXPECT_TRUE(output.readAll().contains("http://example.com/Latest"));
+  QFile result(latest);
+  ASSERT_TRUE(result.open(QIODevice::ReadOnly));
+  EXPECT_TRUE(result.readAll().contains("http://example.com/Latest"));
+  if (!same_destination) EXPECT_TRUE(output.exists());
 
 }
+
+INSTANTIATE_TEST_SUITE_P(Shutdown, PlaylistExportPathTest, ::testing::Values(ExportPath::Same, ExportPath::LinkedDirectory, ExportPath::DifferentCase, ExportPath::SeparateDirectory));
 
 class PlaylistCueExitTest : public PlaylistManagerTest, public ::testing::WithParamInterface<std::tuple<bool, bool>> {};
 
@@ -550,6 +581,52 @@ TEST_P(PlaylistCueExitTest, WaitsOnlyForEditedRestoresAndPreservesLateEdits) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Shutdown, PlaylistCueExitTest, ::testing::Combine(::testing::Bool(), ::testing::Bool()));
+
+class PlaylistCueRetryTest : public PlaylistManagerTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(PlaylistCueRetryTest, SkippedCueRestoreDoesNotConsumeRetryForLateEdit) {
+
+  WaitForOpenPlaylistsRestored();
+  int id = -1;
+  ASSERT_NO_FATAL_FAILURE(CreateCuePlaylist(id));
+  BlockedCueReads reads;
+  playlist_manager_->Open(id);
+  Playlist *playlist = playlist_manager_->playlist(id);
+  ASSERT_NE(nullptr, playlist);
+  if (GetParam()) {
+    // Let the database result dispatch the CUE step before cancelling it.
+    ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::processEvents();
+  }
+  ASSERT_TRUE(playlist->is_restoring());
+
+  // The unedited restore can be skipped, but an independent export still
+  // keeps shutdown open long enough for an edit to arrive.
+  playlist_manager_->Save(id, u"CUE"_s, temp_dir_.filePath(u"saved.m3u"_s), PlaylistSettings::PathType::Absolute);
+  QSignalSpy saved(&*playlist_manager_, &PlaylistManager::PendingPlaylistsSaved);
+  playlist_manager_->SavePendingPlaylistsAsync();
+  ASSERT_TRUE(QTest::qWaitFor([playlist]() { return !playlist->is_restoring(); }, 5000));
+  ASSERT_TRUE(playlist->has_unrestored_items());
+  ASSERT_TRUE(saved.isEmpty());
+
+  playlist->InsertItems({MakeStreamItem(u"Late"_s)});
+  ASSERT_NO_FATAL_FAILURE(SetPlaylistItemsReadable(false));
+  QSignalSpy restored(playlist, &Playlist::RestoreDone);
+  playlist->SavePending();
+  // The first actual read for this edit fails. Make the rows readable
+  // before delivering its result so the single retry can recover them.
+  ASSERT_TRUE(QThreadPool::globalInstance()->waitForDone(5000));
+  ASSERT_NO_FATAL_FAILURE(SetPlaylistItemsReadable(true));
+  reads.Release();
+  ASSERT_TRUE(QTest::qWaitFor([&saved]() { return !saved.isEmpty(); }, 5000));
+  QCoreApplication::sendPostedEvents(&*playlist_backend_, QEvent::MetaCall);
+  EXPECT_EQ(2, restored.count());
+  EXPECT_EQ(1, saved.count());
+  EXPECT_EQ(QStringList({u"CUE title"_s, u"Late"_s}), SavedTitles(id));
+
+}
+
+INSTANTIATE_TEST_SUITE_P(Shutdown, PlaylistCueRetryTest, ::testing::Bool());
 
 class PlaylistManagerCollectionRefreshTest : public PlaylistManagerTest, public ::testing::WithParamInterface<bool> {};
 

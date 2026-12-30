@@ -420,7 +420,7 @@ class Playlist : public QAbstractListModel {
  private:
   void Restore();
   void StartRestore();
-  void ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items);
+  void ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items, bool cue_skipped = false);
   bool has_unsaved_changes() const { return save_all_ || save_last_played_ || !save_item_uuids_.isEmpty(); }
 
   void SetCurrentIsPaused(const bool paused);
@@ -570,7 +570,7 @@ class Playlist : public QAbstractListModel {
   bool cancel_restore_;
   // Stays set throughout a retry until the saved rows are read successfully or explicitly cleared.
   bool restore_failed_;
-  // Close or quit requested a final attempt while a retry was still running.
+  // Allow one retry after a skipped CUE step or a close request during a retry.
   bool retry_after_restore_;
   // Playback may advance or finish while the saved rows are still unavailable.
   bool last_played_changed_before_restored_;
