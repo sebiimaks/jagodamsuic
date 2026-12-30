@@ -24,9 +24,9 @@
 
 #include "config.h"
 
+#include <functional>
+
 #include <QObject>
-#include <QMutex>
-#include <QHash>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -40,6 +40,7 @@
 #include "smartplaylists/playlistgenerator.h"
 
 class QThread;
+class QThreadPool;
 class ScopedTransaction;
 class Database;
 class TaggerClient;
@@ -78,6 +79,11 @@ class PlaylistBackend : public QObject {
   PlaylistBackend::Playlist GetPlaylist(const int id, bool *success = nullptr);
 
   PlaylistItemPtrList GetPlaylistItems(const int playlist_id, bool *success = nullptr);
+  // Read saved rows without opening the media files or CUE sheets.
+  PlaylistItemPtrList ReadPlaylistItems(int playlist_id, bool *success = nullptr);
+  static bool HasCueData(const PlaylistItemPtrList &items);
+  static QThreadPool *FileThreadPool();
+  void RestoreCueData(PlaylistItemPtrList &items, const std::function<bool()> &cancelled = {}) const;
   SongList GetPlaylistSongs(const int playlist_id, bool *success = nullptr);
   // Omit deleted collection entries when exporting, including from a fully restored playlist.
   static SongList SongsForExport(const PlaylistItemPtrList &items);
@@ -115,15 +121,8 @@ class PlaylistBackend : public QObject {
   bool CheckTransactionStarted(const ScopedTransaction &transaction);
   void CommitTransaction(ScopedTransaction &transaction);
 
-  struct NewSongFromQueryState {
-    QHash<QString, SongList> cached_cues_;
-    QMutex mutex_;
-  };
-
   static QString PlaylistItemsQuery();
   static PlaylistItemPtr NewPlaylistItemFromQuery(const SqlRow &row);
-  void RestoreCueData(PlaylistItemPtrList &playlist_items);
-  PlaylistItemPtr RestoreCueData(PlaylistItemPtr item, SharedPtr<NewSongFromQueryState> state);
 
   enum GetPlaylistsFlags {
     GetPlaylists_OpenInUi = 1,

@@ -172,6 +172,7 @@ void PlaylistManager::SavePendingPlaylistsAsync() {
     if (!data.album) data.p->RetryFailedRestore();
   }
   for (const ClosedPlaylist &closed : std::as_const(closed_playlists_)) {
+    closed.playlist->CancelRescansForExit();
     closed.playlist->RetryFailedRestore();
   }
   CheckPendingPlaylistsSaved();
@@ -424,13 +425,13 @@ void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name,
   }
 
   const QString destination = QDir::cleanPath(QFileInfo(filename).absoluteFilePath());
+  // A superseded export may be waiting for a CUE sheet on a network share.
+  if (auto *previous = pending_exports_.take(destination)) previous->cancel();
   const auto write_file = [this, playlist_name, filename, path_type, mode](const SongList &songs) {
     parser_->Save(playlist_name, songs, filename, path_type, mode);
   };
   const SongList current_songs = playlist ? PlaylistBackend::SongsForExport(playlist->GetAllItems()) : SongList();
   if (playlist && !playlist->has_unrestored_items()) {
-    // A slow read from a previous export must not overwrite this newer save.
-    pending_exports_.remove(destination);
     write_file(current_songs);
     return;
   }
@@ -440,17 +441,21 @@ void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name,
   QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
   ++pending_file_saves_;
   pending_exports_.insert(destination, watcher);
-  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, current_songs, destination, write_file]() {
-    // Even a failed or superseded read must release the shutdown wait.
+  const auto complete = [this, watcher, current_songs, destination, write_file]() {
+    // A superseded export may still be queued behind a blocked CUE read.
+    // Retire it on cancellation without counting its eventual finish twice.
+    QObject::disconnect(watcher, nullptr, this, nullptr);
     const auto finished = qScopeGuard([this]() {
       if (--pending_file_saves_ == 0) CheckPendingPlaylistsSaved();
     });
     watcher->deleteLater();
     if (pending_exports_.value(destination) != watcher) return;
     pending_exports_.remove(destination);
-    if (watcher->future().resultCount() == 0) return;
+    if (watcher->isCanceled() || watcher->future().resultCount() == 0) return;
     write_file(watcher->result() + current_songs);
-  });
+  };
+  QObject::connect(watcher, &QFutureWatcher<SongList>::canceled, this, complete);
+  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, complete);
   watcher->setFuture(playlist_backend_->GetPlaylistSongsAsync(id));
 
 }

@@ -215,7 +215,7 @@ class PlaylistManager : public PlaylistManagerInterface {
 
   // Only the most recent export to each destination may write the file.
   QMap<QString, QFutureWatcher<SongList>*> pending_exports_;
-  // Superseded exports also have a database read in flight.
+  // Includes saves until the completion or cancellation callback runs.
   int pending_file_saves_ = 0;
 
   // Real playlists opened in this session, including tabs that were later closed.

@@ -24,10 +24,14 @@
 #include <thread>
 
 #include "gtest_include.h"
+#include "applicationexittest.h"
 
 #include <QtGlobal>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QSemaphore>
+#include <QThreadPool>
 #include <QEvent>
 #include <QFile>
 #include <QFuture>
@@ -183,6 +187,194 @@ TEST_F(PlaylistBackendTest, RestoresCueData) {
   const SongList songs = playlist_backend_->GetPlaylistSongs(playlist_id);
   ASSERT_EQ(1, songs.count());
   EXPECT_EQ(u"CUE title"_s, songs.first().title());
+
+}
+
+TEST_F(PlaylistBackendTest, CancelledCueRestoreStopsAtNextItem) {
+
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+  const QString audio_path = temp_dir_.filePath(u"album.flac"_s);
+  {
+    QFile cue_file(cue_path);
+    ASSERT_TRUE(cue_file.open(QIODevice::WriteOnly));
+    cue_file.write("FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"CUE title\"\n    INDEX 01 00:00:00\n");
+  }
+  const int playlist_id = SaveCueSongPlaylist(cue_path, audio_path);
+  ASSERT_NE(-1, playlist_id);
+  const PlaylistItemPtr item = playlist_backend_->ReadPlaylistItems(playlist_id).value(0);
+  ASSERT_TRUE(item);
+
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 3; ++i) {
+    items << PlaylistItem::NewFromSong(item->OriginalMetadata());
+  }
+
+  // It's cancelled after the first item is restored.
+  playlist_backend_->RestoreCueData(items, [&items]() { return items.first()->EffectiveMetadata().title() == u"CUE title"_s; });
+  EXPECT_EQ(u"CUE title"_s, items.value(0)->EffectiveMetadata().title());
+  EXPECT_EQ(u"Saved title"_s, items.value(1)->EffectiveMetadata().title());
+  EXPECT_EQ(u"Saved title"_s, items.value(2)->EffectiveMetadata().title());
+
+}
+
+TEST_F(PlaylistBackendTest, MissingCueSheetIsOnlyTriedOnce) {
+
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+  const int playlist_id = SaveCueSongPlaylist(cue_path, temp_dir_.filePath(u"album.flac"_s));
+  ASSERT_NE(-1, playlist_id);
+  const PlaylistItemPtr item = playlist_backend_->ReadPlaylistItems(playlist_id).value(0);
+  ASSERT_TRUE(item);
+
+  PlaylistItemPtrList items;
+  for (int i = 0; i < 2; ++i) {
+    items << PlaylistItem::NewFromSong(item->OriginalMetadata());
+  }
+
+  // The CUE sheet is created after the first item, so it would be used for the second item if it was tried again.
+  int checks = 0;
+  playlist_backend_->RestoreCueData(items, [&checks, &cue_path]() {
+    if (++checks == 2) {
+      QFile cue_file(cue_path);
+      EXPECT_TRUE(cue_file.open(QIODevice::WriteOnly));
+      cue_file.write("FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"CUE title\"\n    INDEX 01 00:00:00\n");
+    }
+    return false;
+  });
+  EXPECT_EQ(2, checks);
+  EXPECT_EQ(u"Saved title"_s, items.value(0)->EffectiveMetadata().title());
+  EXPECT_EQ(u"Saved title"_s, items.value(1)->EffectiveMetadata().title());
+
+  // It's read when the playlist is restored the next time.
+  playlist_backend_->RestoreCueData(items);
+  EXPECT_EQ(u"CUE title"_s, items.value(0)->EffectiveMetadata().title());
+
+}
+
+TEST_F(PlaylistBackendTest, RestoredCueItemStaysFileWhenInCollection) {
+
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+  const QString audio_path = temp_dir_.filePath(u"album.flac"_s);
+  {
+    QFile cue_file(cue_path);
+    ASSERT_TRUE(cue_file.open(QIODevice::WriteOnly));
+    cue_file.write("FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"CUE title\"\n    INDEX 01 00:00:00\n");
+  }
+  const int playlist_id = SaveCueSongPlaylist(cue_path, audio_path);
+  ASSERT_NE(-1, playlist_id);
+
+  collection_backend_->AddDirectory(temp_dir_.path());
+  Song collection_song(Song::Source::Collection);
+  collection_song.Init(u"CUE title"_s, u"Artist"_s, u"Album"_s, 0, 180'000'000'000LL);
+  collection_song.set_url(QUrl::fromLocalFile(audio_path));
+  collection_song.set_cue_path(cue_path);
+  collection_song.set_directory_id(1);
+  collection_song.set_filetype(Song::FileType::FLAC);
+  collection_song.set_mtime(1);
+  collection_song.set_ctime(1);
+  collection_song.set_filesize(1);
+  collection_song.set_valid(true);
+  collection_backend_->AddOrUpdateSongs(SongList() << collection_song);
+  ASSERT_TRUE(collection_backend_->GetSongByUrl(QUrl::fromLocalFile(audio_path), 0).is_valid());
+
+  const PlaylistItemPtrList items = playlist_backend_->GetPlaylistItems(playlist_id);
+  ASSERT_EQ(1, items.count());
+  const PlaylistItemPtr item = items.first();
+  EXPECT_EQ(Song::Source::LocalFile, item->source());
+  const Song song = item->EffectiveMetadata();
+  EXPECT_EQ(u"CUE title"_s, song.title());
+  EXPECT_EQ(cue_path, song.cue_path());
+  EXPECT_EQ(Song::Source::LocalFile, song.source());
+  EXPECT_EQ(-1, song.id());
+
+}
+
+TEST_F(PlaylistBackendTest, SavedCueItemWithCollectionSongIsRestoredAsFile) {
+
+  // The CUE sheet doesn't exist.
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+
+  const PlaylistItemPtr item = PlaylistItem::NewFromSource(Song::Source::LocalFile);
+  Song collection_song(Song::Source::Collection);
+  collection_song.Init(u"Saved title"_s, u"Artist"_s, u"Album"_s, 0, 180'000'000'000LL);
+  collection_song.set_id(10);
+  collection_song.set_directory_id(1);
+  collection_song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"album.flac"_s)));
+  collection_song.set_cue_path(cue_path);
+  collection_song.set_filetype(Song::FileType::FLAC);
+  collection_song.set_valid(true);
+  item->SetOriginalMetadata(collection_song);
+
+  const int playlist_id = playlist_backend_->CreatePlaylist(u"CUE"_s, QString());
+  ASSERT_NE(-1, playlist_id);
+  playlist_backend_->SavePlaylist(playlist_id, PlaylistItemSaveDataList() << item->CreateSaveData(), -1, nullptr);
+
+  const PlaylistItemPtrList items = playlist_backend_->GetPlaylistItems(playlist_id);
+  ASSERT_EQ(1, items.count());
+  const Song song = items.first()->EffectiveMetadata();
+  EXPECT_EQ(u"Saved title"_s, song.title());
+  EXPECT_EQ(cue_path, song.cue_path());
+  EXPECT_EQ(Song::Source::LocalFile, song.source());
+  EXPECT_EQ(-1, song.id());
+  EXPECT_EQ(-1, song.directory_id());
+  EXPECT_EQ(Song::Source::LocalFile, items.first()->Copy()->source());
+
+}
+
+TEST_F(PlaylistBackendTest, RestoresBothSectionsOfOneFileInPlaylistOrder) {
+
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+  const QString audio_path = temp_dir_.filePath(u"album.flac"_s);
+  QFile sheet(cue_path);
+  ASSERT_TRUE(sheet.open(QIODevice::WriteOnly));
+  sheet.write("FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n"
+              "  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:01:00\n");
+  sheet.close();
+  const int id = SaveCueSongPlaylist(cue_path, audio_path);
+  ASSERT_NE(-1, id);
+  const auto rows = playlist_backend_->ReadPlaylistItems(id);
+  ASSERT_EQ(1, rows.size());
+  Song second = rows.first()->OriginalMetadata();
+  second.set_beginning_nanosec(1'000'000'000LL);
+  const auto second_item = PlaylistItem::NewFromSong(second);
+  playlist_backend_->SavePlaylist(id, {second_item->CreateSaveData(), rows.first()->CreateSaveData()}, -1, nullptr);
+
+  const auto items = playlist_backend_->GetPlaylistItems(id);
+  ASSERT_EQ(2, items.size());
+  EXPECT_EQ(second_item->uuid(), items.first()->uuid());
+  EXPECT_EQ(u"Second"_s, items.first()->EffectiveMetadata().title());
+  EXPECT_EQ(1'000'000'000LL, items.first()->EffectiveMetadata().beginning_nanosec());
+  EXPECT_EQ(rows.first()->uuid(), items.last()->uuid());
+  EXPECT_EQ(u"First"_s, items.last()->EffectiveMetadata().title());
+  EXPECT_EQ(1'000'000'000LL, items.last()->EffectiveMetadata().end_nanosec());
+
+}
+
+TEST_F(PlaylistBackendTest, CueDataIsRestoredBeforeApplicationIsDestroyed) {
+
+  if (!ApplicationExitTest::RunInChild()) return;
+  const QString cue_path = temp_dir_.filePath(u"album.cue"_s);
+  QFile sheet(cue_path);
+  ASSERT_TRUE(sheet.open(QIODevice::WriteOnly));
+  sheet.write("FILE \"album.flac\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"CUE title\"\n    INDEX 01 00:00:00\n");
+  sheet.close();
+  const int id = SaveCueSongPlaylist(cue_path, temp_dir_.filePath(u"album.flac"_s));
+  ASSERT_NE(-1, id);
+  PlaylistItemPtrList items = playlist_backend_->ReadPlaylistItems(id);
+  ASSERT_EQ(1, items.size());
+
+  QSemaphore started;
+  std::atomic_bool restored = false;
+  PlaylistBackend::FileThreadPool()->start([this, &items, &started, &restored]() {
+    started.release();
+    const QDeadlineTimer deadline(500);
+    while (QCoreApplication::instance() && !deadline.hasExpired()) QThread::msleep(1);
+    if (!QCoreApplication::instance()) return;
+    playlist_backend_->RestoreCueData(items);
+    restored = items.first()->EffectiveMetadata().title() == u"CUE title"_s;
+  });
+  started.acquire();
+  QCoreApplication::instance()->~QCoreApplication();
+  ApplicationExitTest::Finish(restored);
 
 }
 

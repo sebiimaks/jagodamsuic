@@ -25,6 +25,7 @@
 #include "config.h"
 
 #include <functional>
+#include <optional>
 
 #include <QtGlobal>
 #include <QObject>
@@ -304,10 +305,7 @@ class Playlist : public QAbstractListModel {
   void RescanItems(const QList<int> &rows);
   void CancelRescanItems();
   // A pending or retried restore can finish after the first cancellation.
-  void CancelRescansForExit() {
-    file_checks_stopped_ = true;
-    CancelRescanItems();
-  }
+  void CancelRescansForExit();
   void InformOfCurrentSongChange(const bool minor);
 
   // Just emits the dataChanged() signal so the mood column is repainted.
@@ -422,6 +420,7 @@ class Playlist : public QAbstractListModel {
  private:
   void Restore();
   void StartRestore();
+  void ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items);
   bool has_unsaved_changes() const { return save_all_ || save_last_played_ || !save_item_uuids_.isEmpty(); }
 
   void SetCurrentIsPaused(const bool paused);
@@ -490,7 +489,6 @@ class Playlist : public QAbstractListModel {
   void QueueLayoutChanged();
   void SaveItemComplete(TaggerReplyPtr reply, const QPersistentModelIndex &idx, PlaylistItemPtr item, const quint64 save_generation, const Song &pre_edit_metadata, const bool editing_finished = true);
   void ReloadItemComplete(const QPersistentModelIndex &idx, PlaylistItemPtr item, const Song &new_metadata, const bool saved, const quint64 save_generation, const Song &fallback_metadata, const bool editing_finished = true);
-  void ItemsLoaded();
   void ForceScheduleSave();
   void ScheduleSaveItem(const PlaylistItemPtr &item);
   void ScheduleSaveLastPlayed();
@@ -511,7 +509,8 @@ class Playlist : public QAbstractListModel {
   const SharedPtr<TaggerClient> tagger_client_;
   QList<SharedPtr<RescanBatch>> rescan_batches_;
   QList<QFutureWatcher<FileStatus>*> file_checks_;
-  bool file_checks_stopped_ = false;
+  bool exiting_ = false;
+  QFutureWatcher<PlaylistItemPtrList> *cue_restore_ = nullptr;
   quint64 validity_generation_ = 0;
 
   int id_;

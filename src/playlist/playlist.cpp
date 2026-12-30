@@ -291,6 +291,7 @@ Playlist::Playlist(const SharedPtr<TaskManager> task_manager,
 }
 
 Playlist::~Playlist() {
+  if (cue_restore_) cue_restore_->cancel();
   CancelRescanItems();
   items_.clear();
   ClearCollectionItems();
@@ -2330,12 +2331,41 @@ void Playlist::StartRestore() {
   cancel_restore_ = false;
   auto future = QtConcurrent::run([backend = playlist_backend_, id = id_]() -> std::optional<PlaylistItemPtrList> {
     bool success = false;
-    PlaylistItemPtrList items = backend->GetPlaylistItems(id, &success);
+    PlaylistItemPtrList items = backend->ReadPlaylistItems(id, &success);
     if (!success) return std::nullopt;
     return items;
   });
   auto *watcher = new QFutureWatcher<std::optional<PlaylistItemPtrList>>(this);
-  QObject::connect(watcher, &QFutureWatcher<std::optional<PlaylistItemPtrList>>::finished, this, &Playlist::ItemsLoaded);
+  QObject::connect(watcher, &QFutureWatcher<std::optional<PlaylistItemPtrList>>::finished, this, [this, watcher]() {
+    watcher->deleteLater();
+    auto items = watcher->result();
+    if (cancel_restore_ || !items || !PlaylistBackend::HasCueData(*items)) {
+      ItemsLoaded(std::move(items));
+      return;
+    }
+    if (exiting_ && !has_unsaved_changes()) {
+      // Leave the saved rows untouched. A late edit can still retry the read.
+      ItemsLoaded(std::nullopt);
+      return;
+    }
+
+    // A network file may be waiting for a worker or stuck in an OS read.
+    // Complete a cancelled restore immediately and ignore its eventual result.
+    cue_restore_ = new QFutureWatcher<PlaylistItemPtrList>(this);
+    const auto done = [this]() {
+      auto *cue = std::exchange(cue_restore_, nullptr);
+      QObject::disconnect(cue, nullptr, this, nullptr);
+      cue->deleteLater();
+      if (cue->isCanceled() || cue->future().resultCount() == 0) ItemsLoaded(std::nullopt);
+      else ItemsLoaded(cue->result());
+    };
+    QObject::connect(cue_restore_, &QFutureWatcher<PlaylistItemPtrList>::canceled, this, done);
+    QObject::connect(cue_restore_, &QFutureWatcher<PlaylistItemPtrList>::finished, this, done);
+    cue_restore_->setFuture(QtConcurrent::run(PlaylistBackend::FileThreadPool(), [backend = playlist_backend_](QPromise<PlaylistItemPtrList> &promise, PlaylistItemPtrList rows) {
+      backend->RestoreCueData(rows, [&promise]() { return promise.isCanceled(); });
+      if (!promise.isCanceled()) promise.addResult(std::move(rows));
+    }, std::move(*items)));
+  });
   watcher->setFuture(future);
 
 }
@@ -2349,11 +2379,7 @@ void Playlist::ClearCollectionItems() {
 
 }
 
-void Playlist::ItemsLoaded() {
-
-  auto *watcher = static_cast<QFutureWatcher<std::optional<PlaylistItemPtrList>>*>(sender());
-  auto loaded_items = watcher->result();
-  watcher->deleteLater();
+void Playlist::ItemsLoaded(std::optional<PlaylistItemPtrList> loaded_items) {
 
   const auto changed_songs = std::exchange(songs_changed_while_restoring_, {});
   const bool retry_requested = std::exchange(retry_after_restore_, false);
@@ -2370,7 +2396,7 @@ void Playlist::ItemsLoaded() {
   PlaylistBackend::Playlist playlist;
   if (success) playlist = playlist_backend_->GetPlaylist(id_, &success);
   if (!success) {
-    qLog(Error) << "Could not restore playlist" << id_;
+    if (!exiting_ || has_unsaved_changes()) qLog(Error) << "Could not restore playlist" << id_;
     restoring_ = false;
     // The save timer may have fired while this read was pending. Retry once
     // for unsaved edits, then wait for another edit or an explicit retry on close.
@@ -2747,6 +2773,7 @@ void Playlist::Clear() {
 
   // If loading songs from session restore async, don't insert them
   cancel_restore_ = true;
+  if (cue_restore_) cue_restore_->cancel();
   restore_failed_ = false;
   retry_after_restore_ = false;
   last_played_changed_before_restored_ = false;
@@ -2920,6 +2947,14 @@ void Playlist::FinishRescanBatch(const SharedPtr<RescanBatch> &batch) {
   else {
     Q_EMIT StatusMessage(tr("Local file rescan complete: %n track(s) scanned.", nullptr, batch->succeeded), 8000);
   }
+
+}
+
+void Playlist::CancelRescansForExit() {
+
+  exiting_ = true;
+  CancelRescanItems();
+  if (cue_restore_ && !has_unsaved_changes()) cue_restore_->cancel();
 
 }
 
@@ -3517,7 +3552,7 @@ void Playlist::CancelFileChecks() {
 
 void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::function<void(const FileStatus &)> &finished) {
 
-  if (closed_ || file_checks_stopped_ || filenames.isEmpty()) return;
+  if (closed_ || exiting_ || filenames.isEmpty()) return;
   auto *watcher = new QFutureWatcher<FileStatus>(this);
   file_checks_ << watcher;
   const QSet<QString> network_roots = collection_backend_ ? collection_backend_->NetworkRoots() : QSet<QString>();
@@ -3583,7 +3618,7 @@ void Playlist::CheckLocalFiles(const QSet<QString> &filenames, const std::functi
 
 void Playlist::CheckPlaylistFiles(const MissingFileAction action) {
 
-  if (closed_ || file_checks_stopped_) return;
+  if (closed_ || exiting_) return;
   struct Entry {
     std::weak_ptr<PlaylistItem> item;
     QString filename;

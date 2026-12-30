@@ -105,6 +105,29 @@ TEST_F(CueParserTest, RemWithoutValueKeepsHeader) {
 
 }
 
+TEST_F(CueParserTest, CancelledRestoreStopsBeforeReadingAnotherMediaFile) {
+
+  TemporaryResource first(u":/audio/strawberry.mp3"_s);
+  TemporaryResource second(u":/audio/strawberry.flac"_s);
+  ASSERT_TRUE(QFile::exists(first.fileName()));
+  ASSERT_TRUE(QFile::exists(second.fileName()));
+  QByteArray cue;
+  cue += "FILE \"" + first.fileName().toUtf8() + "\" MP3\n";
+  cue += "  TRACK 01 AUDIO\n    TITLE \"First\"\n    INDEX 01 00:00:00\n";
+  cue += "FILE \"" + second.fileName().toUtf8() + "\" WAVE\n";
+  cue += "  TRACK 02 AUDIO\n    TITLE \"Second\"\n    INDEX 01 00:00:00\n";
+  QBuffer buffer(&cue);
+  ASSERT_TRUE(buffer.open(QIODevice::ReadOnly));
+  CueParser parser = MakeParser();
+  const QDir dir = QFileInfo(first.fileName()).dir();
+  // Allow the sheet metadata and the first media file, then cancel.
+  int checks = 0;
+  const auto result = parser.Load(&buffer, dir.filePath(u"album.cue"_s), dir, false, [&checks]() { return ++checks > 2; });
+  ASSERT_EQ(1, result.songs.size());
+  EXPECT_EQ(u"First"_s, result.songs.first().title());
+
+}
+
 // A CUE sheet with several FILE sections returns the songs of each media file separately, so the collection watcher only adds the songs of the media file it's scanning.
 TEST_F(CueParserTest, LoadByFileGroupsSongsByMediaFile) {
 

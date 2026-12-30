@@ -23,12 +23,15 @@
 
 #include <utility>
 #include <filesystem>
+#include <mutex>
 #include <system_error>
 
 #include <sqlite3.h>
 
 #include <QObject>
+#include <QCoreApplication>
 #include <QThread>
+#include <QThreadPool>
 #include <QMutex>
 #include <QIODevice>
 #include <QDir>
@@ -91,6 +94,15 @@ Database::Database(SharedPtr<TaskManager> task_manager, QObject *parent, const Q
   setObjectName(QLatin1String(QObject::metaObject()->className()));
 
   original_thread_ = thread();
+
+  // Qt normally joins the global pool after clearing the application instance.
+  // Readers such as smart playlists and tag completion still need it to query
+  // and close their own SQL connection. Move that wait to final Qt teardown,
+  // after the application's asynchronous saves and shutdown have finished.
+  static std::once_flag wait_for_readers;
+  std::call_once(wait_for_readers, []() {
+    qAddPostRoutine([]() { QThreadPool::globalInstance()->waitForDone(); });
+  });
 
   {
     QMutexLocker l(&sNextConnectionIdMutex);
