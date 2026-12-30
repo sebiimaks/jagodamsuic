@@ -24,6 +24,7 @@
 
 #include "gtest_include.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QByteArray>
 #include <QCoreApplication>
@@ -36,11 +37,13 @@
 #include <QFileInfo>
 #include <QIODevice>
 #include <QItemSelection>
+#include <QItemSelectionModel>
 #include <QList>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QModelIndex>
 #include <QMutexLocker>
+#include <QPoint>
 #include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -79,6 +82,7 @@
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
+#include "playlist/playlistheader.h"
 #include "playlist/playlistitem.h"
 #include "playlist/playlistmanager.h"
 #include "playlistparsers/playlistparser.h"
@@ -631,6 +635,101 @@ TEST_P(PlaylistCueRetryTest, SkippedCueRestoreDoesNotConsumeRetryForLateEdit) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Shutdown, PlaylistCueRetryTest, ::testing::Bool());
+
+class PlaylistRatingTest : public PlaylistManagerTest {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(PlaylistManagerTest::SetUp());
+    WaitForOpenPlaylistsRestored();
+    const SongList songs = AddCollectionSongsForMetadataRefresh();
+    ASSERT_EQ(2, songs.size());
+    ASSERT_NE(-1, songs.first().id());
+    url_ = songs.first().url();
+    playlist_manager_->current()->InsertSongsOrCollectionItems({songs.first()});
+    settings_.beginGroup(PlaylistSettings::kSettingsGroup);
+  }
+
+  void TearDown() override {
+    PlaylistManagerTest::TearDown();
+    Settings().remove(QLatin1String(PlaylistSettings::kSettingsGroup));
+  }
+
+  float Rating() const { return collection_backend_->GetSongByUrl(url_).rating(); }
+
+  void ClickRating(PlaylistView &view) {
+    Playlist *playlist = playlist_manager_->current();
+    view.SetItemDelegates();
+    view.setModel(playlist->filter());
+    view.SetPlaylist(playlist);
+    view.setHeaderHidden(true);
+    const int rating = static_cast<int>(Playlist::Column::Rating);
+    for (int column = 0; column < view.header()->count(); ++column) {
+      view.header()->setSectionHidden(column, column != rating);
+    }
+    view.resize(300, 300);
+    view.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&view));
+    const QModelIndex idx = view.model()->index(0, rating);
+    ASSERT_TRUE(idx.data(Playlist::Role_CanSetRating).toBool());
+    const QPoint pos = view.visualRect(idx).center();
+    ASSERT_EQ(idx, view.indexAt(pos));
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, pos);
+    // A rating change is queued to the collection backend even in this thread.
+    QCoreApplication::sendPostedEvents(&*collection_backend_, QEvent::MetaCall);
+    EXPECT_TRUE(view.selectionModel()->isSelected(idx));
+  }
+
+  Settings settings_;
+  QUrl url_;
+};
+
+// A checked lock in a restored header must also prevent writes to the collection.
+TEST_F(PlaylistRatingTest, RatingLockIsRestored) {
+
+  settings_.setValue(PlaylistSettings::kRatingLocked, true);
+  const float original = Rating();
+  {
+    PlaylistView view;
+    ASSERT_NO_FATAL_FAILURE(ClickRating(view));
+    EXPECT_FLOAT_EQ(original, Rating());
+    view.SaveSettings();
+    EXPECT_TRUE(settings_.value(PlaylistSettings::kRatingLocked).toBool());
+
+    QAction *lock = nullptr;
+    const QList<QAction*> actions = view.header()->findChildren<QAction*>();
+    for (QAction *action : actions) {
+      if (action->text() == PlaylistHeader::tr("&Lock rating")) lock = action;
+    }
+    ASSERT_NE(nullptr, lock);
+    ASSERT_TRUE(lock->isChecked());
+    lock->trigger();
+    view.SaveSettings();
+    EXPECT_FALSE(settings_.value(PlaylistSettings::kRatingLocked).toBool());
+  }
+  PlaylistView reopened;
+  ASSERT_NO_FATAL_FAILURE(ClickRating(reopened));
+  EXPECT_GT(Rating(), 0.0F);
+  EXPECT_NE(original, Rating());
+
+}
+
+TEST_F(PlaylistRatingTest, RatingCantBeChangedWithoutEditTriggers) {
+
+  settings_.setValue(PlaylistSettings::kRatingLocked, false);
+  const float original = Rating();
+  {
+    PlaylistView preview;
+    preview.setEditTriggers(QAbstractItemView::NoEditTriggers);
+    ASSERT_NO_FATAL_FAILURE(ClickRating(preview));
+    EXPECT_FLOAT_EQ(original, Rating());
+  }
+  // Disabling inline text editing in a regular playlist still allows ratings.
+  PlaylistView editable;
+  editable.setEditTriggers(QAbstractItemView::EditKeyPressed);
+  ASSERT_NO_FATAL_FAILURE(ClickRating(editable));
+  EXPECT_GT(Rating(), 0.0F);
+
+}
 
 class PlaylistManagerCollectionRefreshTest : public PlaylistManagerTest, public ::testing::WithParamInterface<bool> {};
 

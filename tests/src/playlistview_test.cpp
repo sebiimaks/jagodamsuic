@@ -21,9 +21,14 @@
 
 #include "gtest_include.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QModelIndex>
+#include <QMouseEvent>
 #include <QWidget>
 #include <QColor>
 #include <QDir>
@@ -50,17 +55,22 @@
 #include <QSignalSpy>
 #include <memory>
 
+#include "core/memorydatabase.h"
 #include "core/settings.h"
 #include "core/song.h"
 #include "core/stylesheetloader.h"
+#include "collection/collectionbackend.h"
+#include "collection/collectionmanager.h"
 #include "constants/appearancesettings.h"
 #include "constants/playlistsettings.h"
 #include "covermanager/albumcoverimageresult.h"
 #include "covermanager/albumcoverloaderresult.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistfilter.h"
+#include "playlist/playlistheader.h"
 #include "playlist/playlistview.h"
 #include "playlist/playlistdelegates.h"
+#include "widgets/ratingpainter.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -228,6 +238,202 @@ class PlaylistViewTest : public ::testing::Test {
     return view->indexWidget(view->currentIndex()) != nullptr;
   }
 };
+
+TEST_F(PlaylistViewTest, HeaderMenuOnlyHasLockRatingForRatingColumn) {
+
+  Playlist playlist(nullptr, nullptr, nullptr, nullptr, nullptr, 1);
+  PlaylistView view;
+  ASSERT_NO_FATAL_FAILURE(ShowView(&playlist, &view));
+
+  PlaylistHeader *header = view.findChild<PlaylistHeader*>();
+  ASSERT_NE(nullptr, header);
+  const int title = static_cast<int>(Playlist::Column::Title);
+  const int rating = static_cast<int>(Playlist::Column::Rating);
+  header->SetStretchEnabled(false);
+  for (int i = 0; i < header->count(); ++i) {
+    header->setSectionHidden(i, i != title && i != rating);
+  }
+  header->resizeSection(title, 90);
+  header->resizeSection(rating, 90);
+
+  const auto has_lock_rating = [header](const int x) {
+    const QPoint pos(x, 1);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, pos, header->viewport()->mapToGlobal(pos));
+    header->contextMenuEvent(&event);
+    QWidget *menu = QApplication::activePopupWidget();
+    EXPECT_NE(nullptr, menu);
+    if (!menu) return false;
+    bool visible = false;
+    const QList<QAction*> actions = menu->actions();
+    for (const QAction *action : actions) {
+      if (action->text() == PlaylistHeader::tr("&Lock rating")) visible = action->isVisible();
+    }
+    menu->close();
+    return visible;
+  };
+  const auto column_x = [header](const int column) { return header->sectionViewportPosition(column) + header->sectionSize(column) / 2; };
+  const int outside = header->length() + 10;
+  ASSERT_EQ(-1, header->logicalIndexAt(outside));
+
+  // Check the empty area both initially and after the action was visible.
+  EXPECT_FALSE(has_lock_rating(outside));
+  EXPECT_TRUE(has_lock_rating(column_x(rating)));
+  EXPECT_FALSE(has_lock_rating(outside));
+  EXPECT_FALSE(has_lock_rating(column_x(title)));
+
+}
+
+class PlaylistRatingTest : public PlaylistViewTest, public ::testing::WithParamInterface<bool> {
+ protected:
+  void SetUp() override {
+    PlaylistViewTest::SetUp();
+    backend_->Init(std::make_shared<MemoryDatabase>(nullptr), nullptr, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
+    ASSERT_TRUE(directory_.isValid());
+    backend_->AddDirectory(directory_.path());
+    const CollectionDirectoryList directories = backend_->GetAllDirectories();
+    ASSERT_EQ(1, directories.count());
+    SongList songs;
+    for (const QString &title : {u"Hidden"_s, u"Track one"_s, u"Track two"_s, u"Track three"_s}) {
+      Song song = MakeEditableSong(title);
+      song.set_source(Song::Source::Collection);
+      song.set_directory_id(directories.first().id);
+      song.set_url(QUrl::fromLocalFile(directory_.filePath(title + u".flac"_s)));
+      song.set_mtime(1);
+      song.set_ctime(1);
+      song.set_filesize(1);
+      backend_->AddOrUpdateSongs({song});
+      const SongList saved = backend_->GetSongsByUrl(song.url());
+      ASSERT_EQ(1, saved.size());
+      songs << saved.first();
+      ids_ << saved.first().id();
+    }
+    playlist_.InsertCollectionItems(songs);
+    playlist_.InsertSongs({MakeEditableSong(u"Track outside the collection"_s)});
+    playlist_.filter()->SetFilterString(u"title:Track"_s);
+    ASSERT_EQ(4, playlist_.filter()->rowCount());
+
+    view_.SetItemDelegates();
+    ASSERT_NO_FATAL_FAILURE(ShowView(&playlist_, &view_));
+    view_.SetStructuralEditingEnabled(GetParam());
+    view_.setSelectionMode(QAbstractItemView::ExtendedSelection);
+    view_.header()->setSectionHidden(kRating, false);
+    view_.header()->moveSection(view_.header()->visualIndex(kRating), 0);
+    view_.header()->resizeSection(kRating, 100);
+    ASSERT_TRUE(Rating(0).data(Playlist::Role_CanSetRating).toBool());
+    ASSERT_FALSE(Rating(3).data(Playlist::Role_CanSetRating).toBool());
+  }
+
+  QModelIndex Rating(int row) const { return view_.model()->index(row, kRating); }
+
+  void Click(int row, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    const QPoint pos = view_.visualRect(Rating(row)).center();
+    ASSERT_EQ(Rating(row), view_.indexAt(pos));
+    QTest::mouseClick(view_.viewport(), Qt::LeftButton, modifiers, pos);
+    // Rating writes are queued on the backend, which lives on this thread.
+    QCoreApplication::sendPostedEvents(backend_.get(), QEvent::MetaCall);
+  }
+
+  QList<float> Ratings() const {
+    QList<float> ratings;
+    for (const int id : ids_) ratings << backend_->GetSongById(id).rating();
+    return ratings;
+  }
+
+  static constexpr int kRating = static_cast<int>(Playlist::Column::Rating);
+  QTemporaryDir directory_;
+  QList<int> ids_;
+  const std::shared_ptr<CollectionBackend> backend_ = std::make_shared<CollectionBackend>();
+  Playlist playlist_{nullptr, nullptr, nullptr, backend_, nullptr, 1};
+  PlaylistView view_;
+};
+
+TEST_P(PlaylistRatingTest, SelectionModifiersClearPreviewAndDoNotRateSongs) {
+  auto *delegate = qobject_cast<RatingItemDelegate*>(view_.itemDelegateForColumn(kRating));
+  ASSERT_NE(nullptr, delegate);
+  const auto hover = [this](Qt::KeyboardModifiers modifiers) {
+    const QPointF pos = view_.visualRect(Rating(1)).center();
+    QMouseEvent move(QEvent::MouseMove, pos, view_.viewport()->mapToGlobal(pos), Qt::NoButton, Qt::NoButton, modifiers);
+    QCoreApplication::sendEvent(view_.viewport(), &move);
+  };
+  const struct {
+    Qt::Key key;
+    Qt::KeyboardModifier modifier;
+  } cases[] = {
+    {Qt::Key_Control, Qt::ControlModifier},
+    {Qt::Key_Shift, Qt::ShiftModifier},
+#ifdef Q_OS_MACOS
+    // Qt maps Command to ControlModifier and physical Control to MetaModifier.
+    {Qt::Key_Meta, Qt::MetaModifier},
+#endif
+  };
+  const QList<float> before = Ratings();
+  QSignalSpy changes(backend_.get(), &CollectionBackend::SongsRatingChanged);
+  for (const auto &input : cases) {
+    SCOPED_TRACE(static_cast<int>(input.key));
+    view_.setCurrentIndex(Rating(0));
+    view_.selectAll();
+    hover(input.modifier);
+    EXPECT_FALSE(delegate->is_mouse_over());
+    hover(Qt::NoModifier);
+    ASSERT_EQ(Rating(1), delegate->mouse_over_index());
+    QKeyEvent press(QEvent::KeyPress, input.key, input.modifier);
+    QCoreApplication::sendEvent(&view_, &press);
+    EXPECT_FALSE(delegate->is_mouse_over());
+
+    // A different widget might have received the modifier key press.
+    hover(Qt::NoModifier);
+    ASSERT_TRUE(delegate->is_mouse_over());
+    Click(1, input.modifier);
+    EXPECT_FALSE(delegate->is_mouse_over());
+    EXPECT_TRUE(changes.isEmpty());
+    EXPECT_EQ(before, Ratings());
+    if (input.modifier == Qt::ControlModifier) {
+      EXPECT_FALSE(view_.selectionModel()->isSelected(Rating(1)));
+      EXPECT_TRUE(view_.selectionModel()->isSelected(Rating(0)));
+    }
+  }
+}
+
+TEST_P(PlaylistRatingTest, RatesOnlySelectedCollectionRowsThroughFilter) {
+  const QList<float> before = Ratings();
+  QSignalSpy changes(backend_.get(), &CollectionBackend::SongsRatingChanged);
+  view_.clearSelection();
+  for (const int row : {0, 2, 3}) {
+    view_.selectionModel()->select(Rating(row), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+  }
+  Click(2);
+  EXPECT_EQ(1, changes.count());
+  EXPECT_EQ(QList<float>({before[0], 0.5F, before[2], 0.5F}), Ratings());
+
+  // An unselected rating affects just that song.
+  view_.selectionModel()->select(Rating(0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+  Click(1);
+  EXPECT_EQ(2, changes.count());
+  EXPECT_EQ(QList<float>({before[0], 0.5F, 0.5F, 0.5F}), Ratings());
+  Click(3);
+  EXPECT_EQ(2, changes.count());
+}
+
+TEST_P(PlaylistRatingTest, NarrowColumnRatesTheVisibleStars) {
+  const QList<float> before = Ratings();
+  auto *header = qobject_cast<PlaylistHeader*>(view_.header());
+  ASSERT_NE(nullptr, header);
+  header->SetStretchEnabled(false);
+  constexpr int width = RatingPainter::kStarSize * RatingPainter::kStarCount / 2;
+  header->resizeSection(kRating, width);
+  view_.selectAll();
+  const QRect cell = view_.visualRect(Rating(1));
+  ASSERT_EQ(width, cell.width());
+  // Only the left part of the star strip fits. The middle of the first
+  // visible star must still give half a star to every selected track.
+  const QPoint pos(cell.left() + RatingPainter::kStarSize / 2, cell.center().y());
+  ASSERT_EQ(Rating(1), view_.indexAt(pos));
+  QTest::mouseClick(view_.viewport(), Qt::LeftButton, Qt::NoModifier, pos);
+  QCoreApplication::sendPostedEvents(backend_.get(), QEvent::MetaCall);
+  EXPECT_EQ(QList<float>({before[0], 0.1F, 0.1F, 0.1F}), Ratings());
+}
+
+INSTANTIATE_TEST_SUITE_P(AlbumAndPlaylist, PlaylistRatingTest, ::testing::Bool());
 
 TEST_F(PlaylistViewTest, AlbumPreviewRejectsDeleteButKeepsPlaybackAndMetadataEditing) {
 

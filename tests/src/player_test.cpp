@@ -24,7 +24,12 @@
 
 #include <gst/gst.h>
 
+#include <QAbstractItemView>
 #include <QCoreApplication>
+#include <QHeaderView>
+#include <QImage>
+#include <QItemSelectionModel>
+#include <QLineEdit>
 #include <QList>
 #include <QMetaObject>
 #include <QModelIndex>
@@ -32,10 +37,13 @@
 #include <QSignalSpy>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QThread>
 #include <QUndoStack>
 #include <QUrl>
 #include <QUuid>
+#include <QWindow>
+#include <QtEvents>
 #include <QDateTime>
 
 #include "includes/shared_ptr.h"
@@ -52,14 +60,17 @@
 #include "collection/collectionmanager.h"
 #include "constants/backendsettings.h"
 #include "constants/behavioursettings.h"
+#include "constants/playlistsettings.h"
 #include "covermanager/albumcoverloader.h"
 #include "covermanager/currentalbumcoverloader.h"
 #include "playlist/playlist.h"
 #include "playlist/playlistbackend.h"
 #include "playlist/playlistcontainer.h"
+#include "playlist/playlistfilter.h"
 #include "playlist/playlistitem.h"
 #include "playlist/playlistmanager.h"
 #include "playlist/playlistsequence.h"
+#include "playlist/playlistview.h"
 #include "queue/queue.h"
 #include "tagger/taggerclient.h"
 #include "mock_settingsprovider.h"
@@ -1204,6 +1215,310 @@ TEST_F(PlayerTest, SavesPlaybackStatusOnlyForLastPlayedSong) {
   player_->SavePlaybackStatus();
   EXPECT_EQ(EngineBase::State::Empty, saved_state());
   EXPECT_EQ(-1, saved_playlist());
+
+}
+
+class PlayerRatingHoverTest : public PlayerTest {
+ protected:
+  void SetUp() override {
+    PlayerTest::SetUp();
+    Settings s;
+    s.beginGroup(PlaylistSettings::kSettingsGroup);
+    s.setValue(PlaylistSettings::kShowBars, true);
+    s.setValue(PlaylistSettings::kGlowEffect, false);
+    s.endGroup();
+  }
+
+  void TearDown() override {
+    Settings().remove(QLatin1String(PlaylistSettings::kSettingsGroup));
+    PlayerTest::TearDown();
+  }
+
+  // Shows the rating column of a playlist with collection songs, the first one is the playing song.
+  void ShowRatings(PlaylistView &view, const int song_count) {
+    Playlist *playlist = playlist_manager_->active();
+    playlist->Clear();
+    PlaylistItemPtrList items;
+    for (int id = 1; id <= song_count; ++id) {
+      Song song(Song::Source::Collection);
+      song.Init(u"Title"_s, u"Artist"_s, u"Album"_s, 123);
+      song.set_id(id);
+      song.set_url(QUrl::fromLocalFile(temp_dir_.filePath(u"%1.flac"_s.arg(id))));
+      items << PlaylistItem::NewFromSong(song);
+    }
+    playlist->InsertItems(items);
+    playlist->set_current_row(0);
+
+#ifdef HAVE_MOODBAR
+    view.Init(player_, playlist_manager_, collection_backend_, nullptr, current_albumcover_loader_);
+#else
+    view.Init(player_, playlist_manager_, collection_backend_, current_albumcover_loader_);
+#endif
+    view.setSelectionMode(QAbstractItemView::ExtendedSelection);
+    view.setSelectionBehavior(QAbstractItemView::SelectRows);
+    view.setModel(playlist->filter());
+    view.SetPlaylist(playlist);
+    view.ReloadSettings();
+    view.setHeaderHidden(true);
+    for (int column = 0; column < view.header()->count(); ++column) {
+      view.header()->setSectionHidden(column, column != kRatingColumn);
+    }
+    view.resize(300, 300);
+    view.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&view));
+    ASSERT_TRUE(view.model()->index(1, kRatingColumn).data(Playlist::Role_CanSetRating).toBool());
+  }
+
+  static void MoveMouse(const PlaylistView &view, const QPoint position) {
+    QMouseEvent event(QEvent::MouseMove, position, view.viewport()->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &event);
+  }
+
+  static QImage RatingImage(const PlaylistView &view, const int row) {
+    return view.viewport()->grab(view.visualRect(view.model()->index(row, kRatingColumn))).toImage();
+  }
+
+  static constexpr int kRatingColumn = static_cast<int>(Playlist::Column::Rating);
+};
+
+// Regression test: hovering the rating of a selected song shows the new rating on all selected songs, but not on the playing song, and the playing song could keep showing it afterwards.
+TEST_F(PlayerRatingHoverTest, HoveredRatingIsShownOnSelectedPlayingSong) {
+
+  PlaylistView view;
+  ShowRatings(view, 2);
+  if (HasFatalFailure()) return;
+  view.selectAll();
+  ASSERT_TRUE(view.selectionModel()->isSelected(view.model()->index(0, kRatingColumn)));
+  ASSERT_TRUE(view.selectionModel()->isSelected(view.model()->index(1, kRatingColumn)));
+
+  // Painting the whole view caches the playing row.
+  view.viewport()->grab();
+  const QImage not_hovered = RatingImage(view, 0);
+  MoveMouse(view, view.visualRect(view.model()->index(1, kRatingColumn)).center());
+  view.viewport()->grab();
+  EXPECT_NE(not_hovered, RatingImage(view, 0));
+
+  // The mouse is moved below the songs.
+  MoveMouse(view, QPoint(10, 290));
+  view.viewport()->grab();
+  EXPECT_EQ(not_hovered, RatingImage(view, 0));
+
+}
+
+TEST_F(PlayerRatingHoverTest, PlayingRowFollowsSelectionWithStationaryPointer) {
+
+  PlaylistView view;
+  ASSERT_NO_FATAL_FAILURE(ShowRatings(view, 3));
+  view.selectAll();
+  const QModelIndex hovered = view.model()->index(1, kRatingColumn);
+  const QImage saved = RatingImage(view, 0);
+  MoveMouse(view, view.visualRect(hovered).center());
+  view.viewport()->grab();
+  const QImage preview = RatingImage(view, 0);
+  ASSERT_NE(saved, preview);
+
+  // Keep the playing row selected and change only the hovered row.
+  view.selectionModel()->select(hovered, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+  EXPECT_EQ(saved, RatingImage(view, 0));
+  view.selectionModel()->select(hovered, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+  EXPECT_EQ(preview, RatingImage(view, 0));
+
+}
+
+TEST_F(PlayerRatingHoverTest, SelectionModifierWithFilterFocusClearsPreview) {
+
+  QWidget window;
+  QLineEdit filter(&window);
+  PlaylistView view(&window);
+  window.resize(320, 360);
+  view.hide();
+  view.move(0, 45);
+  window.show();
+  ASSERT_NO_FATAL_FAILURE(ShowRatings(view, 2));
+  filter.setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([&filter]() { return filter.hasFocus(); }));
+  view.selectAll();
+
+  const QImage saved = RatingImage(view, 0);
+  MoveMouse(view, view.visualRect(view.model()->index(1, kRatingColumn)).center());
+  ASSERT_NE(saved, RatingImage(view, 0));
+  QTest::keyPress(&filter, Qt::Key_Shift);
+  EXPECT_EQ(saved, RatingImage(view, 0));
+  QTest::keyRelease(&filter, Qt::Key_Shift);
+  EXPECT_TRUE(filter.hasFocus());
+
+}
+
+// Counts how many times the list of all selected cells is made.
+class CountingPlaylistView : public PlaylistView {
+ public:
+  QModelIndexList selectedIndexes() const override {
+    ++selected_indexes_count;
+    return PlaylistView::selectedIndexes();
+  }
+
+  mutable int selected_indexes_count = 0;
+};
+
+// Collects the region which is painted.
+class PaintRegionFilter : public QObject {
+ public:
+  bool eventFilter(QObject *object, QEvent *event) override {
+    if (event->type() == QEvent::Paint) region += static_cast<QPaintEvent*>(event)->region();
+    return QObject::eventFilter(object, event);
+  }
+
+  QRegion region;
+};
+
+// Regression test: a list of all selected cells was made twice for every mouse move over a rating, and searched for every painted rating, which was slow with many selected songs.
+TEST_F(PlayerRatingHoverTest, HoveringRatingOnlyUsesVisibleRows) {
+
+  CountingPlaylistView view;
+  ShowRatings(view, 200);
+  if (HasFatalFailure()) return;
+
+  // The rows 102 to 199 are selected, and the playlist is scrolled so the first visible row is row 100.
+  view.selectionModel()->select(QItemSelection(view.model()->index(102, 0), view.model()->index(199, view.model()->columnCount() - 1)), QItemSelectionModel::ClearAndSelect);
+  view.scrollTo(view.model()->index(100, kRatingColumn), QAbstractItemView::PositionAtTop);
+  const auto rating_rect = [&view](const int row) { return view.visualRect(view.model()->index(row, kRatingColumn)); };
+  ASSERT_EQ(100, view.indexAt(QPoint(0, 0)).row());
+  ASSERT_TRUE(view.viewport()->rect().contains(rating_rect(105)));
+  QCoreApplication::processEvents();
+  const QImage unselected = RatingImage(view, 101);
+  const QImage selected = RatingImage(view, 105);
+
+  PaintRegionFilter filter;
+  view.viewport()->installEventFilter(&filter);
+  const auto move_mouse = [&view, &filter](const QPoint position) {
+    filter.region = QRegion();
+    MoveMouse(view, position);
+    QCoreApplication::processEvents();
+  };
+  const auto is_painted = [&filter, &rating_rect](const int row) { return filter.region.contains(rating_rect(row).center()); };
+  view.selected_indexes_count = 0;
+
+  // A selected row, the last visible row can be partly visible.
+  const int last_row = view.indexAt(QPoint(0, view.viewport()->height() - 1)).row();
+  ASSERT_GT(last_row, 105);
+  move_mouse(rating_rect(103).center());
+  EXPECT_TRUE(is_painted(103));
+  EXPECT_TRUE(is_painted(105));
+  EXPECT_TRUE(filter.region.intersects(rating_rect(last_row)));
+  EXPECT_FALSE(is_painted(101));
+  EXPECT_NE(selected, RatingImage(view, 105));
+  EXPECT_EQ(unselected, RatingImage(view, 101));
+
+  // A row which isn't selected, the selected rows are painted without the hovered rating.
+  move_mouse(rating_rect(100).center());
+  EXPECT_TRUE(is_painted(100));
+  EXPECT_TRUE(is_painted(105));
+  EXPECT_EQ(selected, RatingImage(view, 105));
+  EXPECT_EQ(unselected, RatingImage(view, 101));
+  EXPECT_NE(unselected, RatingImage(view, 100));
+
+  // The mouse leaves the ratings.
+  move_mouse(rating_rect(103).center());
+  filter.region = QRegion();
+  QEvent leave_event(QEvent::Leave);
+  QCoreApplication::sendEvent(&view, &leave_event);
+  QCoreApplication::processEvents();
+  EXPECT_TRUE(is_painted(105));
+  EXPECT_EQ(selected, RatingImage(view, 105));
+
+  EXPECT_EQ(0, view.selected_indexes_count);
+
+}
+
+// Counts the skips instead of changing the song.
+class SkipCountingPlayer : public Player {
+ public:
+  using Player::Player;
+  void Next() override { ++next_count; }
+  void Previous() override { ++previous_count; }
+
+  int next_count = 0;
+  int previous_count = 0;
+};
+
+// Counts the drags instead of starting them.
+class DragCountingPlaylistView : public PlaylistView {
+ public:
+  void startDrag(const Qt::DropActions drop_actions) override {
+    Q_UNUSED(drop_actions)
+    ++drag_count;
+  }
+
+  int drag_count = 0;
+};
+
+// Regression test: the back and forward mouse buttons were also handled as clicks on the song under the mouse, so it was selected, and pressing a button twice quickly was a double click, which plays the song.
+TEST_F(PlayerRatingHoverTest, BackAndForwardButtonsOnlySkipSongs) {
+
+  const SharedPtr<SkipCountingPlayer> player = make_shared<SkipCountingPlayer>(task_manager_, url_handlers_, playlist_manager_);
+  player_ = player;
+  DragCountingPlaylistView view;
+  ShowRatings(view, 4);
+  if (HasFatalFailure()) return;
+  view.setDragEnabled(true);
+  // Clicking the rating would rate the song.
+  constexpr int kTitleColumn = static_cast<int>(Playlist::Column::Title);
+  view.header()->setSectionHidden(kTitleColumn, false);
+  view.header()->setSectionHidden(kRatingColumn, true);
+
+  // The events are sent to the window, so double clicks are made from the presses like for a real mouse.
+  const auto position = [&view](const int row) { return view.viewport()->mapTo(&view, view.visualRect(view.model()->index(row, kTitleColumn)).center()); };
+  const auto selected_rows = [&view]() {
+    QList<int> rows;
+    const QModelIndexList indexes = view.selectionModel()->selectedRows(kTitleColumn);
+    for (const QModelIndex &idx : indexes) rows << idx.row();
+    return rows;
+  };
+  QWindow *window = view.windowHandle();
+  QSignalSpy double_clicked_spy(&view, &PlaylistView::doubleClicked);
+
+  QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, position(0));
+  ASSERT_EQ(QList<int>() << 0, selected_rows());
+
+  QTest::mouseClick(window, Qt::ForwardButton, Qt::NoModifier, position(2));
+  EXPECT_EQ(1, player->next_count);
+  EXPECT_EQ(QList<int>() << 0, selected_rows());
+  QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier, position(2));
+  EXPECT_EQ(1, player->previous_count);
+  EXPECT_EQ(QList<int>() << 0, selected_rows());
+
+  // Pressing the button twice quickly skips twice.
+  QTest::mouseDClick(window, Qt::ForwardButton, Qt::NoModifier, position(2));
+  EXPECT_EQ(3, player->next_count);
+  QTest::mouseDClick(window, Qt::BackButton, Qt::NoModifier, position(2));
+  EXPECT_EQ(3, player->previous_count);
+  EXPECT_EQ(0, double_clicked_spy.count());
+  EXPECT_EQ(QList<int>() << 0, selected_rows());
+
+  // Moving the mouse with the button pressed doesn't drag the selected song.
+  QTest::mousePress(window, Qt::ForwardButton, Qt::NoModifier, position(1));
+  QTest::mouseMove(window, position(3));
+  QTest::mouseMove(window, position(2));
+  QTest::mouseRelease(window, Qt::ForwardButton, Qt::NoModifier, position(2));
+  EXPECT_EQ(4, player->next_count);
+  EXPECT_EQ(0, view.drag_count);
+  EXPECT_EQ(QList<int>() << 0, selected_rows());
+
+  // The empty area and read-only smart playlist preview do not control playback.
+  QTest::mouseClick(window, Qt::BackButton, Qt::NoModifier, view.viewport()->mapTo(&view, QPoint(8, view.viewport()->height() - 2)));
+  EXPECT_EQ(3, player->previous_count);
+  const auto triggers = view.editTriggers();
+  view.setEditTriggers(QAbstractItemView::NoEditTriggers);
+  QTest::mouseClick(window, Qt::ForwardButton, Qt::NoModifier, position(3));
+  EXPECT_EQ(4, player->next_count);
+  view.setEditTriggers(triggers);
+
+  // The left button still works.
+  QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, position(1));
+  EXPECT_EQ(1, double_clicked_spy.count());
+  EXPECT_EQ(QList<int>() << 1, selected_rows());
+  EXPECT_EQ(4, player->next_count);
+  EXPECT_EQ(3, player->previous_count);
 
 }
 

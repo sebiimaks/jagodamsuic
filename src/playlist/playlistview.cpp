@@ -36,6 +36,7 @@
 #include <QMimeData>
 #include <QMetaType>
 #include <QList>
+#include <QSet>
 #include <QSize>
 #include <QTimeLine>
 #include <QTimer>
@@ -89,6 +90,19 @@ constexpr int kAutoscrollGraceTimeout = 30;  // seconds
 constexpr int kDropIndicatorWidth = 2;
 constexpr int kDropIndicatorGradientWidth = 5;
 constexpr int kHeaderStateVersion = 2;
+#ifdef Q_OS_MACOS
+// Qt maps Command to ControlModifier and the physical Control key to MetaModifier.
+constexpr auto kSelectionModifiers = Qt::ControlModifier | Qt::ShiftModifier | Qt::MetaModifier;
+#else
+constexpr auto kSelectionModifiers = Qt::ControlModifier | Qt::ShiftModifier;
+#endif
+
+bool IsSelectionModifier(const int key) {
+#ifdef Q_OS_MACOS
+  if (key == Qt::Key_Meta) return true;
+#endif
+  return key == Qt::Key_Control || key == Qt::Key_Shift;
+}
 }  // namespace
 
 PlaylistView::PlaylistView(QWidget *parent)
@@ -255,7 +269,9 @@ void PlaylistView::SetItemDelegates() {
   setItemDelegateForColumn(static_cast<int>(Playlist::Column::Source), new SongSourceDelegate(this));
 
 #ifdef HAVE_MOODBAR
-  setItemDelegateForColumn(static_cast<int>(Playlist::Column::Moodbar), new MoodbarItemDelegate(moodbar_loader_, this, this));
+  if (moodbar_loader_) {
+    setItemDelegateForColumn(static_cast<int>(Playlist::Column::Moodbar), new MoodbarItemDelegate(moodbar_loader_, this, this));
+  }
 #endif
 
   rating_delegate_ = new RatingItemDelegate(this);
@@ -373,6 +389,7 @@ void PlaylistView::LoadHeaderState() {
       column_alignment_.clear();
     }
   }
+  rating_locked_ = s.value(PlaylistSettings::kRatingLocked, PlaylistSettings::kDefaultRatingLocked).toBool();
   s.endGroup();
 
   if (column_alignment_.isEmpty()) {
@@ -725,6 +742,7 @@ void PlaylistView::StartGlowing() {
 }
 
 void PlaylistView::hideEvent(QHideEvent *e) {
+  RatingHoverOut();
   glow_timer_.stop();
   QTreeView::hideEvent(e);
 }
@@ -742,6 +760,8 @@ void PlaylistView::showEvent(QShowEvent *e) {
 }
 
 void PlaylistView::keyPressEvent(QKeyEvent *event) {
+
+  if (IsSelectionModifier(event->key())) RatingHoverOut();
 
   if (!model() || state() == QAbstractItemView::EditingState) {
     QTreeView::keyPressEvent(event);
@@ -960,77 +980,101 @@ void PlaylistView::closeEditor(QWidget *editor, const QAbstractItemDelegate::End
 
 }
 
+bool PlaylistView::CanRate(const QModelIndex &idx, const Qt::KeyboardModifiers modifiers) const {
+
+  return editTriggers() != QAbstractItemView::NoEditTriggers && !rating_locked_ && !(modifiers & kSelectionModifiers) &&
+         playlist_ && idx.isValid() && idx.data(Playlist::Role_CanSetRating).toBool();
+
+}
+
 void PlaylistView::mouseMoveEvent(QMouseEvent *event) {
 
-  // Check whether rating section is locked by user or not
-  if (!rating_locked_) {
-    QModelIndex idx = indexAt(event->pos());
-    if (idx.isValid() && idx.data(Playlist::Role_CanSetRating).toBool()) {
-      RatingHoverIn(idx, event->pos());
-    }
-    else if (rating_delegate_->is_mouse_over()) {
-      RatingHoverOut();
-    }
+  // Passing a move with a side button held to the tree can start a drag.
+  if (IsSkipGesture(event->buttons())) return;
+
+  const QModelIndex idx = indexAt(event->pos());
+  if (rating_delegate_ && CanRate(idx, event->modifiers())) {
+    RatingHoverIn(idx, event->pos());
+  }
+  else {
+    RatingHoverOut();
   }
 
-  if (!drag_over_) {
-    QTreeView::mouseMoveEvent(event);
-  }
+  if (!drag_over_) QTreeView::mouseMoveEvent(event);
 
 }
 
 void PlaylistView::leaveEvent(QEvent *e) {
 
-  if (rating_delegate_->is_mouse_over() && !rating_locked_) {
-    RatingHoverOut();
+  RatingHoverOut();
+  QTreeView::leaveEvent(e);
+
+}
+
+bool PlaylistView::IsSkipGesture(const Qt::MouseButtons buttons) const {
+
+  // The read-only smart playlist preview does not control playback.
+  return buttons != Qt::NoButton && !(buttons & ~(Qt::BackButton | Qt::ForwardButton)) && editTriggers() != QAbstractItemView::NoEditTriggers;
+
+}
+
+void PlaylistView::SkipSong(const QMouseEvent *event) {
+
+  RatingHoverOut();
+  if (!player_ || !indexAt(event->pos()).isValid()) return;
+
+  if (event->button() == Qt::BackButton) player_->Previous();
+  else player_->Next();
+
+}
+
+void PlaylistView::RateSelection(const QModelIndex &idx, const float rating) {
+
+  if (!selectionModel()->isSelected(idx)) {
+    playlist_->RateSong(playlist_->filter()->mapToSource(idx), rating);
+    return;
   }
 
-  QTreeView::leaveEvent(e);
+  // Visit only the selected rating cells. A playlist can have many more
+  // columns than are visible, and the filter can hide intervening songs.
+  QSet<int> rows;
+  QModelIndexList source_indexes;
+  const QItemSelection selection = selectionModel()->selection();
+  for (const QItemSelectionRange &range : selection) {
+    if (idx.column() < range.left() || idx.column() > range.right()) continue;
+    for (int row = range.top(); row <= range.bottom(); ++row) {
+      if (rows.contains(row)) continue;
+      rows.insert(row);
+      const QModelIndex rating_index = model()->index(row, idx.column());
+      if (rating_index.data(Playlist::Role_CanSetRating).toBool()) {
+        source_indexes << playlist_->filter()->mapToSource(rating_index);
+      }
+    }
+  }
+  if (!source_indexes.isEmpty()) playlist_->RateSongs(source_indexes, rating);
 
 }
 
 void PlaylistView::mousePressEvent(QMouseEvent *event) {
 
-  if (editTriggers() & QAbstractItemView::NoEditTriggers) {
+  if (IsSkipGesture(event->button())) {
+    SkipSong(event);
+    return;
+  }
+
+  // Another widget may have received the modifier key while the mouse
+  // was already over the stars. Clear the preview before selection changes.
+  if (event->modifiers() & kSelectionModifiers) RatingHoverOut();
+
+  if (editTriggers() == QAbstractItemView::NoEditTriggers) {
     QTreeView::mousePressEvent(event);
     return;
   }
 
-  QModelIndex idx = indexAt(event->pos());
-  if (idx.isValid()) {
-    switch (event->button()) {
-      case Qt::XButton1:
-        player_->Previous();
-        break;
-      case Qt::XButton2:
-        player_->Next();
-        break;
-      case Qt::LeftButton:{
-        if (idx.data(Playlist::Role_CanSetRating).toBool() && !rating_locked_) {
-          // Calculate which star was clicked
-          float new_rating = RatingPainter::RatingForPos(event->pos(), visualRect(idx));
-          if (selectedIndexes().contains(idx)) {
-            // Update all the selected item ratings
-            QModelIndexList src_index_list;
-            const QModelIndexList indexes = selectedIndexes();
-            for (const QModelIndex &i : indexes) {
-              if (i.data(Playlist::Role_CanSetRating).toBool()) {
-                src_index_list << playlist_->filter()->mapToSource(i);
-              }
-            }
-            if (!src_index_list.isEmpty()) {
-              playlist_->RateSongs(src_index_list, new_rating);
-            }
-          }
-          else {
-            // Update only this item rating
-            playlist_->RateSong(playlist_->filter()->mapToSource(idx), new_rating);
-          }
-        }
-        break;
-      }
-      default:
-        break;
+  if (event->button() == Qt::LeftButton) {
+    const QModelIndex idx = indexAt(event->pos());
+    if (CanRate(idx, event->modifiers())) {
+      RateSelection(idx, RatingPainter::RatingForPos(event->pos(), visualRect(idx)));
     }
   }
 
@@ -1038,6 +1082,24 @@ void PlaylistView::mousePressEvent(QMouseEvent *event) {
   inhibit_autoscroll_timer_->start();
 
   QTreeView::mousePressEvent(event);
+
+}
+
+void PlaylistView::mouseReleaseEvent(QMouseEvent *event) {
+
+  if (!IsSkipGesture(event->button())) QTreeView::mouseReleaseEvent(event);
+
+}
+
+void PlaylistView::mouseDoubleClickEvent(QMouseEvent *event) {
+
+  // Qt delivers the second press as a double-click. A side button should
+  // skip again without activating the row under the pointer.
+  if (IsSkipGesture(event->button())) {
+    SkipSong(event);
+    return;
+  }
+  QTreeView::mouseDoubleClickEvent(event);
 
 }
 
@@ -1491,10 +1553,30 @@ void PlaylistView::changeEvent(QEvent *event) {
 
 bool PlaylistView::eventFilter(QObject *object, QEvent *event) {
 
+  if (object == rating_focus_widget_) {
+    if (event->type() == QEvent::FocusOut ||
+        (event->type() == QEvent::KeyPress && IsSelectionModifier(static_cast<QKeyEvent*>(event)->key()))) {
+      RatingHoverOut();
+    }
+    return false;
+  }
+
   if (event->type() == QEvent::Enter && (object == horizontalScrollBar() || object == verticalScrollBar())) {
     return false;  // clazy:exclude=base-class-event
   }
   return QAbstractItemView::eventFilter(object, event);
+
+}
+
+void PlaylistView::selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) {
+
+  QTreeView::selectionChanged(selected, deselected);
+  if (!rating_delegate_ || !rating_delegate_->is_mouse_over()) return;
+
+  // Selecting or deselecting the hovered song changes the preview on rows
+  // whose own selection did not change, including the cached playing row.
+  InvalidateCachedCurrentPixmap();
+  UpdateVisibleSelectedRatings();
 
 }
 
@@ -1778,6 +1860,13 @@ void PlaylistView::DynamicModeChanged(const bool dynamic) {
 
 }
 
+void PlaylistView::focusOutEvent(QFocusEvent *event) {
+
+  RatingHoverOut();
+  QTreeView::focusOutEvent(event);
+
+}
+
 void PlaylistView::RepositionDynamicControls() {
 
   dynamic_controls_->resize(dynamic_controls_->sizeHint());
@@ -1790,54 +1879,69 @@ void PlaylistView::SetRatingLockStatus(const bool state) {
   if (!header_state_loaded_) return;
 
   rating_locked_ = state;
+  if (state) RatingHoverOut();
+
+}
+
+void PlaylistView::UpdateVisibleSelectedRatings() {
+
+  // Mouse moves should only repaint visible ratings, even with a large selection.
+  const int rating_column = static_cast<int>(Playlist::Column::Rating);
+  if (isColumnHidden(rating_column) || !selectionModel()->hasSelection()) return;
+  const QModelIndex first_index = indexAt(QPoint(std::max(0, columnViewportPosition(rating_column)), 0));
+  if (first_index.column() != rating_column) return;
+
+  const int row_count = model()->rowCount();
+  for (int row = first_index.row(); row < row_count; ++row) {
+    const QModelIndex idx = model()->index(row, rating_column);
+    if (visualRect(idx).top() > viewport()->rect().bottom()) break;
+    if (selectionModel()->isSelected(idx)) update(idx);
+  }
 
 }
 
 void PlaylistView::RatingHoverIn(const QModelIndex &idx, const QPoint pos) {
 
-  if (editTriggers() & QAbstractItemView::NoEditTriggers) {
-    return;
-  }
-
   const QModelIndex old_index = rating_delegate_->mouse_over_index();
-  rating_delegate_->set_mouse_over(idx, selectedIndexes(), pos);
+  if (!old_index.isValid()) {
+    // While hovering, the filter field or another widget can still receive
+    // selection modifiers. Observe those keys without taking keyboard focus.
+    QWidget *focus = QApplication::focusWidget();
+    if (focus && focus != this && focus->window() == window() && !isAncestorOf(focus)) {
+      rating_focus_widget_ = focus;
+      focus->installEventFilter(this);
+    }
+  }
+  rating_delegate_->set_mouse_over(idx, pos);
   setCursor(Qt::PointingHandCursor);
 
   update(idx);
   update(old_index);
-  const QModelIndexList indexes = selectedIndexes();
-  for (const QModelIndex &i : indexes) {
-    if (i.column() == static_cast<int>(Playlist::Column::Rating)) update(i);
-  }
+  UpdateVisibleSelectedRatings();
 
-  if (idx.data(Playlist::Role_IsCurrent).toBool() || old_index.data(Playlist::Role_IsCurrent).toBool()) {
-    InvalidateCachedCurrentPixmap();
-  }
+  // The hovered rating is also shown on the other selected rows, which can include the playing row.
+  InvalidateCachedCurrentPixmap();
 
 }
 
 void PlaylistView::RatingHoverOut() {
 
-  // This is also called when rows change, so only when hovering the rating, the rating delegate is created by Init().
-  if (!rating_delegate_ || editTriggers() & QAbstractItemView::NoEditTriggers || !rating_delegate_->is_mouse_over()) {
-    return;
+  if (rating_focus_widget_) {
+    rating_focus_widget_->removeEventFilter(this);
+    rating_focus_widget_.clear();
   }
+
+  // Row changes can arrive before Init() creates the delegate.
+  if (!rating_delegate_ || !rating_delegate_->is_mouse_over()) return;
 
   const QModelIndex old_index = rating_delegate_->mouse_over_index();
   rating_delegate_->set_mouse_out();
   setCursor(QCursor());
 
   update(old_index);
-  const QModelIndexList indexes = selectedIndexes();
-  for (const QModelIndex &i : indexes) {
-    if (i.column() == static_cast<int>(Playlist::Column::Rating)) {
-      update(i);
-    }
-  }
+  UpdateVisibleSelectedRatings();
 
-  if (old_index.data(Playlist::Role_IsCurrent).toBool()) {
-    InvalidateCachedCurrentPixmap();
-  }
+  InvalidateCachedCurrentPixmap();
 
 }
 
