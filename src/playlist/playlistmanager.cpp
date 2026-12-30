@@ -168,7 +168,7 @@ void PlaylistManager::SavePendingPlaylistsAsync() {
 
   // Retry a failed read once at shutdown, never on every pass over the playlists.
   for (const Data &data : std::as_const(playlists_)) {
-    data.p->CancelRescanItems();
+    data.p->CancelRescansForExit();
     if (!data.album) data.p->RetryFailedRestore();
   }
   for (const ClosedPlaylist &closed : std::as_const(closed_playlists_)) {
@@ -328,6 +328,9 @@ Playlist *PlaylistManager::AddPlaylist(const int id, const QString &name, const 
 }
 
 void PlaylistManager::RegisterPlaylist(Playlist *playlist, const int id, const QString &name, const bool favorite, const bool album) {
+
+  // A tab can be opened or a closed favorite reused while waiting for saves.
+  if (saving_pending_playlists_) playlist->CancelRescansForExit();
 
   QObject::connect(playlist, &Playlist::CurrentSongChanged, this, &PlaylistManager::CurrentSongChanged);
   QObject::connect(playlist, &Playlist::CurrentSongMetadataChanged, this, &PlaylistManager::CurrentSongMetadataChanged);

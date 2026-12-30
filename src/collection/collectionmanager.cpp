@@ -137,8 +137,14 @@ void CollectionManager::Init() {
 
   watcher_thread_->start(QThread::IdlePriority);
 
+  // A worker can start and finish before the main thread handles either
+  // notification. Interrupt the scanner before that worker starts moving files.
+  QObject::connect(&*task_manager_, &TaskManager::PauseCollectionWatchers, watcher_, [tasks = task_manager_.get(), watcher = watcher_]() {
+    if (tasks->BlocksCollectionScans()) watcher->SetRescanPausedAsync(true);
+  }, Qt::DirectConnection);
   QObject::connect(&*task_manager_, &TaskManager::PauseCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
   QObject::connect(&*task_manager_, &TaskManager::ResumeCollectionWatchers, this, &CollectionManager::UpdateWatcherPaused);
+  QObject::connect(&*backend_, &CollectionBackend::ResumeCollectionScans, watcher_, &CollectionWatcher::ResumeRescan, Qt::QueuedConnection);
 
   QObject::connect(&*backend_, &CollectionBackend::Error, this, &CollectionManager::Error);
   QObject::connect(&*backend_, &CollectionBackend::DirectoryAdded, watcher_, &CollectionWatcher::AddDirectory);
@@ -291,7 +297,8 @@ void CollectionManager::ManualScanStarted(const quint64 request_id) {
   if (!pending_scans_.contains(request_id)) return;
 
   // The request isn't waiting anymore, the scan shows its progress, so the message only says how many requests are waiting after it.
-  const qsizetype waiting = pending_scans_.count() - 1;
+  running_scans_.insert(request_id);
+  const qsizetype waiting = pending_scans_.count() - running_scans_.count();
   Q_EMIT ScanStatusChanged(waiting > 0 ? tr("%n more collection scan request(s) queued.", nullptr, static_cast<int>(waiting)) : QString(), 0);
 
 }
@@ -299,6 +306,7 @@ void CollectionManager::ManualScanStarted(const quint64 request_id) {
 void CollectionManager::ManualScanFinished(const quint64 request_id, const QString &message) {
 
   if (!pending_scans_.remove(request_id)) return;
+  running_scans_.remove(request_id);
   QString status = message;
   if (!pending_scans_.isEmpty()) {
     status += QLatin1Char(' ') + tr("%n scan request(s) still pending.", nullptr, static_cast<int>(pending_scans_.count()));
@@ -360,8 +368,17 @@ void CollectionManager::SelectCollectionOfDirectory(const int directory_id) {
 
 void CollectionManager::UpdateWatcherPaused() {
 
-  // The pause and resume signals from the task manager can be received in another order than they were emitted from different threads, so the current state is used, not the signal, otherwise the collection watcher could be resumed while another delete or organize is still running.
-  watcher_->SetRescanPausedAsync(task_manager_->BlocksCollectionScans());
+  if (exiting_) return;
+  // Signals from different workers may arrive out of order. Snapshot the
+  // pause before checking tasks so a new operation always invalidates this
+  // resume, even if it finishes before the database processes the request.
+  const quint64 pause_id = watcher_->rescan_pause_id();
+  if (task_manager_->BlocksCollectionScans()) return;
+
+  // Resume after the organizer's path changes on the database thread.
+  QMetaObject::invokeMethod(&*backend_, [backend = backend_.get(), pause_id]() {
+    Q_EMIT backend->ResumeCollectionScans(pause_id);
+  }, Qt::QueuedConnection);
 
 }
 

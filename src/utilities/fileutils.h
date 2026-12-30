@@ -21,7 +21,11 @@
 #ifndef FILEUTILS_H
 #define FILEUTILS_H
 
+#include <functional>
+
 #include <QtGlobal>
+#include <QHash>
+#include <QSet>
 #include <QByteArray>
 #include <QString>
 #include <QFileDevice>
@@ -30,6 +34,10 @@ class QIODevice;
 class QFile;
 
 namespace Utilities {
+
+// Confirm a missing path by listing the nearest accessible parent within root.
+// An inaccessible or missing root is never evidence of a deleted file.
+bool ConfirmedMissing(const QString &path, const QString &root, QHash<QString, QSet<QString>> *entries = nullptr, const std::function<bool()> &cancelled = {});
 
 QByteArray ReadDataFromFile(const QString &filename);
 bool Copy(QIODevice *source, QIODevice *destination);

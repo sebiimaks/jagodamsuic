@@ -20,6 +20,7 @@
 #include "gtest_include.h"
 
 #include <functional>
+#include <thread>
 
 #include <QCoreApplication>
 #include <QByteArray>
@@ -223,6 +224,69 @@ TEST_F(CollectionManagerTest, ManualScansAcknowledgeQueuedAndEmptyCollectionResu
   ASSERT_EQ(1, status.count());
   EXPECT_GT(status.first().at(1).toInt(), 0);
   EXPECT_TRUE(status.first().first().toString().contains(u"selected"_s));
+
+}
+
+TEST_F(CollectionManagerTest, DeferredFullScanAcknowledgesBothRequestsAfterPendingDatabaseWork) {
+
+  const int task = task_manager_->StartTask(u"Moving files"_s);
+  task_manager_->SetTaskBlocksCollectionScans(task);
+  ASSERT_TRUE(WatcherRescanPaused());
+  QSignalSpy status(collection_manager_, &CollectionManager::ScanStatusChanged);
+  collection_manager_->IncrementalScan();
+  collection_manager_->FullScan();
+  ASSERT_TRUE(WatcherRescanPaused());  // Wait for both queued requests.
+  ASSERT_EQ(2, status.count());
+
+  // Simulate the last file move waiting in the backend's event queue.
+  bool stored = false;
+  QMetaObject::invokeMethod(&*collection_manager_->backend(), [&stored]() { stored = true; }, Qt::QueuedConnection);
+  task_manager_->SetTaskFinished(task);
+  EXPECT_TRUE(WatcherRescanPaused());
+  ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 6; }, 5000));
+  EXPECT_TRUE(stored);
+  EXPECT_TRUE(status.at(3).first().toString().isEmpty());
+  EXPECT_GT(status.last().at(1).toInt(), 0);
+  EXPECT_FALSE(WatcherRescanPaused());
+
+}
+
+TEST_F(CollectionManagerTest, EarlierResumeWaitsForTheLastOperationsDatabaseChanges) {
+
+  CollectionBackend *backend = collection_manager_->backend().get();
+  ASSERT_EQ(QThread::currentThread(), backend->thread());
+  for (const bool from_worker : {false, true}) {
+    SCOPED_TRACE(from_worker);
+    const int first = task_manager_->StartTask(u"First move"_s);
+    task_manager_->SetTaskBlocksCollectionScans(first);
+    QSignalSpy status(collection_manager_, &CollectionManager::ScanStatusChanged);
+    collection_manager_->FullScan();
+    ASSERT_TRUE(WatcherRescanPaused());
+    task_manager_->SetTaskFinished(first);
+
+    // Complete a second operation before the database processes the first
+    // resume. A worker may finish before the main thread sees its signals.
+    bool stored = false;
+    const auto move = [this, backend, &stored]() {
+      const int second = task_manager_->StartTask(u"Second move"_s);
+      task_manager_->SetTaskBlocksCollectionScans(second);
+      QMetaObject::invokeMethod(backend, [this, &stored]() {
+        // The first resume has reached the watcher, but this path change
+        // still needs to be applied before the deferred scan can start.
+        EXPECT_TRUE(WatcherRescanPaused());
+        stored = true;
+      }, Qt::QueuedConnection);
+      task_manager_->SetTaskFinished(second);
+    };
+    if (from_worker) std::thread(move).join();
+    else move();
+
+    QCoreApplication::sendPostedEvents(backend, QEvent::MetaCall);
+    ASSERT_TRUE(stored);
+    ASSERT_TRUE(QTest::qWaitFor([&status]() { return status.count() == 3; }, 5000));
+    EXPECT_GT(status.last().at(1).toInt(), 0);
+    EXPECT_FALSE(WatcherRescanPaused());
+  }
 
 }
 
@@ -828,7 +892,7 @@ TEST_F(CollectionManagerTest, WatcherPausedWhileBlockingTaskRuns) {
   EXPECT_TRUE(WatcherRescanPaused());
 
   task_manager_->SetTaskFinished(organize_task_id);
-  EXPECT_FALSE(WatcherRescanPaused());
+  ASSERT_TRUE(QTest::qWaitFor([this]() { return !WatcherRescanPaused(); }, 5000));
 
   // A pause signal received after the task finished doesn't pause the collection watcher again.
   Q_EMIT task_manager_->PauseCollectionWatchers();

@@ -49,8 +49,10 @@
 #include <QSqlError>
 
 #include "includes/shared_ptr.h"
+#include "constants/collectionsettings.h"
 #include "core/logging.h"
 #include "core/database.h"
+#include "core/settings.h"
 #include "core/scopedtransaction.h"
 #include "core/song.h"
 
@@ -110,6 +112,15 @@ void CollectionBackend::Init(SharedPtr<Database> db, SharedPtr<TaskManager> task
   subdirs_table_ = subdirs_table;
   reserved_song_id_ = 0;
   checked_playlist_ids_ = false;
+  if (source_ == Song::Source::Collection) {
+    // Restore before playlist checks and startup scans race to access a
+    // share that may have been unmounted while the application was closed.
+    Settings settings;
+    settings.beginGroup(CollectionSettings::kSettingsGroup);
+    const QStringList roots = settings.value(CollectionSettings::kNetworkRoots).toStringList();
+    network_roots_ = QSet<QString>(roots.cbegin(), roots.cend());
+    settings.endGroup();
+  }
 
 }
 
@@ -298,6 +309,28 @@ void CollectionBackend::ChangeDirPath(const int id, const QString &old_path, con
   }
 
   t.Commit();
+
+}
+
+void CollectionBackend::SetNetworkRoot(const QString &path, const bool network) {
+
+  QMutexLocker lock(&network_roots_mutex_);
+  if (network_roots_.contains(path) == network) return;
+  if (network) network_roots_.insert(path);
+  else network_roots_.remove(path);
+  if (source_ == Song::Source::Collection) {
+    Settings settings;
+    settings.beginGroup(CollectionSettings::kSettingsGroup);
+    settings.setValue(CollectionSettings::kNetworkRoots, network_roots_.values());
+    settings.endGroup();
+  }
+
+}
+
+QSet<QString> CollectionBackend::NetworkRoots() const {
+
+  QMutexLocker lock(&network_roots_mutex_);
+  return network_roots_;
 
 }
 
@@ -505,6 +538,7 @@ void CollectionBackend::RemoveDirectory(const CollectionDirectory &dir) {
   }
   if (q.numRowsAffected() != 1 || !transaction.Commit()) return;
 
+  SetNetworkRoot(dir.path, false);
   if (!songs.isEmpty()) {
     for (const Song &song : songs) reserved_song_id_ = std::max(reserved_song_id_, song.id());
     Q_EMIT SongsDeleted(songs);
@@ -588,7 +622,8 @@ SongList CollectionBackend::SongsWithMissingLoudnessCharacteristics(const int id
   QSqlDatabase db(db_->Connect());
 
   SqlQuery q(db);
-  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE directory_id = :directory_id AND unavailable = 0 AND (ebur128_integrated_loudness_lufs IS NULL OR ebur128_loudness_range_lu IS NULL)").arg(Song::kRowIdColumnSpec, songs_table_));
+  // Match Song::needs_ebur128_analysis(). A negative range records a failed attempt.
+  q.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE directory_id = :directory_id AND unavailable = 0 AND (ebur128_loudness_range_lu IS NULL OR (ebur128_integrated_loudness_lufs IS NULL AND ebur128_loudness_range_lu >= 0))").arg(Song::kRowIdColumnSpec, songs_table_));
   q.BindValue(u":directory_id"_s, id);
   if (!q.Exec()) {
     db_->ReportErrors(q);
@@ -1043,6 +1078,7 @@ void CollectionBackend::KeepChangesWhileEdited(Song &edited_song, const Song &pr
   edited_song.set_fingerprint(current_song.fingerprint());
   edited_song.set_ebur128_integrated_loudness_lufs(current_song.ebur128_integrated_loudness_lufs());
   edited_song.set_ebur128_loudness_range_lu(current_song.ebur128_loudness_range_lu());
+  edited_song.set_ebur128_analysis_failed(current_song.ebur128_analysis_failed());
   edited_song.set_compilation_detected(current_song.compilation_detected());
   edited_song.set_compilation_on(current_song.compilation_on());
   edited_song.set_compilation_off(current_song.compilation_off());

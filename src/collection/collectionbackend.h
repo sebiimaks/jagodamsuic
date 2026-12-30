@@ -32,6 +32,7 @@
 #include <QFileInfo>
 #include <QList>
 #include <QHash>
+#include <QMutex>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -180,6 +181,9 @@ class CollectionBackend : public CollectionBackendInterface {
   SongList SongsWithMissingLoudnessCharacteristics(const int id) override;
   CollectionSubdirectoryList SubdirsInDirectory(const int id) override;
   CollectionDirectoryList GetAllDirectories() override;
+  // Snapshot mount information for playlist checks without waiting on a database scan.
+  void SetNetworkRoot(const QString &path, bool network);
+  QSet<QString> NetworkRoots() const;
   void ChangeDirPath(const int id, const QString &old_path, const QString &new_path) override;
 
   SongList GetAllSongs() override;
@@ -330,6 +334,8 @@ class CollectionBackend : public CollectionBackendInterface {
   void SongsLyricsChanged(const SongList &songs, const bool save_lyrics_tags, const bool save_synced_lyrics_tags);
 
   void PendingChangesProcessed();
+  // Delivered after the organizer's queued path changes.
+  void ResumeCollectionScans(quint64 pause_id);
   void ExitFinished();
 
   void Error(const QString &error);
@@ -364,6 +370,8 @@ class CollectionBackend : public CollectionBackendInterface {
   QString songs_table_;
   QString dirs_table_;
   QString subdirs_table_;
+  mutable QMutex network_roots_mutex_;
+  QSet<QString> network_roots_;
   // SQLite can reuse deleted ROWIDs still referenced by a saved playlist or undo command.
   int reserved_song_id_ = 0;
   bool checked_playlist_ids_ = false;
