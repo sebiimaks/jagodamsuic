@@ -21,11 +21,15 @@
 
 #include "config.h"
 
+#include <algorithm>
 #include <utility>
 #include <memory>
 
 #include <QObject>
-#include <QApplication>
+#include <QCoreApplication>
+#include <QPointer>
+#include <QThreadPool>
+#include <QHash>
 #include <QThread>
 #include <QFuture>
 #include <QPromise>
@@ -76,6 +80,46 @@ SongList PlaylistSongs(const PlaylistItemPtrList &items, const bool for_export) 
   return songs;
 
 }
+
+void ReadCueSheets(const CueParser &parser, PlaylistItemPtrList &items, const std::function<bool()> &cancelled) {
+
+  // Each restore owns its cache. Cache failed opens too, since one unavailable
+  // share can otherwise cause a separate timeout for every track on a disc.
+  QHash<QString, SongList> sheets;
+  for (const PlaylistItemPtr &item : std::as_const(items)) {
+    if (cancelled && cancelled()) return;
+    if (item->source() != Song::Source::LocalFile) continue;
+    const Song song = item->EffectiveMetadata();
+    if (!song.has_cue()) continue;
+
+    const QString cue_path = song.cue_path();
+    auto it = sheets.constFind(cue_path);
+    if (it == sheets.cend()) {
+      QFile file(cue_path);
+      SongList tracks;
+      if (file.open(QIODevice::ReadOnly)) {
+        if (cancelled && cancelled()) return;
+        // A playlist file remains a file even if the album is now indexed.
+        tracks = parser.Load(&file, cue_path, QDir(cue_path.section(u'/', 0, -2)), false, cancelled).songs;
+      }
+      it = sheets.insert(cue_path, tracks);
+    }
+    for (const Song &from_list : it.value()) {
+      if (from_list.url().toEncoded() != song.url().toEncoded() || from_list.beginning_nanosec() != song.beginning_nanosec()) continue;
+      // Preserve the playlist UUID and each section's own statistics, rating
+      // and artwork, including a cleared rating or a play count of zero.
+      const Song saved_song = item->OriginalMetadata();
+      Song cue_song = from_list;
+      cue_song.MergeUserSetData(saved_song, false, false);
+      cue_song.set_playcount(saved_song.playcount());
+      cue_song.set_rating(saved_song.rating());
+      item->SetOriginalMetadata(cue_song);
+      break;
+    }
+  }
+
+}
+
 }  // namespace
 
 PlaylistBackend::PlaylistBackend(const SharedPtr<Database> database,
@@ -229,6 +273,14 @@ QString PlaylistBackend::PlaylistItemsQuery() {
 
 PlaylistItemPtrList PlaylistBackend::GetPlaylistItems(const int playlist_id, bool *success) {
 
+  PlaylistItemPtrList items = ReadPlaylistItems(playlist_id, success);
+  if (HasCueData(items)) RestoreCueData(items);
+  return items;
+
+}
+
+PlaylistItemPtrList PlaylistBackend::ReadPlaylistItems(const int playlist_id, bool *success) {
+
   PlaylistItemPtrList playlist_items;
 
   {
@@ -257,9 +309,7 @@ PlaylistItemPtrList PlaylistBackend::GetPlaylistItems(const int playlist_id, boo
 
   }
 
-  RestoreCueData(playlist_items);
-
-  if (QThread::currentThread() != thread() && QThread::currentThread() != qApp->thread()) {
+  if (QThread::currentThread() != thread() && QThread::currentThread() != original_thread_) {
     Close();
   }
 
@@ -277,12 +327,17 @@ QFuture<SongList> PlaylistBackend::GetPlaylistSongsAsync(const int playlist_id) 
 
   // Queue the read between earlier saves and any subsequent removal. If this
   // backend is destroyed first, destruction of the queued promise cancels the future.
+  QThreadPool *pool = FileThreadPool();
   const auto promise = make_shared<QPromise<SongList>>();
   promise->start();
   const QFuture<SongList> future = promise->future();
-  QMetaObject::invokeMethod(this, [this, promise, playlist_id]() {
+  QMetaObject::invokeMethod(this, [this, promise, playlist_id, pool]() {
+    if (promise->isCanceled()) {
+      promise->finish();
+      return;
+    }
     bool success = false;
-    const PlaylistItemPtrList items = GetPlaylistItems(playlist_id, &success);
+    PlaylistItemPtrList items = ReadPlaylistItems(playlist_id, &success);
     if (success && items.isEmpty()) {
       // A stale file dialog can outlive its playlist. Only an existing,
       // intentionally empty playlist may replace the destination with no rows.
@@ -291,6 +346,19 @@ QFuture<SongList> PlaylistBackend::GetPlaylistSongsAsync(const int playlist_id) 
         database_->ReportError(tr("The playlist was removed before it could be exported."));
         success = false;
       }
+    }
+    if (success && !promise->isCanceled() && HasCueData(items)) {
+      // Hand off only the snapshot and the tag reader. The database thread
+      // remains available for later saves and the backend can be destroyed.
+      pool->start([promise, tagger = tagger_client_, items = std::move(items)]() mutable {
+        if (!promise->isCanceled()) {
+          CueParser parser(tagger, nullptr);
+          ReadCueSheets(parser, items, [&promise]() { return promise->isCanceled(); });
+          if (!promise->isCanceled()) promise->addResult(SongsForExport(items));
+        }
+        promise->finish();
+      });
+      return;
     }
     if (success) promise->addResult(SongsForExport(items));
     promise->finish();
@@ -319,65 +387,35 @@ PlaylistItemPtr PlaylistBackend::NewPlaylistItemFromQuery(const SqlRow &row) {
 
 }
 
-void PlaylistBackend::RestoreCueData(PlaylistItemPtrList &playlist_items) {
+bool PlaylistBackend::HasCueData(const PlaylistItemPtrList &items) {
 
-  // The CUE sheets and tags are read after the database mutex is released, since reading them can take a while, and other threads, also the GUI thread, wait for the mutex.
-  // It's probable that we'll have a few songs associated with the same CUE, so we're caching results of parsing CUEs
-  SharedPtr<NewSongFromQueryState> state = make_shared<NewSongFromQueryState>();
-  for (PlaylistItemPtr &item : playlist_items) {
-    item = RestoreCueData(item, state);
-  }
+  return std::any_of(items.cbegin(), items.cend(), [](const PlaylistItemPtr &item) {
+    return item->source() == Song::Source::LocalFile && item->EffectiveMetadata().has_cue();
+  });
 
 }
 
-// Keep the saved track metadata unless the CUE sheet still contains that track.
-PlaylistItemPtr PlaylistBackend::RestoreCueData(PlaylistItemPtr item, SharedPtr<NewSongFromQueryState> state) {
+QThreadPool *PlaylistBackend::FileThreadPool() {
 
-  // We need collection to run a CueParser; also, this method applies only to file-type PlaylistItems
-  if (item->source() != Song::Source::LocalFile) return item;
-
-  CueParser cue_parser(tagger_client_, collection_backend_);
-
-  const Song song = item->EffectiveMetadata();
-  // We're only interested in .cue songs here
-  if (!song.has_cue()) return item;
-
-  const QString cue_path = song.cue_path();
-
-  SongList songs;
-  {
-    QMutexLocker locker(&state->mutex_);
-
-    if (!state->cached_cues_.contains(cue_path)) {
-      QFile cue_file(cue_path);
-      if (!cue_file.open(QIODevice::ReadOnly)) return item;
-
-      songs = cue_parser.Load(&cue_file, cue_path, QDir(cue_path.section(u'/', 0, -2))).songs;
-      cue_file.close();
-      state->cached_cues_[cue_path] = songs;
-    }
-    else {
-      songs = state->cached_cues_[cue_path];
-    }
+  // Keep slow CUE reads off the database and global workers. File existence
+  // checks have their own serial queue, so they cannot block required exports.
+  static QPointer<QThreadPool> pool;
+  if (!pool) {
+    pool = new QThreadPool(QCoreApplication::instance());
+    pool->setObjectName(u"PlaylistFiles"_s);
+    pool->setMaxThreadCount(4);
+    // The tag reader still needs Qt. Join before Qt clears the application
+    // instance, instead of waiting in the thread pool's destructor afterwards.
+    qAddPostRoutine([]() { if (pool) pool->waitForDone(); });
   }
+  return pool;
 
-  for (const Song &from_list : std::as_const(songs)) {
-    if (from_list.url().toEncoded() == song.url().toEncoded() && from_list.beginning_nanosec() == song.beginning_nanosec()) {
-      // We found a matching section, use the CUE metadata for the item.
-      // The item is kept, a new item would get a new ID, so the whole playlist would be saved again every time it's loaded.
-      // The play statistics, the rating and the cover set by the user are saved with the item, and not in the CUE sheet, so they are kept.
-      // The play count and the rating of the song from the CUE sheet are read from the audio file, which all the tracks share, so the saved ones are kept also when they are 0 or not set.
-      const Song saved_song = item->OriginalMetadata();
-      Song cue_song = from_list;
-      cue_song.MergeUserSetData(saved_song, false, false);
-      cue_song.set_playcount(saved_song.playcount());
-      cue_song.set_rating(saved_song.rating());
-      item->SetOriginalMetadata(cue_song);
-      return item;
-    }
-  }
+}
 
-  return item;
+void PlaylistBackend::RestoreCueData(PlaylistItemPtrList &items, const std::function<bool()> &cancelled) const {
+
+  CueParser parser(tagger_client_, collection_backend_);
+  ReadCueSheets(parser, items, cancelled);
 
 }
 

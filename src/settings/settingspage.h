@@ -69,6 +69,7 @@ class SettingsPage : public QWidget {
 
   // The dialog that this page belongs to.
   SettingsDialog *dialog() const { return dialog_; }
+  bool exiting() const;
 
   void set_changed() { changed_ = true; }
 

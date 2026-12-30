@@ -17,16 +17,22 @@
  *
  */
 
+#include <atomic>
 #include <memory>
 
 #include "gtest_include.h"
+#include "applicationexittest.h"
 
+#include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QList>
+#include <QSemaphore>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
 #include <QFuture>
+#include <QThread>
 #include <QThreadPool>
 #include <QTemporaryDir>
 #include <QtConcurrentRun>
@@ -37,6 +43,8 @@
 #include "core/memorydatabase.h"
 #include "collection/collectionbackend.h"
 #include "collection/collectionmanager.h"
+#include "playlist/playlist.h"
+#include "playlist/playlistdelegates.h"
 #include "playlist/playlistitem.h"
 #include "smartplaylists/smartplaylistsearch.h"
 #include "smartplaylists/smartplaylistsearchterm.h"
@@ -243,6 +251,50 @@ TEST(PlaylistQueryGeneratorConcurrentTest, ConcurrentRandomDynamicDoesNotRepeatS
 
   EXPECT_EQ(kCallCount, titles.count());
   EXPECT_EQ(kCallCount, QSet<QString>(titles.begin(), titles.end()).count());
+
+}
+
+TEST(PlaylistQueryGeneratorExitTest, DatabaseIsReadBeforeApplicationIsDestroyed) {
+
+  if (!ApplicationExitTest::RunInChild()) return;
+
+  // Each thread has its own connection, so share a temporary database file.
+  QTemporaryDir dir;
+  ASSERT_TRUE(dir.isValid());
+  const auto database = make_shared<Database>(nullptr, nullptr, dir.filePath(u"collection.db"_s));
+  const auto backend = make_shared<CollectionBackend>();
+  backend->Init(database, nullptr, Song::Source::Collection, QLatin1String(CollectionManager::kSongsTable), QLatin1String(CollectionManager::kDirsTable), QLatin1String(CollectionManager::kSubdirsTable));
+  backend->AddDirectory(dir.path());
+  Song song;
+  song.set_directory_id(1);
+  song.set_url(QUrl::fromLocalFile(dir.filePath(u"song.flac"_s)));
+  song.set_mtime(1);
+  song.set_ctime(1);
+  song.set_filesize(1);
+  song.set_title(u"Title"_s);
+  song.set_titlesort(u"Sort title"_s);
+  backend->AddOrUpdateSongs({song});
+  ASSERT_EQ(1, backend->GetAllSongs().size());
+
+  QSemaphore started;
+  std::atomic_bool success = false;
+  QThreadPool::globalInstance()->start([backend, &started, &success]() {
+    started.release();
+    // Simulate a reader waiting for the database. Without the early join,
+    // Qt clears its instance before this reader can even open a connection.
+    const QDeadlineTimer deadline(500);
+    while (QCoreApplication::instance() && !deadline.hasExpired()) QThread::msleep(1);
+    if (!QCoreApplication::instance()) return;
+    const SmartPlaylistSearch search(SmartPlaylistSearch::SearchType::All, SmartPlaylistSearch::TermList(), SmartPlaylistSearch::SortType::FieldAsc, SmartPlaylistSearchTerm::Field::Title, -1);
+    PlaylistQueryGenerator generator(u"Test"_s, search, false);
+    generator.set_collection_backend(backend);
+    const PlaylistItemPtrList items = generator.Generate();
+    const QStringList values = TagCompleter::Values(backend, Playlist::Column::TitleSort);
+    success = items.size() == 1 && items.first()->EffectiveMetadata().title() == u"Title"_s && values == QStringList{u"Sort title"_s};
+  });
+  started.acquire();
+  QCoreApplication::instance()->~QCoreApplication();
+  ApplicationExitTest::Finish(success);
 
 }
 

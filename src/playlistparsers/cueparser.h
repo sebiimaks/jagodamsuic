@@ -24,6 +24,8 @@
 
 #include "config.h"
 
+#include <functional>
+
 #include <QtGlobal>
 #include <QObject>
 #include <QByteArray>
@@ -58,6 +60,7 @@ class CueParser : public ParserBase {
   bool TryMagic(const QByteArray &data) const override;
 
   LoadResult Load(QIODevice *device, const QString &playlist_path = QLatin1String(""), const QDir &dir = QDir(), const bool collection_lookup = true) const override;
+  LoadResult Load(QIODevice *device, const QString &playlist_path, const QDir &dir, bool collection_lookup, const std::function<bool()> &cancelled) const;
 
   // Returns the songs of each media file in the CUE sheet, a CUE sheet can have several FILE sections, mapped by the local filename of the media file.
   QMap<QString, SongList> LoadByFile(QIODevice *device, const QString &playlist_path, const QDir &dir, const bool collection_lookup = true) const;

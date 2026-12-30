@@ -58,6 +58,7 @@ class Ui_SettingsDialog;
 
 class SettingsDialog : public QDialog {
   Q_OBJECT
+  friend class SettingsDialogTest;
 
  public:
   explicit SettingsDialog(const SharedPtr<Player> player,
@@ -110,16 +111,20 @@ class SettingsDialog : public QDialog {
   };
 
   bool is_loading_settings() const { return loading_settings_; }
+  bool is_exiting() const { return exiting_; }
 
   QMainWindow *mainwindow() const { return mainwindow_; }
 
   void OpenAtPage(const Page page);
+  void Exit();
   SettingsPage *settings_page(const Page page_id) const { return pages_.contains(page_id) ? pages_.value(page_id).page_ : nullptr; }
 
  protected:
   void showEvent(QShowEvent *e) override;
 
  private:
+  SettingsDialog(QMainWindow *mainwindow, QWidget *parent);
+
   struct PageData {
     PageData() : item_(nullptr), scroll_area_(nullptr), page_(nullptr) {}
     QTreeWidgetItem *item_;
@@ -137,7 +142,6 @@ class SettingsDialog : public QDialog {
   QTreeWidgetItem *AddCategory(const QString &name);
   void AddPage(const Page id, SettingsPage *page, QTreeWidgetItem *parent = nullptr);
 
-  void Apply();
   void Save();
 
  Q_SIGNALS:
@@ -152,6 +156,7 @@ class SettingsDialog : public QDialog {
   QMainWindow *mainwindow_;
   Ui_SettingsDialog *ui_;
   bool loading_settings_;
+  bool exiting_ = false;
   QMap<Page, PageData> pages_;
 };
 

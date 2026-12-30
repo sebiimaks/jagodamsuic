@@ -292,10 +292,16 @@ bool CueParser::EntryHasValidIndices(const QList<CueEntry> &entries, const qsize
 
 ParserBase::LoadResult CueParser::Load(QIODevice *device, const QString &playlist_path, const QDir &dir, const bool collection_lookup) const {
 
+  return Load(device, playlist_path, dir, collection_lookup, {});
+
+}
+
+ParserBase::LoadResult CueParser::Load(QIODevice *device, const QString &playlist_path, const QDir &dir, const bool collection_lookup, const std::function<bool()> &cancelled) const {
+
   SongList ret;
 
   const QList<CueEntry> entries = ParseEntries(device, dir);
-  if (entries.isEmpty()) {
+  if (entries.isEmpty() || (cancelled && cancelled())) {
     return ret;
   }
 
@@ -306,6 +312,8 @@ ParserBase::LoadResult CueParser::Load(QIODevice *device, const QString &playlis
 
   // Finalize parsing songs
   for (int i = 0; i < entries.length(); i++) {
+    // A single sheet can reference many files on an unavailable share.
+    if (cancelled && cancelled()) break;
     CueEntry entry = entries.at(i);
 
     Song song;

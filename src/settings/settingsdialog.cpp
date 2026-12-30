@@ -116,6 +116,18 @@ constexpr char kSettingsGroup[] = "SettingsDialog";
 constexpr char kGeometry[] = "geometry";
 }
 
+SettingsDialog::SettingsDialog(QMainWindow *mainwindow, QWidget *parent)
+    : QDialog(parent),
+      mainwindow_(mainwindow),
+      ui_(new Ui_SettingsDialog),
+      loading_settings_(false) {
+
+  ui_->setupUi(this);
+  ui_->list->setItemDelegate(new SettingsItemDelegate(this));
+  QObject::connect(ui_->buttonBox, &QDialogButtonBox::clicked, this, &SettingsDialog::DialogButtonClicked);
+
+}
+
 SettingsDialog::SettingsDialog(const SharedPtr<Player> player,
                                const SharedPtr<AudioDeviceListers> audio_device_listers,
                                const SharedPtr<CollectionManager> collection,
@@ -132,13 +144,7 @@ SettingsDialog::SettingsDialog(const SharedPtr<Player> player,
                                OSDBase *osd,
                                QMainWindow *mainwindow,
                                QWidget *parent)
-    : QDialog(parent),
-      mainwindow_(mainwindow),
-      ui_(new Ui_SettingsDialog),
-      loading_settings_(false) {
-
-  ui_->setupUi(this);
-  ui_->list->setItemDelegate(new SettingsItemDelegate(this));
+    : SettingsDialog(mainwindow, parent) {
 
   QTreeWidgetItem *general = AddCategory(tr("General"));
   AddPage(Page::Behaviour, new BehaviourSettingsPage(this, this), general);
@@ -205,8 +211,6 @@ SettingsDialog::SettingsDialog(const SharedPtr<Player> player,
 
   ui_->buttonBox->button(QDialogButtonBox::Cancel)->setShortcut(QKeySequence::Close);
 
-  QObject::connect(ui_->buttonBox, &QDialogButtonBox::clicked, this, &SettingsDialog::DialogButtonClicked);
-
 }
 
 SettingsDialog::~SettingsDialog() {
@@ -230,12 +234,21 @@ void SettingsDialog::showEvent(QShowEvent *e) {
 
 }
 
+void SettingsDialog::Exit() {
+
+  exiting_ = true;
+  hide();
+
+}
+
 void SettingsDialog::accept() {
 
   const QList<PageData> pages = pages_.values();
   for (const PageData &page : pages) {
+    if (exiting_) return;
     page.page_->Accept();
   }
+  if (exiting_) return;
   Q_EMIT ReloadSettings();
 
   SaveGeometry();
@@ -246,6 +259,7 @@ void SettingsDialog::accept() {
 
 void SettingsDialog::reject() {
 
+  if (exiting_) return;
   // Notify each page that user clicks on Cancel
   const QList<PageData> pages = pages_.values();
   for (const PageData &page : pages) {
@@ -335,11 +349,14 @@ void SettingsDialog::AddPage(const Page id, SettingsPage *page, QTreeWidgetItem 
 
 void SettingsDialog::Save() {
 
+  // Applying one page may open a modal prompt. A quit while waiting for it
+  // must not open more prompts or reload services that are shutting down.
   const QList<PageData> pages = pages_.values();
   for (const PageData &page : pages) {
+    if (exiting_) return;
     page.page_->Apply();
   }
-  Q_EMIT ReloadSettings();
+  if (!exiting_) Q_EMIT ReloadSettings();
 
 }
 
@@ -348,18 +365,14 @@ void SettingsDialog::DialogButtonClicked(QAbstractButton *button) {
 
   // While we only connect Apply at the moment, this might change in the future
   if (ui_->buttonBox->button(QDialogButtonBox::Apply) == button) {
-    const QList<PageData> pages = pages_.values();
-    for (const PageData &page : pages) {
-      page.page_->Apply();
-    }
-    Q_EMIT ReloadSettings();
+    Save();
   }
 
 }
 
 void SettingsDialog::OpenAtPage(const Page page) {
 
-  if (!pages_.contains(page)) {
+  if (exiting_ || !pages_.contains(page)) {
     return;
   }
 

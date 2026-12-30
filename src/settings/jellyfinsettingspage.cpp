@@ -187,6 +187,7 @@ void JellyfinSettingsPage::ReadPasswordFinished() {
 
   const CredentialsResult result = read_password_reply_->result();
   read_password_reply_.reset();
+  if (exiting()) return;
 
   // Don't overwrite a password the user started typing while the password was being read, or the password that failed to be written.
   if (password_save_failed_ || ui_->password->text() != loaded_password_) {
@@ -243,7 +244,9 @@ void JellyfinSettingsPage::SavePasswordFinished() {
     password_save_failed_ = true;
     unsaved_password_ = saving_password_;
     set_changed();
-    QMessageBox::warning(this, tr("Failed to save password"), tr("Failed to save the Jellyfin password: %1").arg(save_password_reply_->error()));
+    if (!exiting()) {
+      QMessageBox::warning(this, tr("Failed to save password"), tr("Failed to save the Jellyfin password: %1").arg(save_password_reply_->error()));
+    }
   }
 
   save_password_reply_.reset();
@@ -277,7 +280,7 @@ bool JellyfinSettingsPage::ConfirmServerUrl(const QUrl &server_url) {
   if (server_url.scheme() != "http"_L1 || server_url == confirmed_server_url_) return true;
 
   const QMessageBox::StandardButton button = QMessageBox::warning(this, tr("Unencrypted connection"), tr("The server URL uses HTTP, so the username, password and access token are sent unencrypted and can be read by others on the network. Use HTTPS if the server supports it.\n\nDo you want to continue?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-  if (button != QMessageBox::Yes) return false;
+  if (exiting() || button != QMessageBox::Yes) return false;
 
   confirmed_server_url_ = server_url;
   return true;
@@ -302,6 +305,7 @@ void JellyfinSettingsPage::Save() {
     ui_->enable->setChecked(false);
   }
 
+  if (exiting()) return;
   s.setValue(kEnabled, enabled);
   JellyfinService::SaveFavoritesAccount();
   s.setValue(kUrl, server_url);

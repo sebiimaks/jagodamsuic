@@ -24,8 +24,11 @@
 
 #include "config.h"
 
+#include <utility>
+
 #include <QtGlobal>
 #include <QObject>
+#include <QByteArray>
 #include <QFutureWatcher>
 #include <QItemSelectionModel>
 #include <QList>
@@ -213,9 +216,14 @@ class PlaylistManager : public PlaylistManagerInterface {
   // key = id
   QMap<int, Data> playlists_;
 
-  // Only the most recent export to each destination may write the file.
-  QMap<QString, QFutureWatcher<SongList>*> pending_exports_;
-  // Superseded exports also have a database read in flight.
+  // Group possible aliases by folded filename, keeping the full path distinct.
+  using ExportKey = std::pair<QString, QString>;
+  struct PendingExport {
+    QByteArray directory;
+    QFutureWatcher<SongList> *watcher = nullptr;
+  };
+  QMap<ExportKey, PendingExport> pending_exports_;
+  // Includes saves until the completion or cancellation callback runs.
   int pending_file_saves_ = 0;
 
   // Real playlists opened in this session, including tabs that were later closed.

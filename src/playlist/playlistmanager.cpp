@@ -49,6 +49,7 @@
 #include "core/logging.h"
 #include "core/settings.h"
 #include "constants/filenameconstants.h"
+#include "utilities/fileutils.h"
 #include "utilities/timeutils.h"
 #include "collection/collectionbackend.h"
 #include "covermanager/currentalbumcoverloader.h"
@@ -172,6 +173,7 @@ void PlaylistManager::SavePendingPlaylistsAsync() {
     if (!data.album) data.p->RetryFailedRestore();
   }
   for (const ClosedPlaylist &closed : std::as_const(closed_playlists_)) {
+    closed.playlist->CancelRescansForExit();
     closed.playlist->RetryFailedRestore();
   }
   CheckPendingPlaylistsSaved();
@@ -423,14 +425,43 @@ void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name,
     playlist = closed_playlists_.value(id).playlist;
   }
 
-  const QString destination = QDir::cleanPath(QFileInfo(filename).absoluteFilePath());
-  const auto write_file = [this, playlist_name, filename, path_type, mode](const SongList &songs) {
+  const QFileInfo output(filename);
+  const ExportKey destination{output.fileName().normalized(QString::NormalizationForm_C).toCaseFolded(), QDir::cleanPath(output.absoluteFilePath())};
+  // A superseded export may be waiting for a CUE sheet on a network share.
+  if (auto *previous = pending_exports_.take(destination).watcher) previous->cancel();
+
+  // Cache the directory ID when queuing an export. A later save through a
+  // linked directory can then supersede it without probing old network paths.
+  const bool ready = playlist && !playlist->has_unrestored_items();
+  const QByteArray directory = ready && pending_exports_.isEmpty() ? QByteArray() : Utilities::DirectoryKey(output.absolutePath());
+  QMap<ExportKey, QPointer<QFutureWatcher<SongList>>> possible_aliases;
+  auto it = pending_exports_.lowerBound({destination.first, QString()});
+  while (it != pending_exports_.end() && it.key().first == destination.first) {
+    const QFileInfo previous(it.key().second);
+    if (previous.absolutePath() == output.absolutePath() || (!directory.isEmpty() && it->directory == directory)) {
+      if (previous.fileName() == output.fileName()) {
+        it->watcher->cancel();
+        it = pending_exports_.erase(it);
+        continue;
+      }
+      possible_aliases.insert(it.key(), it->watcher);
+    }
+    ++it;
+  }
+  const auto write_file = [this, playlist_name, filename, path_type, mode, possible_aliases](const SongList &songs) {
     parser_->Save(playlist_name, songs, filename, path_type, mode);
+    // Only the filesystem can tell whether case variants are the same entry.
+    // The new file may not have existed when the request was queued.
+    for (auto alias = possible_aliases.cbegin(); alias != possible_aliases.cend(); ++alias) {
+      if (!alias.value() || pending_exports_.value(alias.key()).watcher != alias.value()) continue;
+      const QString other = QFileInfo(filename).absoluteDir().filePath(QFileInfo(alias.key().second).fileName());
+      if (Utilities::CompareFiles(filename, other) == Utilities::FileIdentity::Same) {
+        pending_exports_.take(alias.key()).watcher->cancel();
+      }
+    }
   };
   const SongList current_songs = playlist ? PlaylistBackend::SongsForExport(playlist->GetAllItems()) : SongList();
-  if (playlist && !playlist->has_unrestored_items()) {
-    // A slow read from a previous export must not overwrite this newer save.
-    pending_exports_.remove(destination);
+  if (ready) {
     write_file(current_songs);
     return;
   }
@@ -439,18 +470,22 @@ void PlaylistManager::ExportPlaylist(const int id, const QString &playlist_name,
   // playlist contains only the tracks added since the read began.
   QFutureWatcher<SongList> *watcher = new QFutureWatcher<SongList>(this);
   ++pending_file_saves_;
-  pending_exports_.insert(destination, watcher);
-  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, [this, watcher, current_songs, destination, write_file]() {
-    // Even a failed or superseded read must release the shutdown wait.
+  pending_exports_.insert(destination, {directory, watcher});
+  const auto complete = [this, watcher, current_songs, destination, write_file]() {
+    // A superseded export may still be queued behind a blocked CUE read.
+    // Retire it on cancellation without counting its eventual finish twice.
+    QObject::disconnect(watcher, nullptr, this, nullptr);
     const auto finished = qScopeGuard([this]() {
       if (--pending_file_saves_ == 0) CheckPendingPlaylistsSaved();
     });
     watcher->deleteLater();
-    if (pending_exports_.value(destination) != watcher) return;
+    if (pending_exports_.value(destination).watcher != watcher) return;
     pending_exports_.remove(destination);
-    if (watcher->future().resultCount() == 0) return;
+    if (watcher->isCanceled() || watcher->future().resultCount() == 0) return;
     write_file(watcher->result() + current_songs);
-  });
+  };
+  QObject::connect(watcher, &QFutureWatcher<SongList>::canceled, this, complete);
+  QObject::connect(watcher, &QFutureWatcher<SongList>::finished, this, complete);
   watcher->setFuture(playlist_backend_->GetPlaylistSongsAsync(id));
 
 }
