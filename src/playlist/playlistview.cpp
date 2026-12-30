@@ -96,6 +96,13 @@ constexpr auto kSelectionModifiers = Qt::ControlModifier | Qt::ShiftModifier | Q
 #else
 constexpr auto kSelectionModifiers = Qt::ControlModifier | Qt::ShiftModifier;
 #endif
+
+bool IsSelectionModifier(const int key) {
+#ifdef Q_OS_MACOS
+  if (key == Qt::Key_Meta) return true;
+#endif
+  return key == Qt::Key_Control || key == Qt::Key_Shift;
+}
 }  // namespace
 
 PlaylistView::PlaylistView(QWidget *parent)
@@ -735,6 +742,7 @@ void PlaylistView::StartGlowing() {
 }
 
 void PlaylistView::hideEvent(QHideEvent *e) {
+  RatingHoverOut();
   glow_timer_.stop();
   QTreeView::hideEvent(e);
 }
@@ -753,13 +761,7 @@ void PlaylistView::showEvent(QShowEvent *e) {
 
 void PlaylistView::keyPressEvent(QKeyEvent *event) {
 
-  if (event->key() == Qt::Key_Control || event->key() == Qt::Key_Shift
-#ifdef Q_OS_MACOS
-      || event->key() == Qt::Key_Meta
-#endif
-  ) {
-    RatingHoverOut();
-  }
+  if (IsSelectionModifier(event->key())) RatingHoverOut();
 
   if (!model() || state() == QAbstractItemView::EditingState) {
     QTreeView::keyPressEvent(event);
@@ -1551,10 +1553,30 @@ void PlaylistView::changeEvent(QEvent *event) {
 
 bool PlaylistView::eventFilter(QObject *object, QEvent *event) {
 
+  if (object == rating_focus_widget_) {
+    if (event->type() == QEvent::FocusOut ||
+        (event->type() == QEvent::KeyPress && IsSelectionModifier(static_cast<QKeyEvent*>(event)->key()))) {
+      RatingHoverOut();
+    }
+    return false;
+  }
+
   if (event->type() == QEvent::Enter && (object == horizontalScrollBar() || object == verticalScrollBar())) {
     return false;  // clazy:exclude=base-class-event
   }
   return QAbstractItemView::eventFilter(object, event);
+
+}
+
+void PlaylistView::selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) {
+
+  QTreeView::selectionChanged(selected, deselected);
+  if (!rating_delegate_ || !rating_delegate_->is_mouse_over()) return;
+
+  // Selecting or deselecting the hovered song changes the preview on rows
+  // whose own selection did not change, including the cached playing row.
+  InvalidateCachedCurrentPixmap();
+  UpdateVisibleSelectedRatings();
 
 }
 
@@ -1838,6 +1860,13 @@ void PlaylistView::DynamicModeChanged(const bool dynamic) {
 
 }
 
+void PlaylistView::focusOutEvent(QFocusEvent *event) {
+
+  RatingHoverOut();
+  QTreeView::focusOutEvent(event);
+
+}
+
 void PlaylistView::RepositionDynamicControls() {
 
   dynamic_controls_->resize(dynamic_controls_->sizeHint());
@@ -1874,6 +1903,15 @@ void PlaylistView::UpdateVisibleSelectedRatings() {
 void PlaylistView::RatingHoverIn(const QModelIndex &idx, const QPoint pos) {
 
   const QModelIndex old_index = rating_delegate_->mouse_over_index();
+  if (!old_index.isValid()) {
+    // While hovering, the filter field or another widget can still receive
+    // selection modifiers. Observe those keys without taking keyboard focus.
+    QWidget *focus = QApplication::focusWidget();
+    if (focus && focus != this && focus->window() == window() && !isAncestorOf(focus)) {
+      rating_focus_widget_ = focus;
+      focus->installEventFilter(this);
+    }
+  }
   rating_delegate_->set_mouse_over(idx, pos);
   setCursor(Qt::PointingHandCursor);
 
@@ -1887,6 +1925,11 @@ void PlaylistView::RatingHoverIn(const QModelIndex &idx, const QPoint pos) {
 }
 
 void PlaylistView::RatingHoverOut() {
+
+  if (rating_focus_widget_) {
+    rating_focus_widget_->removeEventFilter(this);
+    rating_focus_widget_.clear();
+  }
 
   // Row changes can arrive before Init() creates the delegate.
   if (!rating_delegate_ || !rating_delegate_->is_mouse_over()) return;

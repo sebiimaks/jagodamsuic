@@ -70,6 +70,7 @@
 #include "playlist/playlistheader.h"
 #include "playlist/playlistview.h"
 #include "playlist/playlistdelegates.h"
+#include "widgets/ratingpainter.h"
 
 using namespace Qt::Literals::StringLiterals;
 
@@ -411,6 +412,25 @@ TEST_P(PlaylistRatingTest, RatesOnlySelectedCollectionRowsThroughFilter) {
   EXPECT_EQ(QList<float>({before[0], 0.5F, 0.5F, 0.5F}), Ratings());
   Click(3);
   EXPECT_EQ(2, changes.count());
+}
+
+TEST_P(PlaylistRatingTest, NarrowColumnRatesTheVisibleStars) {
+  const QList<float> before = Ratings();
+  auto *header = qobject_cast<PlaylistHeader*>(view_.header());
+  ASSERT_NE(nullptr, header);
+  header->SetStretchEnabled(false);
+  constexpr int width = RatingPainter::kStarSize * RatingPainter::kStarCount / 2;
+  header->resizeSection(kRating, width);
+  view_.selectAll();
+  const QRect cell = view_.visualRect(Rating(1));
+  ASSERT_EQ(width, cell.width());
+  // Only the left part of the star strip fits. The middle of the first
+  // visible star must still give half a star to every selected track.
+  const QPoint pos(cell.left() + RatingPainter::kStarSize / 2, cell.center().y());
+  ASSERT_EQ(Rating(1), view_.indexAt(pos));
+  QTest::mouseClick(view_.viewport(), Qt::LeftButton, Qt::NoModifier, pos);
+  QCoreApplication::sendPostedEvents(backend_.get(), QEvent::MetaCall);
+  EXPECT_EQ(QList<float>({before[0], 0.1F, 0.1F, 0.1F}), Ratings());
 }
 
 INSTANTIATE_TEST_SUITE_P(AlbumAndPlaylist, PlaylistRatingTest, ::testing::Bool());

@@ -77,7 +77,8 @@ RatingPainter::RatingPainter() {
 
 QRect RatingPainter::Contents(const QRect rect) {
 
-  const int width = kStarSize * kStarCount;
+  // A narrow cell shows the leftmost stars at their normal size.
+  const int width = qMin(kStarSize * kStarCount, rect.width());
   const int x = rect.x() + (rect.width() - width) / 2;
 
   return QRect(x, rect.y(), width, rect.height());
@@ -87,7 +88,7 @@ QRect RatingPainter::Contents(const QRect rect) {
 float RatingPainter::RatingForPos(const QPoint pos, const QRect rect) {
 
   const QRect contents = Contents(rect);
-  const float raw = static_cast<float>(pos.x() - contents.left()) / static_cast<float>(contents.width());
+  const float raw = static_cast<float>(pos.x() - contents.left()) / static_cast<float>(kStarSize * kStarCount);
 
   // Check if the position was to the right or left of the rectangle.
   if (raw < 0) return 0;
@@ -100,8 +101,9 @@ float RatingPainter::RatingForPos(const QPoint pos, const QRect rect) {
 
 void RatingPainter::Paint(QPainter *painter, const QRect rect, float rating) const {
 
-  QSize size(qMin(kStarSize * kStarCount, rect.width()), qMin(kStarSize, rect.height()));
-  QPoint pos(rect.center() - QPoint(size.width() / 2, size.height() / 2));
+  const QRect contents = Contents(rect);
+  const QSize size(contents.width(), qMin(kStarSize, rect.height()));
+  const QPoint pos(contents.left(), rect.center().y() - size.height() / 2);
 
   rating *= kStarCount;
 

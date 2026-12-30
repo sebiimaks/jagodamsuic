@@ -41,6 +41,7 @@
 #include <QRegion>
 #include <QStyleOption>
 #include <QPoint>
+#include <QPointer>
 #include <QBasicTimer>
 
 #include "core/song.h"
@@ -154,6 +155,7 @@ class PlaylistView : public QTreeView {
   void dropEvent(QDropEvent *event) override;
   bool eventFilter(QObject *object, QEvent *event) override;
   void focusInEvent(QFocusEvent *event) override;
+  void focusOutEvent(QFocusEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
   void changeEvent(QEvent *event) override;
 
@@ -165,6 +167,7 @@ class PlaylistView : public QTreeView {
   void scrollContentsBy(const int dx, const int dy) override;
 
   // QAbstractItemView
+  void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override;
   void rowsInserted(const QModelIndex &parent, const int start, const int end) override;
   void closeEditor(QWidget *editor, const QAbstractItemDelegate::EndEditHint hint) override;
   void startDrag(const Qt::DropActions drop_actions) override;
@@ -324,6 +327,7 @@ class PlaylistView : public QTreeView {
 
   DynamicPlaylistControls *dynamic_controls_;
   RatingItemDelegate *rating_delegate_;
+  QPointer<QWidget> rating_focus_widget_;
 
   QColor playlist_playing_song_color_;
 

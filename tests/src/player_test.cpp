@@ -29,6 +29,7 @@
 #include <QHeaderView>
 #include <QImage>
 #include <QItemSelectionModel>
+#include <QLineEdit>
 #include <QList>
 #include <QMetaObject>
 #include <QModelIndex>
@@ -1301,6 +1302,50 @@ TEST_F(PlayerRatingHoverTest, HoveredRatingIsShownOnSelectedPlayingSong) {
   MoveMouse(view, QPoint(10, 290));
   view.viewport()->grab();
   EXPECT_EQ(not_hovered, RatingImage(view, 0));
+
+}
+
+TEST_F(PlayerRatingHoverTest, PlayingRowFollowsSelectionWithStationaryPointer) {
+
+  PlaylistView view;
+  ASSERT_NO_FATAL_FAILURE(ShowRatings(view, 3));
+  view.selectAll();
+  const QModelIndex hovered = view.model()->index(1, kRatingColumn);
+  const QImage saved = RatingImage(view, 0);
+  MoveMouse(view, view.visualRect(hovered).center());
+  view.viewport()->grab();
+  const QImage preview = RatingImage(view, 0);
+  ASSERT_NE(saved, preview);
+
+  // Keep the playing row selected and change only the hovered row.
+  view.selectionModel()->select(hovered, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+  EXPECT_EQ(saved, RatingImage(view, 0));
+  view.selectionModel()->select(hovered, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+  EXPECT_EQ(preview, RatingImage(view, 0));
+
+}
+
+TEST_F(PlayerRatingHoverTest, SelectionModifierWithFilterFocusClearsPreview) {
+
+  QWidget window;
+  QLineEdit filter(&window);
+  PlaylistView view(&window);
+  window.resize(320, 360);
+  view.hide();
+  view.move(0, 45);
+  window.show();
+  ASSERT_NO_FATAL_FAILURE(ShowRatings(view, 2));
+  filter.setFocus();
+  ASSERT_TRUE(QTest::qWaitFor([&filter]() { return filter.hasFocus(); }));
+  view.selectAll();
+
+  const QImage saved = RatingImage(view, 0);
+  MoveMouse(view, view.visualRect(view.model()->index(1, kRatingColumn)).center());
+  ASSERT_NE(saved, RatingImage(view, 0));
+  QTest::keyPress(&filter, Qt::Key_Shift);
+  EXPECT_EQ(saved, RatingImage(view, 0));
+  QTest::keyRelease(&filter, Qt::Key_Shift);
+  EXPECT_TRUE(filter.hasFocus());
 
 }
 
