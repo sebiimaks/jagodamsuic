@@ -144,6 +144,8 @@ class PlaylistView : public QTreeView {
   void timerEvent(QTimerEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
+  void mouseReleaseEvent(QMouseEvent *event) override;
+  void mouseDoubleClickEvent(QMouseEvent *event) override;
   void leaveEvent(QEvent *e) override;
   void paintEvent(QPaintEvent *event) override;
   void dragMoveEvent(QDragMoveEvent *event) override;
@@ -219,6 +221,12 @@ class PlaylistView : public QTreeView {
   QList<int> GetEditableColumns(const int row);
   QModelIndex NextEditableIndex(const QModelIndex &current);
   QModelIndex PrevEditableIndex(const QModelIndex &current);
+
+  bool IsSkipGesture(Qt::MouseButtons buttons) const;
+  void SkipSong(const QMouseEvent *event);
+  bool CanRate(const QModelIndex &idx, Qt::KeyboardModifiers modifiers) const;
+  void RateSelection(const QModelIndex &idx, float rating);
+  void UpdateVisibleSelectedRatings();
 
   void RepositionDynamicControls();
 
