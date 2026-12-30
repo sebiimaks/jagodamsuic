@@ -251,7 +251,7 @@ void ScrobblerSettingsPage::LastFM_Logout() {
 
 void ScrobblerSettingsPage::LastFM_AuthenticationComplete(const bool success, const QString &error) {
 
-  if (!lastfm_waiting_for_auth_) return;
+  if (exiting() || !lastfm_waiting_for_auth_) return;
   lastfm_waiting_for_auth_ = false;
 
   if (success) {
@@ -295,7 +295,7 @@ void ScrobblerSettingsPage::ListenBrainz_Logout() {
 
 void ScrobblerSettingsPage::ListenBrainz_AuthenticationComplete(const bool success, const QString &error) {
 
-  if (!listenbrainz_waiting_for_auth_) return;
+  if (exiting() || !listenbrainz_waiting_for_auth_) return;
   listenbrainz_waiting_for_auth_ = false;
 
   if (success) {

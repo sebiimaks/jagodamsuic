@@ -1172,7 +1172,9 @@ MainWindow::MainWindow(Application *app,
   addAction(action_focus_search);
   QObject::connect(action_focus_search, &QAction::triggered, this, &MainWindow::FocusSearchField);
 
-  CheckFullRescanRevisions();
+  // The notice runs a nested event loop. Start the main loop first so a
+  // quit from the notice cannot be followed by another application exec().
+  QMetaObject::invokeMethod(this, &MainWindow::CheckFullRescanRevisions, Qt::QueuedConnection);
 
   CommandlineOptionsReceived(options);
 
@@ -1239,6 +1241,8 @@ MainWindow::MainWindow(Application *app,
 }
 
 MainWindow::~MainWindow() {
+  // Settings pages can now be destroyed safely, before the main window UI.
+  settings_dialog_.reset();
   delete ui_;
 }
 
@@ -1562,8 +1566,9 @@ void MainWindow::Exit() {
 
   ++exit_count_;
 
-  // Make sure Settings dialog is destroyed first.
-  settings_dialog_.reset();
+  // A settings page may still be on the stack waiting for a native picker.
+  // Native dialogs do not necessarily register as Qt modal windows.
+  if (settings_dialog_) settings_dialog_->Exit();
 
   if (exit_count_ > 1) {
     // Asked to quit again. Never quit the event loop directly here: exec() would return with the subsystems still running in their own threads, and Application's destructor would then delete them from this thread.
@@ -1608,6 +1613,9 @@ void MainWindow::DoExit() {
   if (exit_started_) return;
   exit_started_ = true;
 
+  // Stop cover requests before closing windows can ask about pending fetches.
+  if (cover_manager_) cover_manager_->Exit();
+
   QObject::connect(app_, &Application::ExitFinished, this, &MainWindow::ExitFinished);
   app_->Exit();
 
@@ -1634,7 +1642,10 @@ void MainWindow::ExitFinished() {
   // Quit the event loop directly instead, like Qt's application delegate does when the termination is accepted, so the application exits through main().
   QCoreApplication::exit();
 #else
-  QCoreApplication::quit();
+  // Let windows save their state. A modal prompt that refuses to close must
+  // not leave the application running with its database already shut down.
+  QApplication::closeAllWindows();
+  QCoreApplication::exit();
 #endif
 
 }
@@ -3272,11 +3283,12 @@ void MainWindow::AddFilesToTranscoder() {
 }
 
 void MainWindow::OpenCollectionSettingsDialog() {
-  settings_dialog_->OpenAtPage(SettingsDialog::Page::Collection);
+  OpenSettingsDialogAtPage(SettingsDialog::Page::Collection);
 }
 
 void MainWindow::NewCollection() {
 
+  if (exit_count_ != 0) return;
   settings_dialog_->OpenAtPage(SettingsDialog::Page::Collection);
   if (CollectionSettingsPage *collection_settings_page = qobject_cast<CollectionSettingsPage*>(settings_dialog_->settings_page(SettingsDialog::Page::Collection))) {
     collection_settings_page->StartNewCollection();
@@ -3286,6 +3298,7 @@ void MainWindow::NewCollection() {
 
 void MainWindow::OpenServiceSettingsDialog(const Song::Source source) {
 
+  if (exit_count_ != 0) return;
   switch (source) {
     case Song::Source::Collection:
       settings_dialog_->OpenAtPage(SettingsDialog::Page::Collection);
@@ -3532,6 +3545,7 @@ void MainWindow::ChangeCollectionFilterMode(QAction *action) {
 
 void MainWindow::ShowCoverManager() {
 
+  if (exit_count_ != 0) return;
   cover_manager_->show();
   cover_manager_->raise();
 
@@ -3574,12 +3588,14 @@ SettingsDialog *MainWindow::CreateSettingsDialog() {
 
 void MainWindow::OpenSettingsDialog() {
 
+  if (exit_count_ != 0) return;
   settings_dialog_->show();
   settings_dialog_->raise();
 
 }
 
 void MainWindow::OpenSettingsDialogAtPage(const SettingsDialog::Page page) {
+  if (exit_count_ != 0) return;
   settings_dialog_->OpenAtPage(page);
 }
 
@@ -3639,6 +3655,7 @@ void MainWindow::CheckShowErrorDialog() {
 
 void MainWindow::CheckFullRescanRevisions() {
 
+  if (exit_count_ != 0) return;
   const int from = app_->database()->startup_schema_version();
   const int to = app_->database()->current_schema_version();
 
@@ -3663,7 +3680,9 @@ void MainWindow::CheckFullRescanRevisions() {
       message += "<li>"_L1 + reason + "</li>"_L1;
     }
     message += "</ul>"_L1 + tr("Would you like to run a full rescan right now?");
-    if (QMessageBox::question(this, tr("Collection rescan notice"), message, QMessageBox::Yes, QMessageBox::No) == QMessageBox::Yes) {
+    QMessageBox notice(QMessageBox::Question, tr("Collection rescan notice"), message, QMessageBox::Yes | QMessageBox::No, this);
+    notice.setTextFormat(Qt::RichText);
+    if (notice.exec() == QMessageBox::Yes && exit_count_ == 0) {
       app_->collection()->FullScan();
     }
   }

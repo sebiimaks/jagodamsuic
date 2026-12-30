@@ -346,6 +346,7 @@ void CollectionSettingsPage::AddDirectory() {
 
   QString path = s.value(kLastPath, StandardPaths::WritableLocation(StandardPaths::StandardLocation::MusicLocation)).toString();
   path = QDir::cleanPath(QFileDialog::getExistingDirectory(this, tr("Add directory..."), path));
+  if (exiting()) return;
 
   if (!path.isEmpty()) {
     const QByteArray filesystemtype = QStorageInfo(QFileInfo(path).canonicalFilePath()).fileSystemType();
@@ -578,9 +579,10 @@ int CollectionSettingsPage::AskForNewCollection() {
 
   QString name;
   while (true) {
+    if (exiting()) return -1;
     bool ok = false;
     name = QInputDialog::getText(this, tr("New collection"), tr("Name of the collection:"), QLineEdit::Normal, name, &ok);
-    if (!ok) return -1;
+    if (exiting() || !ok) return -1;
     const QString error = AddCollection(name);
     if (error.isEmpty()) break;
     QMessageBox messagebox(QMessageBox::Warning, tr("New collection"), error, QMessageBox::Ok, this);
@@ -615,10 +617,10 @@ void CollectionSettingsPage::RenameCollection() {
   if (current_collection_id() == -1) return;
 
   QString name = collections_[collection_index_].name;
-  while (true) {
+  while (!exiting()) {
     bool ok = false;
     name = QInputDialog::getText(this, tr("Rename collection"), tr("Name of the collection:"), QLineEdit::Normal, name, &ok);
-    if (!ok) return;
+    if (exiting() || !ok) return;
     const QString error = RenameCurrentCollection(name);
     if (error.isEmpty()) return;
     QMessageBox messagebox(QMessageBox::Warning, tr("Rename collection"), error, QMessageBox::Ok, this);
@@ -639,7 +641,7 @@ void CollectionSettingsPage::RemoveCollection() {
   QPushButton *button_remove = messagebox.addButton(tr("Remove"), QMessageBox::DestructiveRole);
   messagebox.setDefaultButton(QMessageBox::Cancel);
   (void)messagebox.exec();
-  if (messagebox.clickedButton() != button_remove) return;
+  if (exiting() || messagebox.clickedButton() != button_remove) return;
 
   (void)RemoveCurrentCollection();
 
@@ -717,7 +719,7 @@ void CollectionSettingsPage::UpdateIconDiskCacheSize() {
 void CollectionSettingsPage::WriteAllSongsStatisticsToFiles() {
 
   QMessageBox confirmation_dialog(QMessageBox::Question, tr("Write all playcounts and ratings to files"), tr("Are you sure you want to write song playcounts and ratings to file for all songs in your collection?"), QMessageBox::Yes | QMessageBox::Cancel);
-  if (confirmation_dialog.exec() != QMessageBox::Yes) {
+  if (confirmation_dialog.exec() != QMessageBox::Yes || exiting()) {
     return;
   }
 

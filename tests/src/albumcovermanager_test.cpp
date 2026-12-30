@@ -49,6 +49,9 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QDialogButtonBox>
+#include <QMessageBox>
+#include <QTimer>
+#include <QApplication>
 
 #include "test_utils.h"
 
@@ -129,6 +132,7 @@ class AlbumCoverManagerTest : public ::testing::Test {
 
   void ClickAbort() { cover_manager_->abort_progress_->click(); }
 
+  qsizetype FetchingCovers() const { return cover_manager_->cover_fetching_tasks_.count(); }
   void FetchAlbumCovers() { cover_manager_->FetchAlbumCovers(); }
   void FetchSingleCover() { cover_manager_->FetchSingleCover(); }
   // Finishes fetching one of the covers without finding a cover.
@@ -162,9 +166,8 @@ class AlbumCoverManagerTest : public ::testing::Test {
   }
   // Clears the albums, like when another artist is selected.
   void ClearAlbums() {
-    cover_manager_->findChild<QListWidget*>(u"albums"_s)->clear();
-    cover_manager_->context_menu_items_.clear();
     cover_manager_->CancelRequests();
+    cover_manager_->findChild<QListWidget*>(u"albums"_s)->clear();
   }
   void SetSaveEmbeddedCover() { cover_manager_->album_cover_choice_controller_->set_save_embedded_cover_override(true); }
   void SaveImageToAlbums(const AlbumCoverImageResult &result) {
@@ -325,6 +328,40 @@ TEST_F(AlbumCoverManagerTest, FetchingAfterAbortCountsOnlyNewCovers) {
   FetchSingleCover();
   EXPECT_EQ(1, ProgressMaximum());
   EXPECT_TRUE(StatusText().contains(u"out of 1"_s)) << StatusText().toStdString();
+
+}
+
+TEST_F(AlbumCoverManagerTest, ExitWhileFetchingClosesWithoutAsking) {
+
+  // Wait for initial artist selection before adding albums.
+  cover_manager_->show();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(cover_manager_.get()));
+  QCoreApplication::processEvents();
+  SetAlbum(AddAlbum(), u"Album"_s, Song::FileType::FLAC, QUrl::fromLocalFile(u"/music/album/song.flac"_s));
+  FetchAlbumCovers();
+  ASSERT_EQ(1, FetchingCovers());
+
+  // A normal close can be cancelled with "Don't stop!".
+  int asked = 0;
+  QTimer answer_timer;
+  QObject::connect(&answer_timer, &QTimer::timeout, &answer_timer, [&asked]() {
+    QMessageBox *message_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+    if (!message_box) return;
+    ++asked;
+    message_box->done(QMessageBox::AcceptRole);
+  });
+  answer_timer.start(10);
+  EXPECT_FALSE(cover_manager_->close());
+  EXPECT_EQ(1, asked);
+  EXPECT_TRUE(cover_manager_->isVisible());
+
+  // A fetch may have finished in the dialog's event loop. Start another.
+  FetchAlbumCovers();
+  ASSERT_GT(FetchingCovers(), 0);
+  cover_manager_->Exit();
+  EXPECT_EQ(1, asked);
+  EXPECT_FALSE(cover_manager_->isVisible());
+  EXPECT_EQ(0, FetchingCovers());
 
 }
 
@@ -851,6 +888,32 @@ TEST_F(AlbumCoverManagerTest, DeleteCoverDoesNothingWhenAlbumsChangedWhileAsking
   }
   EXPECT_TRUE(QFile::exists(cover_filename));
   EXPECT_TRUE(ItemHasCover(album_item));
+
+}
+
+TEST_F(AlbumCoverManagerTest, DeleteCoverDoesNothingWhenQuittingWhileAsking) {
+
+  QTemporaryDir temp_dir;
+  ASSERT_TRUE(temp_dir.isValid());
+  const QString cover_filename = temp_dir.filePath(u"cover.jpg"_s);
+  QImage image(8, 8, QImage::Format_RGB32);
+  image.fill(Qt::red);
+  ASSERT_TRUE(image.save(cover_filename, "JPG"));
+
+  cover_manager_->show();
+  ASSERT_TRUE(QTest::qWaitForWindowActive(cover_manager_.get()));
+  QCoreApplication::processEvents();
+  AlbumItem *album_item = AddAlbum();
+  SetAlbum(album_item, u"Album"_s, Song::FileType::FLAC, QUrl::fromLocalFile(temp_dir.filePath(u"song.flac"_s)));
+  album_item->setData(kRoleArtAutomatic, QUrl::fromLocalFile(cover_filename));
+  SetContextMenuItems({album_item});
+
+  // Quitting frees the album while the confirmation dialog is still open.
+  DeleteConfirmationAnswer answer(QDialogButtonBox::Yes, [this]() { cover_manager_->Exit(); });
+  DeleteCover();
+  EXPECT_EQ(1, answer.shown());
+  EXPECT_FALSE(cover_manager_->isVisible());
+  EXPECT_TRUE(QFile::exists(cover_filename));
 
 }
 

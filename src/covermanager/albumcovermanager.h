@@ -97,6 +97,7 @@ class AlbumCoverManager : public QMainWindow {
 
   void Reset();
   void Init();
+  void Exit();
 
   void EnableCoversButtons();
   void DisableCoversButtons();
@@ -251,6 +252,7 @@ class AlbumCoverManager : public QMainWindow {
   QProgressBar *progress_bar_;
   QPushButton *abort_progress_;
   int jobs_;
+  bool exiting_ = false;
 
   // A cover being saved in the files of an album.
   struct CoverSave {

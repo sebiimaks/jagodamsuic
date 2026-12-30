@@ -283,25 +283,32 @@ void AlbumCoverManager::showEvent(QShowEvent *e) {
 
 void AlbumCoverManager::closeEvent(QCloseEvent *e) {
 
-  if (!cover_fetching_tasks_.isEmpty()) {
+  if (!exiting_ && !cover_fetching_tasks_.isEmpty()) {
     ScopedPtr<QMessageBox> message_box(new QMessageBox(QMessageBox::Question, tr("Really cancel?"), tr("Closing this window will stop searching for album covers."), QMessageBox::Abort, this));
     message_box->addButton(tr("Don't stop!"), QMessageBox::AcceptRole);
 
-    if (message_box->exec() != QMessageBox::Abort) {
+    if (message_box->exec() != QMessageBox::Abort && !exiting_) {
       e->ignore();
       return;
     }
   }
 
   SaveSettings();
-
-  // Cancel any outstanding requests
-  CancelRequests();
+  if (!exiting_) CancelRequests();
 
   ui_->artists->clear();
   ui_->albums->clear();
 
   QMainWindow::closeEvent(e);
+
+}
+
+void AlbumCoverManager::Exit() {
+
+  // Quit can arrive while closeEvent is already waiting for an answer.
+  exiting_ = true;
+  CancelRequests();
+  if (isVisible()) close();
 
 }
 
@@ -339,6 +346,8 @@ void AlbumCoverManager::SaveSettings() {
 
 void AlbumCoverManager::CancelRequests() {
 
+  // A dialog opened from the context menu may return after the albums are gone.
+  context_menu_items_.clear();
   albumcover_loader_->CancelTasks(QSet<quint64>(cover_loading_tasks_.keyBegin(), cover_loading_tasks_.keyEnd()));
   cover_loading_pending_.clear();
   cover_loading_tasks_.clear();
@@ -404,9 +413,8 @@ void AlbumCoverManager::ArtistChanged(QListWidgetItem *current) {
 
   if (!current) return;
 
-  ui_->albums->clear();
-  context_menu_items_.clear();
   CancelRequests();
+  ui_->albums->clear();
 
   // Get the list of albums.  How we do it depends on what thing we have selected in the artist list.
   CollectionBackend::AlbumList albums;
@@ -889,6 +897,7 @@ bool AlbumCoverManager::SaveEmbeddedCover(const AlbumItem *album_item) const {
 
 void AlbumCoverManager::SaveImageToAlbums(Song *song, const AlbumCoverImageResult &result) {
 
+  if (context_menu_items_.isEmpty()) return;
   const bool save_embedded = album_cover_choice_controller_->get_save_album_cover_type() == CoverOptions::CoverType::Embedded;
 
   QUrl cover_url;
@@ -986,7 +995,7 @@ void AlbumCoverManager::DeleteCover() {
     // Ask once for all the albums, the cover files can be the user's own images.
     confirmed_files = album_cover_choice_controller_->ConfirmDeleteCover(songs);
     if (!confirmed_files) return;
-    // The albums are cleared when another artist is selected.
+    // Selecting another artist or closing the window clears the albums.
     if (context_menu_items_ != list_widget_items) return;
     // The covers can change while the user is asked, like when a fetched cover is saved, then the user is asked again about the new covers.
     // Skipping only the changed albums is not enough, since an album can change to the cover of another album, which would then be deleted.
@@ -1130,7 +1139,7 @@ void AlbumCoverManager::ExportCovers() {
 
   AlbumCoverExport::DialogResult result = cover_export_->Exec();
 
-  if (result.cancelled_) {
+  if (result.cancelled_ || exiting_) {
     return;
   }
 
